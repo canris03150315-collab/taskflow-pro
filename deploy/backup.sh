@@ -69,3 +69,7 @@ ls -1t taskflow-*.key 2>/dev/null | tail -n +8 | xargs -r rm -f
 HOURLY_COUNT=$(ls -1 "$HOURLY_DIR"/taskflow-*.db 2>/dev/null | wc -l)
 DAILY_COUNT=$(ls -1 "$DAILY_DIR"/taskflow-*.db 2>/dev/null | wc -l)
 log "Status: $HOURLY_COUNT hourly, $DAILY_COUNT daily backups"
+
+# Cleanup (added 2026-09-16): also prune the in-container copy (keep latest 48).
+# The copy above was never rotated and filled the disk on alpha after ~5 months.
+docker exec "$CONTAINER_NAME" sh -c 'cd /app/backend/data/backups 2>/dev/null && ls -1t taskflow-*.db | tail -n +49 | xargs -r rm -f' 2>/dev/null || true
