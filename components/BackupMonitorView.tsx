@@ -295,21 +295,6 @@ export const BackupMonitorView: React.FC = () => {
           </table>
         </div>
       </div>
-
-      {/* Warning Message */}
-      <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
-          <div>
-            <h3 className="font-bold text-yellow-900 mb-1">資料完整性提醒</h3>
-            <p className="text-sm text-yellow-800">
-              當前備份資料範圍：2026-01-06 至 2026-01-26
-              <br />
-              ⚠️ 缺少 2026-01-27 至 2026-01-29 的資料
-            </p>
-          </div>
-        </div>
-      </div>
     </div>
   );
 };

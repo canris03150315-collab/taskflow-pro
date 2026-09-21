@@ -78,6 +78,25 @@ function listBackups() {
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
+// Hourly DB copies written into this dir by deploy/backup.sh (taskflow-YYYYMMDD_HHMMSS.db).
+// Status-only: they are raw encrypted DBs without the key, so /download/latest must not serve them.
+const HOURLY_DB_RE = /^taskflow-\d{8}_\d{6}\.db$/;
+
+function listHourlyDbCopies() {
+  ensureBackupDir();
+  return fs.readdirSync(BACKUP_DIR)
+    .filter(f => HOURLY_DB_RE.test(f))
+    .map(f => {
+      const stats = fs.statSync(path.join(BACKUP_DIR, f));
+      return {
+        filename: f,
+        size: stats.size,
+        created: stats.mtime.toISOString(),
+        timestamp: stats.mtime.getTime(),
+      };
+    });
+}
+
 // GET /download - Create a fresh backup and download it
 router.get('/download', authenticateToken, async (req, res) => {
   try {
@@ -163,7 +182,11 @@ router.get('/status', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Permission denied' });
     }
 
-    const files = listBackups();
+    // Manual tar.gz archives + the hourly DB copies from deploy/backup.sh, newest first.
+    // Until 2026-09-21 this only matched taskflow-backup-*.tar.gz, so the hourly copies were
+    // invisible and this page reported "error / 0 backups" no matter what.
+    const files = [...listBackups(), ...listHourlyDbCopies()]
+      .sort((a, b) => b.timestamp - a.timestamp);
     const latest = files.length > 0 ? files[0] : null;
 
     let hoursSinceLastBackup = null;
