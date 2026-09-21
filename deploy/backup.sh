@@ -73,3 +73,17 @@ log "Status: $HOURLY_COUNT hourly, $DAILY_COUNT daily backups"
 # Cleanup (added 2026-09-16): also prune the in-container copy (keep latest 48).
 # The copy above was never rotated and filled the disk on alpha after ~5 months.
 docker exec "$CONTAINER_NAME" sh -c 'cd /app/backend/data/backups 2>/dev/null && ls -1t taskflow-*.db | tail -n +49 | xargs -r rm -f' 2>/dev/null || true
+
+# Uploads backup (added 2026-09-21): once per day, tar the uploads dir (keep 7).
+# Until now only the DB + key were backed up; employee uploads had no backup at all.
+UPLOADS_TGZ="$DAILY_DIR/uploads-$DATE.tar.gz"
+if [ ! -f "$UPLOADS_TGZ" ]; then
+    if ( set -o pipefail; docker cp "$CONTAINER_NAME:/app/backend/data/uploads" - 2>/dev/null | gzip > "$UPLOADS_TGZ.tmp" ) && [ -s "$UPLOADS_TGZ.tmp" ]; then
+        mv "$UPLOADS_TGZ.tmp" "$UPLOADS_TGZ"
+        log "Uploads backup OK: uploads-$DATE.tar.gz ($(du -h "$UPLOADS_TGZ" | cut -f1))"
+    else
+        rm -f "$UPLOADS_TGZ.tmp"
+        log "WARN: uploads backup failed"
+    fi
+fi
+cd "$DAILY_DIR" && ls -1t uploads-*.tar.gz 2>/dev/null | tail -n +8 | xargs -r rm -f
