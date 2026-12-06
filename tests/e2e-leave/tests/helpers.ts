@@ -202,12 +202,14 @@ export function insertLegacyLeave(row: {
  * handleLogin 是先 setCurrentUser、再非同步抓資料；若在資料到齊前就點進假表頁，預設分頁會停在排班（見回報「觀察」）。
  */
 export async function submitLogin(page: Page, username: string, password: string, mobile = false) {
-  let inflight = 0;
+  // 只追蹤「掛上監聽之後才開始」的請求：登入頁載入時前端會先打一輪未登入請求（回 401），
+  // 若那些請求在監聽掛上後才結束，直接扣數會讓計數變負、永遠等不到 0。
+  const pending = new Set<any>();
   const onReq = (r: any) => {
-    if (r.url().includes('/api/')) inflight++;
+    if (r.url().includes('/api/')) pending.add(r);
   };
   const onEnd = (r: any) => {
-    if (r.url().includes('/api/')) inflight--;
+    pending.delete(r);
   };
   page.on('request', onReq);
   page.on('requestfinished', onEnd);
@@ -221,7 +223,7 @@ export async function submitLogin(page: Page, username: string, password: string
   // 手機版側邊欄預設收在畫面外，改用底部導航的「更多」當登入完成訊號
   await expect(page.getByRole('button', { name: mobile ? '更多' : '登出系統' })).toBeVisible();
   await leavesDone;
-  await expect.poll(() => inflight, { timeout: 15_000 }).toBe(0);
+  await expect.poll(() => pending.size, { timeout: 15_000 }).toBe(0);
   await page.waitForTimeout(300); // 讓 React 把最後一批 state 套上（只是收尾，不是主要等待）
   page.off('request', onReq);
   page.off('requestfinished', onEnd);
