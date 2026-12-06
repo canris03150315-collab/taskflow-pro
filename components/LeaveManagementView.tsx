@@ -1006,7 +1006,9 @@ export function LeaveManagementView({
                 const offDuty = getUsersOffDuty(todayYear, todayMonth, todayDay);
                 const deptUsers = users.filter((u) => u.department === selectedDepartment);
                 const minOnDuty = rulesForm.min_on_duty_staff;
-                const hasConflict = onDuty.length < minOnDuty;
+                // 員工拿不到部門人員名單（/api/users 403）時名單是空的：不能把「不知道」當成「0 人上班」
+                const rosterUnknown = deptUsers.length === 0;
+                const hasConflict = !rosterUnknown && onDuty.length < minOnDuty;
 
                 return (
                   <div className="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl border-2 border-blue-200 p-4 shadow-lg min-h-[400px]">
@@ -1022,6 +1024,14 @@ export function LeaveManagementView({
 
                     {/* Status Cards */}
                     <div className="space-y-3 mb-4">
+                      {rosterUnknown && (
+                        <div
+                          data-testid="roster-unknown"
+                          className="bg-white border border-slate-200 rounded-lg p-3 text-sm text-slate-500 text-center"
+                        >
+                          部門人員名單僅主管可查看
+                        </div>
+                      )}
                       {/* Conflict Warning */}
                       {hasConflict && (
                         <div className="bg-orange-100 border-2 border-orange-400 rounded-lg p-3">
@@ -1214,7 +1224,7 @@ export function LeaveManagementView({
                             );
                             const totalStaff = deptUsers.length;
                             const minOnDuty = rulesForm.min_on_duty_staff; // 使用規則中的值
-                            const hasConflict = onDuty.length < minOnDuty;
+                            const hasConflict = totalStaff > 0 && onDuty.length < minOnDuty;
 
                             return (
                               <>
@@ -1399,7 +1409,9 @@ export function LeaveManagementView({
                       <div className="flex items-start justify-between">
                         <div className="flex-1">
                           <div className="flex items-center gap-3 mb-2">
-                            <h3 className="font-bold text-slate-800">{user?.name || '未知用戶'}</h3>
+                            <h3 className="font-bold text-slate-800">
+                              {user?.name || (isOwnSchedule ? currentUser.name : '未知用戶')}
+                            </h3>
                             <span className="text-sm text-slate-500">
                               {dept?.name || '未知部門'}
                             </span>
@@ -1469,7 +1481,7 @@ export function LeaveManagementView({
                               <>
                                 <p>
                                   👤 審核人:{' '}
-                                  {users.find((u) => u.id === schedule.reviewed_by)?.name || '未知'}
+                                  {users.find((u) => u.id === schedule.reviewed_by)?.name || '主管'}
                                 </p>
                                 <p>
                                   ⏰ 審核時間:{' '}

@@ -30,11 +30,15 @@ const ToastItem: React.FC<{ toast: ToastData; onRemove: (id: string) => void }> 
   onRemove,
 }) => {
   useEffect(() => {
-    const timer = setTimeout(() => {
-      onRemove(toast.id);
-    }, 3000);
+    // Errors stay longer: they usually explain why an action was blocked.
+    const timer = setTimeout(
+      () => {
+        onRemove(toast.id);
+      },
+      toast.type === 'error' ? 6000 : 3000
+    );
     return () => clearTimeout(timer);
-  }, [toast.id, onRemove]);
+  }, [toast.id, toast.type, onRemove]);
 
   const bgColor = {
     success: 'bg-emerald-500',

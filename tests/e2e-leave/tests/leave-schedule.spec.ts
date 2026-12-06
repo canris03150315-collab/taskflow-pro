@@ -49,11 +49,16 @@ test.describe('排假', () => {
     await uiLogin(page, emp);
     await openLeaves(page);
     await page.getByTestId('tab-schedule').click();
+    // 員工沒有權限列使用者（/api/users 403）：名單拿不到時，今日卡不可誤報「人力不足」
+    await expect(page.getByTestId('roster-unknown')).toBeVisible();
+    await expect(page.getByText('人力不足警告')).toHaveCount(0);
     await page.getByTestId('schedule-review-open').click();
-    // 員工沒有權限列使用者（/api/users 403），卡上姓名會顯示「未知用戶」，所以不用姓名定位
     const c = page.getByTestId('schedule-card');
     await expect(c).toHaveCount(1);
     await expect(c).toContainText('待審核');
+    // 自己的假表要顯示自己的名字，不是「未知用戶」
+    await expect(c).toContainText(emp.name);
+    await expect(c).not.toContainText('未知用戶');
     await c.getByTestId('schedule-withdraw').click();
     const confirm = page.getByTestId('confirm-dialog');
     await expect(confirm).toBeVisible();
