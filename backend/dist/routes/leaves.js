@@ -7,20 +7,10 @@ const {
   permList,
   reviewScope,
   canReview,
-  ownerDepartment
+  ownerDepartment,
+  validateNewLeave,
+  checkTextFields
 } = require('../utils/leave-policy');
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-// 嚴格驗證 YYYY-MM-DD 且為真實日期；回 UTC 毫秒或 null
-function parseYmd(str) {
-  if (typeof str !== 'string' || !DATE_RE.test(str)) return null;
-  const [y, m, d] = str.split('-').map(Number);
-  const t = Date.UTC(y, m - 1, d);
-  const dt = new Date(t);
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
-  return t;
-}
 
 // 回傳給前端的格式：department_id 用申請人現在的部門、leave_type 正規化
 function formatLeave(row) {
@@ -53,6 +43,9 @@ router.get('/', authenticateToken, async (req, res) => {
 
     if (scope === 'ALL') {
       // 全部
+    } else if (scope === 'DEPT' && (typeof currentUser.department !== 'string' || currentUser.department === '')) {
+      query += ' WHERE l.user_id = ?';
+      params.push(currentUser.id);
     } else if (scope === 'DEPT') {
       query += " WHERE COALESCE(NULLIF(u.department, ''), l.department_id) = ? OR l.user_id = ?";
       params.push(currentUser.department, currentUser.id);
@@ -107,48 +100,22 @@ router.post('/', authenticateToken, async (req, res) => {
     const currentUser = req.user;
     const { leave_type, start_date, end_date, start_period, end_period, reason, proxy_user_id } = req.body;
 
-    if (!leave_type || !start_date || !end_date) {
-      return res.status(400).json({ error: '缺少必要欄位' });
+    const textErr = checkTextFields(req.body, ['reason', 'proxy_user_id']);
+    if (textErr) {
+      return res.status(400).json({ error: textErr });
     }
 
-    const leaveTypeCode = normalizeLeaveType(leave_type);
-    if (!leaveTypeCode) {
-      return res.status(400).json({ error: '假別無效' });
+    // 驗證與寫入之間不能有 await，並行送單才會被重疊檢查擋下
+    const department = await ownerDepartment(db, currentUser.id, currentUser.department);
+    const v = validateNewLeave(db, currentUser.id, { leave_type, start_date, end_date });
+    if (!v.ok) {
+      return res.status(v.status).json({ error: v.error });
     }
-
-    const startMs = parseYmd(start_date);
-    const endMs = parseYmd(end_date);
-    if (startMs === null || endMs === null) {
-      return res.status(400).json({ error: '日期格式需為 YYYY-MM-DD' });
-    }
-    if (end_date < start_date) {
-      return res.status(400).json({ error: '結束日期不可早於開始日期' });
-    }
-
-    // B2 fix: Prevent leave requests for past dates
-    if (start_date < todayTaipei()) {
-      return res.status(400).json({ error: '不允許申請過去日期的請假' });
-    }
-
-    // 天數由後端重算（日曆天數，含頭尾），忽略前端傳值
-    const days = Math.round((endMs - startMs) / 86400000) + 1;
-
-    // 與本人 PENDING / APPROVED 的單重疊 -> 409（不計 CONFLICT／REJECTED／CANCELLED）
-    const overlapping = await db.all(
-      `SELECT id, start_date, end_date FROM leave_requests
-       WHERE user_id = ?
-       AND status IN ('PENDING', 'APPROVED')
-       AND start_date <= ? AND end_date >= ?`,
-      [currentUser.id, end_date, start_date]
-    );
-    if (overlapping.length > 0) {
-      const o = overlapping[0];
-      return res.status(409).json({ error: `你在這段期間已有假單（${o.start_date}–${o.end_date}）` });
-    }
+    const leaveTypeCode = v.leaveType;
+    const days = v.days;
 
     const id = `leave-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const now = new Date().toISOString();
-    const department = await ownerDepartment(db, currentUser.id, currentUser.department);
 
     await db.run(
       `INSERT INTO leave_requests (
@@ -235,14 +202,17 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     const db = req.db;
     const currentUser = req.user;
     const { id } = req.params;
-    const { approval_notes, conflict_override } = req.body;
+    const { approval_notes } = req.body || {};
+
+    const textErr = checkTextFields(req.body, ['approval_notes']);
+    if (textErr) return res.status(400).json({ error: textErr });
 
     const leave = await loadReviewableLeave(req, res);
     if (!leave) return;
 
     const now = new Date().toISOString();
-    // CONFLICT 單批准時自動記 conflict_override=1
-    const override = (leave.status === 'CONFLICT' || conflict_override) ? 1 : 0;
+    // 只有原狀態是 CONFLICT 的單批准時才記 conflict_override=1（不看 body）
+    const override = leave.status === 'CONFLICT' ? 1 : 0;
 
     const result = await db.run(
       `UPDATE leave_requests SET
@@ -275,7 +245,10 @@ router.post('/:id/reject', authenticateToken, async (req, res) => {
     const db = req.db;
     const currentUser = req.user;
     const { id } = req.params;
-    const { approval_notes } = req.body;
+    const { approval_notes } = req.body || {};
+
+    const textErr = checkTextFields(req.body, ['approval_notes']);
+    if (textErr) return res.status(400).json({ error: textErr });
 
     const leave = await loadReviewableLeave(req, res);
     if (!leave) return;
@@ -334,6 +307,13 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 
     if (!['PENDING', 'CONFLICT', 'APPROVED'].includes(leave.status)) {
       return res.status(400).json({ error: `此假單狀態為「${leave.status}」，無法取消` });
+    }
+
+    // 本人不可取消已休完的假（canReview 通過者仍可）
+    if (leave.user_id === currentUser.id && leave.status === 'APPROVED' && leave.end_date < todayTaipei()) {
+      if (!canReview(currentUser, leave.user_id, leave.department_id).ok) {
+        return res.status(400).json({ error: '已結束的假期不能取消，請洽主管' });
+      }
     }
 
     const now = new Date().toISOString();
@@ -411,8 +391,8 @@ router.put('/rules/:departmentId', authenticateToken, async (req, res) => {
       if (rules[f] !== undefined) {
         const v = rules[f];
         const n = (typeof v === 'number') ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
-        if (!Number.isInteger(n) || n < 0) {
-          return res.status(400).json({ error: `${f} 必須是大於等於 0 的整數` });
+        if (!Number.isInteger(n) || n < 0 || n > 999) {
+          return res.status(400).json({ error: `${f} 必須是 0 到 999 的整數` });
         }
         provided[f] = n;
       }

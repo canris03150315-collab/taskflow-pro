@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { permList, reviewScope, canReview, ownerDepartment } = require('../utils/leave-policy');
+const { permList, reviewScope, canReview, ownerDepartment, todayTaipei, checkTextFields } = require('../utils/leave-policy');
 
 // 驗證 selectedDays：非空、不重複、整數、1..當月天數；回傳錯誤訊息或 null
 function validateSelectedDays(selectedDays, year, month) {
@@ -21,10 +21,17 @@ function validateSelectedDays(selectedDays, year, month) {
   return null;
 }
 
-function parseRuleInt(v) {
+function parseRuleInt(v, min = 0, max = Infinity) {
   const n = (typeof v === 'number') ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
-  return Number.isInteger(n) && n >= 0 ? n : null;
+  return Number.isInteger(n) && n >= min && n <= max ? n : null;
 }
+
+// 排假規則欄位範圍
+const RULE_RANGES = {
+  max_days_per_month: [0, 31],
+  submission_deadline: [1, 31],
+  min_on_duty_staff: [0, 999]
+};
 
 const SCHEDULE_SELECT = 'SELECT s.*, u.department AS owner_dept FROM schedules s LEFT JOIN users u ON u.id = s.user_id';
 const SCHEDULE_ORDER = ' ORDER BY s.year DESC, s.month DESC, s.submitted_at DESC';
@@ -53,6 +60,9 @@ function schedulesRoutes(db, wsServer) {
 
       if (scope === 'ALL') {
         rows = await db.all(SCHEDULE_SELECT + SCHEDULE_ORDER);
+      } else if (scope === 'DEPT' && (typeof currentUser.department !== 'string' || currentUser.department === '')) {
+        // 部門為空的審核者只看得到自己的
+        rows = await db.all(`${SCHEDULE_SELECT} WHERE s.user_id = ?${SCHEDULE_ORDER}`, [currentUser.id]);
       } else if (scope === 'DEPT') {
         rows = await db.all(
           `${SCHEDULE_SELECT} WHERE ${curDept} = ? OR s.user_id = ?${SCHEDULE_ORDER}`,
@@ -82,6 +92,12 @@ function schedulesRoutes(db, wsServer) {
       if (!Number.isInteger(year) || year < 2020 || year > 2100 ||
           !Number.isInteger(month) || month < 1 || month > 12) {
         return res.status(400).json({ error: '輸入資料無效' });
+      }
+
+      // 不可送早於本月的月份（以台北時間的年月判斷）
+      const [ty, tm] = todayTaipei().split('-').map(Number);
+      if (year < ty || (year === ty && month < tm)) {
+        return res.status(400).json({ error: '不可送出已過去月份的排班' });
       }
 
       const daysError = validateSelectedDays(selectedDays, year, month);
@@ -166,7 +182,10 @@ function schedulesRoutes(db, wsServer) {
     try {
       const currentUser = req.user;
       const { id } = req.params;
-      const { review_notes } = req.body;
+      const { review_notes } = req.body || {};
+
+      const textErr = checkTextFields(req.body, ['review_notes']);
+      if (textErr) return res.status(400).json({ error: textErr });
 
       const ctx = await loadReviewable(req, res, ['PENDING'], '只能審核待審的排班');
       if (!ctx) return;
@@ -205,7 +224,10 @@ function schedulesRoutes(db, wsServer) {
     try {
       const currentUser = req.user;
       const { id } = req.params;
-      const { review_notes } = req.body;
+      const { review_notes } = req.body || {};
+
+      const textErr = checkTextFields(req.body, ['review_notes']);
+      if (textErr) return res.status(400).json({ error: textErr });
 
       const ctx = await loadReviewable(req, res, ['PENDING'], '只能審核待審的排班');
       if (!ctx) return;
@@ -256,6 +278,13 @@ function schedulesRoutes(db, wsServer) {
       const daysError = validateSelectedDays(selectedDays, schedule.year, schedule.month);
       if (daysError) {
         return res.status(400).json({ error: daysError });
+      }
+
+      // 天數不可超過該部門每月上限
+      const limitRules = await db.get('SELECT * FROM schedule_rules WHERE department_id = ?', [ownerDept]);
+      const maxDays = limitRules && limitRules.max_days_per_month != null ? limitRules.max_days_per_month : 8;
+      if (selectedDays.length > maxDays) {
+        return res.status(400).json({ error: `每月最多可排 ${maxDays} 天假` });
       }
 
       const now = new Date().toISOString();
@@ -362,9 +391,10 @@ function schedulesRoutes(db, wsServer) {
       const provided = {};
       for (const f of FIELDS) {
         if (body[f] !== undefined) {
-          const n = parseRuleInt(body[f]);
+          const [lo, hi] = RULE_RANGES[f];
+          const n = parseRuleInt(body[f], lo, hi);
           if (n === null) {
-            return res.status(400).json({ error: `${f} 必須是大於等於 0 的整數` });
+            return res.status(400).json({ error: `${f} 必須是 ${lo} 到 ${hi} 的整數` });
           }
           provided[f] = n;
         }

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { User, Role, DepartmentDef, hasPermission } from '../types';
 import { api } from '../services/api';
 import { useToast } from './Toast';
@@ -63,7 +63,8 @@ const normalizeLeaveType = (value: string | null | undefined): string | null => 
   if (!v) return null;
   if (LEAVE_TYPES.some((t) => t.value === v)) return v;
   if (LEAVE_TYPES.some((t) => t.value === v.toUpperCase())) return v.toUpperCase();
-  return LEAVE_TYPE_ALIASES[v] || null;
+  // 不可直接用 v 當 key 查物件：toString／__proto__／constructor 會吃到原型鏈
+  return Object.prototype.hasOwnProperty.call(LEAVE_TYPE_ALIASES, v) ? LEAVE_TYPE_ALIASES[v] : null;
 };
 
 // 本機日期 YYYY-MM-DD（給日期欄位的 min 用）
@@ -100,8 +101,11 @@ export function LeaveManagementView({
         : 'NONE';
   const canApprove = reviewScope !== 'NONE';
   // 可審核這個人的單：有審核範圍，且不是自己的單（BOSS 上面沒有人，例外）
+  // 部門為空的 DEPT 範圍審核者（後端一律 403）不能審任何人
   const canReviewItem = (ownerId: string) =>
-    canApprove && (ownerId !== currentUser.id || currentUser.role === 'BOSS');
+    canApprove &&
+    (reviewScope !== 'DEPT' || !!currentUser.department) &&
+    (ownerId !== currentUser.id || currentUser.role === 'BOSS');
   const isPendingLeave = (status: string) => status === 'PENDING' || status === 'CONFLICT';
   const pendingLeaveCount = leaves.filter(
     (l) => isPendingLeave(l.status) && canReviewItem(l.user_id)
@@ -111,7 +115,18 @@ export function LeaveManagementView({
   const [activeTab, setActiveTab] = useState<'leave' | 'schedule'>(() =>
     canApprove && pendingLeaveCount > 0 ? 'leave' : 'schedule'
   );
-  const [viewMode, setViewMode] = useState<'list' | 'calendar' | 'rules'>('list');
+  // 使用者是否手動點過分頁；點過就不再自動切換
+  const userPickedTabRef = useRef(false);
+  const autoSwitchedRef = useRef(false);
+  // 資料（假單）晚到：第一次出現待審請假時自動切到請假分頁一次
+  useEffect(() => {
+    if (autoSwitchedRef.current) return;
+    if (canApprove && pendingLeaveCount > 0) {
+      autoSwitchedRef.current = true;
+      if (!userPickedTabRef.current) setActiveTab('leave');
+    }
+  }, [canApprove, pendingLeaveCount]);
+  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterType, setFilterType] = useState<string>('all');
   const [showApplyModal, setShowApplyModal] = useState(false);
@@ -181,11 +196,16 @@ export function LeaveManagementView({
   });
 
   // Permission checks
+  // 只有 BOSS／MANAGER 可以對「所選部門」存規則；其他人一律存自己部門（後端規則權限同此）
+  const canPickRuleDept = currentUser.role === 'BOSS' || currentUser.role === 'MANAGER';
+  const ruleTargetDept = canPickRuleDept ? selectedDepartment : currentUser.department;
   const canManageRules =
-    currentUser.role === 'BOSS' ||
-    currentUser.role === 'MANAGER' ||
-    currentUser.role === 'SUPERVISOR' ||
-    hasPermission(currentUser, 'MANAGE_LEAVE_RULES');
+    (currentUser.role === 'BOSS' ||
+      currentUser.role === 'MANAGER' ||
+      currentUser.role === 'SUPERVISOR' ||
+      hasPermission(currentUser, 'MANAGE_LEAVE_RULES')) &&
+    // 正在看別的部門時，非 BOSS／MANAGER 不能改規則（鈕不顯示）
+    (canPickRuleDept || selectedDepartment === currentUser.department);
 
   // Filter leaves
   const filteredLeaves = useMemo(() => {
@@ -437,9 +457,9 @@ export function LeaveManagementView({
       const rules = await api.schedules.getRules(targetDept);
       if (rules) {
         setRulesForm({
-          max_days_per_month: rules.max_days_per_month || 8,
-          submission_deadline: rules.submission_deadline || 25,
-          min_on_duty_staff: rules.min_on_duty_staff || 3,
+          max_days_per_month: rules.max_days_per_month ?? 8,
+          submission_deadline: rules.submission_deadline ?? 25,
+          min_on_duty_staff: rules.min_on_duty_staff ?? 3,
         });
       }
     } catch (error: any) {
@@ -450,9 +470,8 @@ export function LeaveManagementView({
   // Save schedule rules
   const handleSaveScheduleRules = async () => {
     try {
-      // 使用 selectedDepartment 而非 currentUser.department，支持跨部門修改
-      const targetDept = reviewScope === 'ALL' ? selectedDepartment : currentUser.department;
-      await api.schedules.updateRules(targetDept, rulesForm);
+      // 只有 BOSS／MANAGER 可選部門；其他人一律存自己部門（後端權限同此）
+      await api.schedules.updateRules(ruleTargetDept, rulesForm);
       toast.success('規則設定已保存');
       setShowRulesModal(false);
     } catch (error: any) {
@@ -603,9 +622,18 @@ export function LeaveManagementView({
   };
 
   // 待審排假數（排班分頁「排假審核」鈕用）
+  // 與清單一致：只算目前所選部門（ALL 範圍主管的清單只顯示所選部門）且自己可審的
   const pendingScheduleCount = schedules.filter(
-    (s) => s.status === 'PENDING' && canReviewItem(s.user_id)
+    (s) =>
+      s.status === 'PENDING' &&
+      canReviewItem(s.user_id) &&
+      (!canApprove || s.department_id === selectedDepartment)
   ).length;
+  // 各部門待審排假數（部門下拉選項顯示用）
+  const pendingScheduleByDept = (deptId: string) =>
+    schedules.filter(
+      (s) => s.status === 'PENDING' && canReviewItem(s.user_id) && s.department_id === deptId
+    ).length;
 
   // Memoized department users
   const deptUsers = useMemo(() => {
@@ -746,7 +774,10 @@ export function LeaveManagementView({
         {/* Tab Navigation */}
         <div className="flex gap-2 mt-4 border-b border-slate-200">
           <button
-            onClick={() => setActiveTab('schedule')}
+            onClick={() => {
+              userPickedTabRef.current = true;
+              setActiveTab('schedule');
+            }}
             data-testid="tab-schedule"
             className={`px-6 py-3 font-bold transition border-b-2 flex items-center gap-1.5 ${
               activeTab === 'schedule'
@@ -760,7 +791,10 @@ export function LeaveManagementView({
             月度排班
           </button>
           <button
-            onClick={() => setActiveTab('leave')}
+            onClick={() => {
+              userPickedTabRef.current = true;
+              setActiveTab('leave');
+            }}
             data-testid="tab-leave"
             className={`px-6 py-3 font-bold transition border-b-2 flex items-center gap-1.5 ${
               activeTab === 'leave'
@@ -828,6 +862,9 @@ export function LeaveManagementView({
                   {departments.map((dept) => (
                     <option key={dept.id} value={dept.id}>
                       {dept.name}
+                      {pendingScheduleByDept(dept.id) > 0
+                        ? ` (${pendingScheduleByDept(dept.id)})`
+                        : ''}
                     </option>
                   ))}
                 </select>
@@ -1341,6 +1378,13 @@ export function LeaveManagementView({
                   const reviewable = canReviewItem(schedule.user_id);
                   const canReview = reviewable && schedule.status === 'PENDING';
                   const canManageApproved = reviewable && schedule.status === 'APPROVED';
+                  // 後端對過去月份的已批准排假一律拒絕刪除，所以過去月份不顯示刪除鈕
+                  const nowLocal = new Date();
+                  const isPastMonthSchedule =
+                    schedule.year < nowLocal.getFullYear() ||
+                    (schedule.year === nowLocal.getFullYear() &&
+                      schedule.month < nowLocal.getMonth() + 1);
+                  const canDeleteApproved = canManageApproved && !isPastMonthSchedule;
                   const isOwnSchedule = schedule.user_id === currentUser.id;
                   const canWithdraw = isOwnSchedule && schedule.status === 'PENDING';
                   const needsUpperReview =
@@ -1468,19 +1512,21 @@ export function LeaveManagementView({
                                     >
                                       ✏️ 調整
                                     </button>
-                                    <button
-                                      onClick={() =>
-                                        handleDeleteSchedule(
-                                          schedule.id,
-                                          users.find((u) => u.id === schedule.user_id)?.name ||
-                                            '未知',
-                                          `${schedule.year}年${schedule.month}月`
-                                        )
-                                      }
-                                      className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
-                                    >
-                                      🗑️ 刪除
-                                    </button>
+                                    {canDeleteApproved && (
+                                      <button
+                                        onClick={() =>
+                                          handleDeleteSchedule(
+                                            schedule.id,
+                                            users.find((u) => u.id === schedule.user_id)?.name ||
+                                              '未知',
+                                            `${schedule.year}年${schedule.month}月`
+                                          )
+                                        }
+                                        className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
+                                      >
+                                        🗑️ 刪除
+                                      </button>
+                                    )}
                                   </>
                                 ) : (
                                   <>
@@ -1541,11 +1587,14 @@ export function LeaveManagementView({
                 const needsUpperReview =
                   canApprove && !reviewable && isOwn && isPendingLeave(leave.status);
                 // 取消：待審／有衝突／已批准，且（本人或可審核者）
+                // 本人的已批准單且結束日已過（休完了）不能自己取消（後端 400）；可審核者仍可
+                const endedApproved =
+                  leave.status === 'APPROVED' && leave.end_date < toDateString(new Date());
                 const canCancelThis =
                   (leave.status === 'PENDING' ||
                     leave.status === 'CONFLICT' ||
                     leave.status === 'APPROVED') &&
-                  (isOwn || reviewable);
+                  (reviewable || (isOwn && !endedApproved));
 
                 return (
                   <div

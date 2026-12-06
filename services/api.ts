@@ -84,6 +84,9 @@ if (USE_MOCK_API) {
 
 const delay = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 目前登入的 token（REST 與 WebSocket AUTH 共用同一個來源）
+export const getAuthToken = (): string | null => localStorage.getItem('auth_token');
+
 const getAuthHeaders = () => {
   const token = localStorage.getItem('auth_token');
   return {

@@ -268,11 +268,12 @@ router.delete('/:id', auth_1.authenticateToken, async (req, res) => {
 
         // Cascade delete related data
         console.log('[Departments] Cascade deleting related data for:', id);
-        await db.run('DELETE FROM schedules WHERE department_id = ?', [id]);
+        // 只刪「申請人已不存在」的孤兒列；申請人還在（例如已調到別的部門）的一律保留
+        await db.run('DELETE FROM schedules WHERE department_id = ? AND user_id NOT IN (SELECT id FROM users)', [id]);
         await db.run('DELETE FROM schedule_rules WHERE department_id = ?', [id]);
         await db.run('DELETE FROM routine_templates WHERE department_id = ?', [id]);
         await db.run('DELETE FROM routine_records WHERE department_id = ?', [id]);
-        await db.run('DELETE FROM leave_requests WHERE department_id = ?', [id]);
+        await db.run('DELETE FROM leave_requests WHERE department_id = ? AND user_id NOT IN (SELECT id FROM users)', [id]);
         
         // Delete department
         await db.run('DELETE FROM departments WHERE id = ?', [id]);

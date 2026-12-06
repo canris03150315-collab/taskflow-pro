@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const { authenticateToken, requireRole } = require('../middleware/auth');
-const { normalizeLeaveType, canReview } = require('../utils/leave-policy');
+const { validateNewLeave, canReview } = require('../utils/leave-policy');
 const path = require('path');
 const fs = require('fs');
 
@@ -301,8 +301,10 @@ function executeAction(db, action, params, currentUser) {
       // Get user's department
       const leaveUserInfo = safeGet(db, 'SELECT department FROM users WHERE id = ?', [currentUser.id]);
       const leaveTypeRaw = params.type || '事假';
+      const vLeave = validateNewLeave(db, currentUser.id, { leave_type: leaveTypeRaw, start_date: startD, end_date: endD });
+      if (!vLeave.ok) return { success: false, message: `請假申請失敗: ${vLeave.error}` };
       const r7 = safeRun(db, `INSERT INTO leave_requests (id, user_id, department_id, leave_type, start_date, end_date, days, reason, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, currentUser.id, leaveUserInfo?.department || currentUser.department || '', normalizeLeaveType(leaveTypeRaw) || leaveTypeRaw, startD, endD, diffDays, params.reason || '', 'PENDING', now, now]);
+        [id, currentUser.id, leaveUserInfo?.department || currentUser.department || '', vLeave.leaveType, startD, endD, vLeave.days, params.reason || '', 'PENDING', now, now]);
       if (r7?.error) return { success: false, message: `請假申請失敗: ${r7.error}` };
       return { success: true, message: `請假申請已送出（${startD}${endD !== startD ? ' ~ ' + endD : ''}）` };
     }
@@ -324,7 +326,7 @@ function executeAction(db, action, params, currentUser) {
       const chk8 = canReview(currentUser, leave.user_id, safeGet(db, 'SELECT department FROM users WHERE id = ?', [leave.user_id])?.department || leave.department_id);
       if (!chk8.ok) return { success: false, message: `批准失敗: ${chk8.error}` };
       if (leave.status !== 'PENDING' && leave.status !== 'CONFLICT') return { success: false, message: `此假單狀態為「${leave.status}」，無法批准` };
-      const r8 = safeRun(db, "UPDATE leave_requests SET status = 'APPROVED', approver_id = ?, approved_at = ? WHERE id = ? AND status IN ('PENDING', 'CONFLICT')", [currentUser.id, now, params.leaveId]);
+      const r8 = safeRun(db, "UPDATE leave_requests SET status = 'APPROVED', approver_id = ?, approved_at = ?, conflict_override = ? WHERE id = ? AND status IN ('PENDING', 'CONFLICT')", [currentUser.id, now, leave.status === 'CONFLICT' ? 1 : 0, params.leaveId]);
       if (r8?.error) return { success: false, message: `批准失敗: ${r8.error}` };
       if (r8?.changes === 0) return { success: false, message: '此假單已被處理' };
       const leaveUser = safeGet(db, 'SELECT name FROM users WHERE id = ?', [leave.user_id]);

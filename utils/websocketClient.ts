@@ -14,8 +14,18 @@ export class WebSocketClient {
   private intentionalClose: boolean = false;
   private isConnecting: boolean = false;
 
-  constructor(url: string) {
+  private getToken: (() => string | null) | null;
+
+  constructor(url: string, getToken?: () => string | null) {
     this.url = url;
+    this.getToken = getToken || null;
+  }
+
+  // 送 AUTH 讓伺服器知道這條連線是誰；沒有 token 就不送
+  authenticate() {
+    const token = this.getToken ? this.getToken() : null;
+    if (!token) return;
+    this.send({ type: 'AUTH', payload: { token } });
   }
 
   connect() {
@@ -37,12 +47,22 @@ export class WebSocketClient {
           clearTimeout(this.reconnectTimer);
           this.reconnectTimer = null;
         }
+        // 每次連線（含重連）都要重新驗證身分
+        this.authenticate();
       };
 
       this.ws.onmessage = (event) => {
         try {
           const message: WebSocketMessage = JSON.parse(event.data);
-          this.messageHandlers.forEach(handler => handler(message));
+          if (message.type === 'AUTH_FAILED') {
+            // 認證失敗：不要無限重連，等下次登入再連
+            this.intentionalClose = true;
+            if (this.reconnectTimer) {
+              clearTimeout(this.reconnectTimer);
+              this.reconnectTimer = null;
+            }
+          }
+          this.messageHandlers.forEach((handler) => handler(message));
         } catch (error) {
           // silently ignore parse errors
         }
@@ -107,6 +127,6 @@ export class WebSocketClient {
   }
 
   removeMessageHandler(handler: (message: WebSocketMessage) => void) {
-    this.messageHandlers = this.messageHandlers.filter(h => h !== handler);
+    this.messageHandlers = this.messageHandlers.filter((h) => h !== handler);
   }
 }

@@ -1,0 +1,254 @@
+import { execFileSync } from 'child_process';
+import path from 'path';
+import { expect, Page, Locator } from '@playwright/test';
+
+export const API = 'http://localhost:3001/api';
+// 後端限流 1000 次／15 分鐘／IP（trust proxy=1 → 看 X-Forwarded-For）。
+// 測試的 API 輔助呼叫與每個瀏覽器 context 各用一個假 IP，避免共用同一個桶子而被 429。
+export const fakeIp = () =>
+  `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
+const API_IP = fakeIp();
+export const REPO =
+  process.env.TASKFLOW_REPO || 'C:/Users/canri/Projects/Migrated_From_USB/公司內部';
+export const TEST_DB = process.env.TASKFLOW_TEST_DB || 'C:/tmp/taskflow-test-data/taskflow.db';
+
+let cachedBoss: string | null = null;
+/** 用後端自己的 .env 簽一顆老闆 JWT（密鑰不印出、不落檔）。 */
+export function bossToken(): string {
+  if (process.env.E2E_BOSS_TOKEN) return process.env.E2E_BOSS_TOKEN;
+  if (cachedBoss) return cachedBoss;
+  cachedBoss = execFileSync(
+    process.execPath,
+    [
+      '-e',
+      "require('dotenv').config();const j=require('jsonwebtoken');process.stdout.write(j.sign({id:'admin-1773377695379',username:'canris',role:'BOSS'},process.env.JWT_SECRET||'your-secret-key-change-in-production',{expiresIn:'2h'}))",
+    ],
+    { cwd: path.join(REPO, 'backend'), encoding: 'utf8' }
+  );
+  return cachedBoss;
+}
+
+export async function call(method: string, p: string, token: string, body?: unknown) {
+  const res = await fetch(API + p, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+      'x-forwarded-for': API_IP,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* not json */
+  }
+  return { status: res.status, json };
+}
+
+let seq = 0;
+export const uid = () =>
+  `${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+
+export interface TestUser {
+  id: string;
+  name: string;
+  username: string;
+  password: string;
+  role: string;
+  department: string;
+  token: string;
+}
+
+export async function createDept(): Promise<{ id: string; name: string }> {
+  const name = `E2E部門-${uid()}`;
+  const r = await call('POST', '/departments', bossToken(), { name, theme: 'blue', icon: '🏢' });
+  const id = r.json?.department?.id ?? r.json?.id;
+  if (!id) throw new Error(`建部門失敗 ${r.status} ${JSON.stringify(r.json)}`);
+  return { id, name };
+}
+
+export async function createUser(opts: {
+  role: 'BOSS' | 'MANAGER' | 'SUPERVISOR' | 'EMPLOYEE';
+  department: string;
+  label?: string;
+  permissions?: string[];
+}): Promise<TestUser> {
+  const s = uid();
+  const username = `e2e_${s}`;
+  const password = `Pw-${s}-9x`;
+  const name = `${opts.label ?? opts.role}-${s}`;
+  const r = await call('POST', '/users', bossToken(), {
+    name,
+    username,
+    password,
+    role: opts.role,
+    department: opts.department,
+    ...(opts.permissions ? { permissions: opts.permissions } : {}),
+  });
+  if (r.status >= 300) throw new Error(`建使用者失敗 ${r.status} ${JSON.stringify(r.json)}`);
+  const l = await call('POST', '/auth/login', '', { username, password });
+  if (!l.json?.token) throw new Error(`登入失敗 ${l.status} ${JSON.stringify(l.json)}`);
+  return {
+    id: l.json.user.id,
+    name,
+    username,
+    password,
+    role: opts.role,
+    department: opts.department,
+    token: l.json.token,
+  };
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+export const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/** 距今 n 天的日期字串（本機時區，與 Asia/Taipei 一致）。 */
+export const dayOffset = (n: number) => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return ymd(d);
+};
+/** 每個呼叫拿到不同的、互不重疊的日期窗（同一使用者內避免意外重疊）。 */
+let win = 20;
+export const nextWindow = (len = 1) => {
+  const start = dayOffset(win);
+  const end = dayOffset(win + len - 1);
+  win += len + 3;
+  return { start, end };
+};
+
+export async function createLeave(
+  u: TestUser,
+  o: { start: string; end?: string; type?: string; reason?: string }
+): Promise<string> {
+  const r = await call('POST', '/leaves', u.token, {
+    leave_type: o.type ?? 'ANNUAL',
+    start_date: o.start,
+    end_date: o.end ?? o.start,
+    reason: o.reason ?? 'e2e',
+  });
+  const id = r.json?.leave?.id ?? r.json?.id;
+  if (r.status >= 300 || !id) throw new Error(`建假單失敗 ${r.status} ${JSON.stringify(r.json)}`);
+  return id;
+}
+
+export async function leavesOf(u: TestUser): Promise<any[]> {
+  const r = await call('GET', '/leaves', u.token);
+  const list = Array.isArray(r.json) ? r.json : (r.json?.leaves ?? []);
+  return list.filter((l: any) => l.user_id === u.id);
+}
+
+/** 下個月（排假預設月份）。 */
+export function nextMonth() {
+  const t = new Date();
+  const d = new Date(t.getFullYear(), t.getMonth() + 1, 1);
+  return { year: d.getFullYear(), month: d.getMonth() + 1 };
+}
+
+export async function createSchedule(u: TestUser, days = [3, 10, 17]) {
+  const { year, month } = nextMonth();
+  const r = await call('POST', '/schedules', u.token, { year, month, selectedDays: days });
+  if (r.status >= 300) throw new Error(`建排假失敗 ${r.status} ${JSON.stringify(r.json)}`);
+  return r.json;
+}
+
+/** 直接寫測試副本（API 建不出的舊資料）。 */
+export function insertLegacyLeave(row: {
+  user_id: string;
+  department_id: string;
+  leave_type: string;
+  start_date: string;
+  end_date?: string;
+  status: string;
+  has_conflict?: number;
+  conflict_details?: string | null;
+  reason?: string;
+}): string {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { timeout: 10_000 });
+  const id = `legacy-${uid()}`;
+  const now = new Date().toISOString();
+  try {
+    db.prepare(
+      `INSERT INTO leave_requests (id, user_id, department_id, leave_type, start_date, end_date,
+        start_period, end_period, days, reason, status, has_conflict, conflict_details,
+        conflict_override, created_at, updated_at)
+       VALUES (?,?,?,?,?,?, 'FULL','FULL', 1, ?, ?, ?, ?, 0, ?, ?)`
+    ).run(
+      id,
+      row.user_id,
+      row.department_id,
+      row.leave_type,
+      row.start_date,
+      row.end_date ?? row.start_date,
+      row.reason ?? 'legacy',
+      row.status,
+      row.has_conflict ?? 0,
+      row.conflict_details ?? null,
+      now,
+      now
+    );
+  } finally {
+    db.close();
+  }
+  return id;
+}
+
+// ---- UI helpers ----
+/**
+ * 登入送出，並等到登入後那批資料（含假單）全部回來、前端把它們放進 state 為止。
+ * handleLogin 是先 setCurrentUser、再非同步抓資料；若在資料到齊前就點進假表頁，預設分頁會停在排班（見回報「觀察」）。
+ */
+export async function submitLogin(page: Page, username: string, password: string, mobile = false) {
+  let inflight = 0;
+  const onReq = (r: any) => {
+    if (r.url().includes('/api/')) inflight++;
+  };
+  const onEnd = (r: any) => {
+    if (r.url().includes('/api/')) inflight--;
+  };
+  page.on('request', onReq);
+  page.on('requestfinished', onEnd);
+  page.on('requestfailed', onEnd);
+  const leavesDone = page.waitForResponse(
+    (r) => /\/api\/leaves$/.test(r.url()) && r.request().method() === 'GET'
+  );
+  await page.getByPlaceholder('請輸入您的員工帳號').fill(username);
+  await page.getByPlaceholder('請輸入登入密碼').fill(password);
+  await page.getByRole('button', { name: '登入系統' }).click();
+  // 手機版側邊欄預設收在畫面外，改用底部導航的「更多」當登入完成訊號
+  await expect(page.getByRole('button', { name: mobile ? '更多' : '登出系統' })).toBeVisible();
+  await leavesDone;
+  await expect.poll(() => inflight, { timeout: 15_000 }).toBe(0);
+  await page.waitForTimeout(300); // 讓 React 把最後一批 state 套上（只是收尾，不是主要等待）
+  page.off('request', onReq);
+  page.off('requestfinished', onEnd);
+  page.off('requestfailed', onEnd);
+}
+
+export async function uiLogin(page: Page, u: TestUser) {
+  await page.goto('/');
+  await submitLogin(page, u.username, u.password);
+}
+
+export async function openLeaves(page: Page, mobile = false) {
+  if (mobile) {
+    // 底部「更多」被右下角浮動聊天鈕蓋住，改點頂部漢堡選單
+    await page.locator('header button.md\\:hidden').first().click();
+  }
+  await page.getByRole('button', { name: '假表管理', exact: true }).click();
+  await expect(page.locator('h1', { hasText: '假表管理' })).toBeVisible();
+}
+
+export const card = (page: Page, id: string): Locator =>
+  page.locator(`[data-testid="leave-card"][data-leave-id="${id}"]`);
+
+export async function noHorizontalScroll(page: Page) {
+  const r = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    cw: document.documentElement.clientWidth,
+  }));
+  expect(r.sw, `scrollWidth ${r.sw} > clientWidth ${r.cw}`).toBeLessThanOrEqual(r.cw);
+}

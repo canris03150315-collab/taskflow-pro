@@ -27,7 +27,7 @@ import { LoginPage } from './components/LoginPage';
 import { SetupPage } from './components/SetupPage';
 import { UserModal } from './components/UserModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
-import { api, request } from './services/api';
+import { api, request, getAuthToken } from './services/api';
 import { NotificationToast, Notification } from './components/NotificationToast';
 import { ToastProvider, useToast } from './components/Toast';
 import { WebSocketClient, WebSocketMessage } from './utils/websocketClient';
@@ -138,6 +138,9 @@ function AppContent() {
 
   // WebSocket Client
   const wsClientRef = useRef<WebSocketClient | null>(null);
+
+  // 目前登入者 id：非同步回應回來時用來丟棄「換人／登出之後才到」的過期資料
+  const currentUserIdRef = useRef<string | null>(null);
 
   // UI States
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
@@ -281,8 +284,11 @@ function AppContent() {
 
   // 只重抓假單（不顯示整頁載入畫面）；失敗保留舊清單
   const refreshLeaves = async (silent = false) => {
+    const requestedBy = currentUserIdRef.current;
     try {
       const latest = await api.leaves.getAll();
+      // 回應回來時使用者已換人或已登出：丟棄，避免舊帳號的假單蓋掉新帳號的畫面
+      if (!requestedBy || currentUserIdRef.current !== requestedBy) return;
       setLeaves(Array.isArray(latest) ? latest : []);
     } catch (error) {
       console.error('更新假單資料失敗:', error);
@@ -294,6 +300,10 @@ function AppContent() {
     loadData();
   }, []);
 
+  useEffect(() => {
+    currentUserIdRef.current = currentUser ? currentUser.id : null;
+  }, [currentUser]);
+
   // WebSocket 即時更新監聽
   useEffect(() => {
     if (!currentUser) return;
@@ -304,7 +314,8 @@ function AppContent() {
       import.meta.env.VITE_WS_URL ||
       `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
     console.log('[WebSocket] 連接到:', wsUrl);
-    const wsClient = new WebSocketClient(wsUrl);
+    // 連線（含每次重連）時由 client 用 getAuthToken 送 AUTH，否則伺服器不會推播給這個連線
+    const wsClient = new WebSocketClient(wsUrl, getAuthToken);
     wsClientRef.current = wsClient;
 
     // 添加訊息處理器
@@ -566,6 +577,7 @@ function AppContent() {
   };
 
   const handleLogin = async (user: User) => {
+    currentUserIdRef.current = user.id;
     setCurrentUser(user);
     setCurrentPage(isCentralMode ? 'central-dashboard' : 'dashboard');
 
@@ -591,9 +603,14 @@ function AppContent() {
       if (results[6].status === 'fulfilled' && results[6].value.menuGroups) {
         setMenuGroups(results[6].value.menuGroups);
       }
-      setLeaves(
-        results[7].status === 'fulfilled' && Array.isArray(results[7].value) ? results[7].value : []
-      );
+      // 回應回來時已登出或換人：不要把這個人的假單塞進別人的畫面
+      if (currentUserIdRef.current === user.id) {
+        setLeaves(
+          results[7].status === 'fulfilled' && Array.isArray(results[7].value)
+            ? results[7].value
+            : []
+        );
+      }
     } catch (err) {
       console.error('Failed to load data after login', err);
     }
@@ -601,7 +618,8 @@ function AppContent() {
 
   const handleLogout = () => {
     api.auth.logout(); // 清除 token
-    setCurrentUser(null);
+    currentUserIdRef.current = null;
+    setCurrentUser(null); // WebSocket effect 的清理會關閉連線，下次登入再重連＋AUTH
     setLeaves([]); // 避免下一個登入的人看到上一個人的假單
     setCurrentPage(isCentralMode ? 'central-dashboard' : 'dashboard');
     setBoardTab('all');
