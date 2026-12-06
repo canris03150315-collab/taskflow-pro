@@ -845,7 +845,10 @@ describe('排假', () => {
   it('SUPERVISOR＋APPROVE_LEAVES 對別的部門（B）存排假規則：後端維持 403；前端目標部門只在 BOSS／MANAGER 時用 selectedDepartment', async () => {
     const r = await E.call('PUT', '/api/schedules/rules/B', 'supAperm', { max_days_per_month: 7 });
     expect(r.status).toBe(403);
-    const view = fs.readFileSync(path.join(ROOT, 'components', 'LeaveManagementView.tsx'), 'utf8');
+    const view = fs.readFileSync(
+      path.join(ROOT, 'components', 'leave', 'LeaveManagementView.tsx'),
+      'utf8'
+    );
     const m = view.match(/const ruleTargetDept = ([^;]+);/);
     expect(m).toBeTruthy();
     expect(m[1]).toMatch(/canPickRuleDept\s*\?\s*selectedDepartment\s*:\s*currentUser\.department/);
@@ -1070,7 +1073,22 @@ describe('AI 助理路徑（/api/ai/confirm，不經 LLM：直接寫入待確認
 // ======================================================================
 describe('前端靜態抽測（不開瀏覽器）', () => {
   const ts = require('typescript');
-  const src = fs.readFileSync(path.join(ROOT, 'components', 'LeaveManagementView.tsx'), 'utf8');
+  const readLeaveSrc = (...p) =>
+    fs.readFileSync(path.join(ROOT, 'components', 'leave', ...p), 'utf8');
+  const modelSrc = readLeaveSrc('leaveModel.ts');
+  const bodySrc = readLeaveSrc('LeaveManagementView.tsx');
+  const src = [
+    bodySrc,
+    modelSrc,
+    readLeaveSrc('views', 'LeaveListView.tsx'),
+    readLeaveSrc('views', 'ScheduleCalendarView.tsx'),
+    readLeaveSrc('views', 'ScheduleListView.tsx'),
+    readLeaveSrc('modals', 'ApplyLeaveModal.tsx'),
+    readLeaveSrc('modals', 'RulesModal.tsx'),
+    readLeaveSrc('modals', 'SubmitScheduleModal.tsx'),
+    readLeaveSrc('modals', 'EditScheduleModal.tsx'),
+    readLeaveSrc('modals', 'RejectModal.tsx'),
+  ].join('\n');
 
   function loadFrontendNormalize() {
     const start = src.indexOf('const LEAVE_TYPES');
@@ -1084,9 +1102,20 @@ describe('前端靜態抽測（不開瀏覽器）', () => {
     return m.exports;
   }
   function loadFrontendScope() {
-    const start = src.indexOf('const hasApproveLeaves');
-    const end = src.indexOf('const isPendingLeave');
-    const body = ts.transpileModule(src.slice(start, end), {
+    // reviewScope 判斷式現在在 leaveModel.ts 的 getReviewScope；canApprove／canReviewItem 仍在本體
+    const scopeFn = modelSrc
+      .slice(
+        modelSrc.indexOf('export const getReviewScope'),
+        modelSrc.indexOf('export const isPendingLeave')
+      )
+      .replace('export const', 'const');
+    const bodyPart = bodySrc.slice(
+      bodySrc.indexOf('const reviewScope'),
+      bodySrc.indexOf('const isPendingLeave') === -1
+        ? bodySrc.indexOf('const pendingLeaveCount')
+        : bodySrc.indexOf('const isPendingLeave')
+    );
+    const body = ts.transpileModule(scopeFn + '\n' + bodyPart, {
       compilerOptions: { target: ts.ScriptTarget.ES2019 },
     }).outputText;
     return new Function(
