@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const { authenticateToken, requireRole } = require('../middleware/auth');
+const { normalizeLeaveType, canReview } = require('../utils/leave-policy');
 const path = require('path');
 const fs = require('fs');
 
@@ -299,8 +300,9 @@ function executeAction(db, action, params, currentUser) {
       const diffDays = Math.max(1, Math.ceil((dEnd - dStart) / (1000*60*60*24)) + 1);
       // Get user's department
       const leaveUserInfo = safeGet(db, 'SELECT department FROM users WHERE id = ?', [currentUser.id]);
+      const leaveTypeRaw = params.type || '事假';
       const r7 = safeRun(db, `INSERT INTO leave_requests (id, user_id, department_id, leave_type, start_date, end_date, days, reason, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, currentUser.id, leaveUserInfo?.department || '', params.type || '事假', startD, endD, diffDays, params.reason || '', 'PENDING', now, now]);
+        [id, currentUser.id, leaveUserInfo?.department || currentUser.department || '', normalizeLeaveType(leaveTypeRaw) || leaveTypeRaw, startD, endD, diffDays, params.reason || '', 'PENDING', now, now]);
       if (r7?.error) return { success: false, message: `請假申請失敗: ${r7.error}` };
       return { success: true, message: `請假申請已送出（${startD}${endD !== startD ? ' ~ ' + endD : ''}）` };
     }
@@ -319,8 +321,12 @@ function executeAction(db, action, params, currentUser) {
     case 'APPROVE_LEAVE': {
       const leave = safeGet(db, 'SELECT * FROM leave_requests WHERE id = ?', [params.leaveId]);
       if (!leave) return { success: false, message: '找不到該請假申請' };
-      const r8 = safeRun(db, "UPDATE leave_requests SET status = 'APPROVED', approver_id = ?, approved_at = ? WHERE id = ?", [currentUser.id, now, params.leaveId]);
+      const chk8 = canReview(currentUser, leave.user_id, safeGet(db, 'SELECT department FROM users WHERE id = ?', [leave.user_id])?.department || leave.department_id);
+      if (!chk8.ok) return { success: false, message: `批准失敗: ${chk8.error}` };
+      if (leave.status !== 'PENDING' && leave.status !== 'CONFLICT') return { success: false, message: `此假單狀態為「${leave.status}」，無法批准` };
+      const r8 = safeRun(db, "UPDATE leave_requests SET status = 'APPROVED', approver_id = ?, approved_at = ? WHERE id = ? AND status IN ('PENDING', 'CONFLICT')", [currentUser.id, now, params.leaveId]);
       if (r8?.error) return { success: false, message: `批准失敗: ${r8.error}` };
+      if (r8?.changes === 0) return { success: false, message: '此假單已被處理' };
       const leaveUser = safeGet(db, 'SELECT name FROM users WHERE id = ?', [leave.user_id]);
       return { success: true, message: `已批准 ${leaveUser?.name || '員工'} 的請假申請` };
     }
@@ -328,8 +334,12 @@ function executeAction(db, action, params, currentUser) {
     case 'REJECT_LEAVE': {
       const leave2 = safeGet(db, 'SELECT * FROM leave_requests WHERE id = ?', [params.leaveId]);
       if (!leave2) return { success: false, message: '找不到該請假申請' };
-      const r9 = safeRun(db, "UPDATE leave_requests SET status = 'REJECTED', approver_id = ?, approved_at = ? WHERE id = ?", [currentUser.id, now, params.leaveId]);
+      const chk9 = canReview(currentUser, leave2.user_id, safeGet(db, 'SELECT department FROM users WHERE id = ?', [leave2.user_id])?.department || leave2.department_id);
+      if (!chk9.ok) return { success: false, message: `駁回失敗: ${chk9.error}` };
+      if (leave2.status !== 'PENDING' && leave2.status !== 'CONFLICT') return { success: false, message: `此假單狀態為「${leave2.status}」，無法駁回` };
+      const r9 = safeRun(db, "UPDATE leave_requests SET status = 'REJECTED', approver_id = ?, approved_at = ? WHERE id = ? AND status IN ('PENDING', 'CONFLICT')", [currentUser.id, now, params.leaveId]);
       if (r9?.error) return { success: false, message: `駁回失敗: ${r9.error}` };
+      if (r9?.changes === 0) return { success: false, message: '此假單已被處理' };
       const leaveUser2 = safeGet(db, 'SELECT name FROM users WHERE id = ?', [leave2.user_id]);
       return { success: true, message: `已駁回 ${leaveUser2?.name || '員工'} 的請假申請` };
     }

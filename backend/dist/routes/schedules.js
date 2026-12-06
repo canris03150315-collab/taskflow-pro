@@ -1,39 +1,72 @@
 const express = require('express');
 const router = express.Router();
+const { permList, reviewScope, canReview, ownerDepartment } = require('../utils/leave-policy');
+
+// 驗證 selectedDays：非空、不重複、整數、1..當月天數；回傳錯誤訊息或 null
+function validateSelectedDays(selectedDays, year, month) {
+  if (!Array.isArray(selectedDays) || selectedDays.length === 0) {
+    return '請至少選擇一天';
+  }
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const seen = new Set();
+  for (const d of selectedDays) {
+    if (!Number.isInteger(d) || d < 1 || d > daysInMonth) {
+      return `選擇的日期必須是 1 到 ${daysInMonth} 的整數`;
+    }
+    if (seen.has(d)) {
+      return '選擇的日期不可重複';
+    }
+    seen.add(d);
+  }
+  return null;
+}
+
+function parseRuleInt(v) {
+  const n = (typeof v === 'number') ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+const SCHEDULE_SELECT = 'SELECT s.*, u.department AS owner_dept FROM schedules s LEFT JOIN users u ON u.id = s.user_id';
+const SCHEDULE_ORDER = ' ORDER BY s.year DESC, s.month DESC, s.submitted_at DESC';
+
+// department_id 回申請人現在的部門
+function formatSchedule(row) {
+  if (!row) return row;
+  const { owner_dept, ...rest } = row;
+  return { ...rest, department_id: owner_dept ? owner_dept : rest.department_id };
+}
 
 function schedulesRoutes(db, wsServer) {
   const { authenticateToken } = require('../middleware/auth');
+
+  async function getFormattedSchedule(id) {
+    return formatSchedule(await db.get(`${SCHEDULE_SELECT} WHERE s.id = ?`, [id]));
+  }
 
   // Get all schedules (filtered by role)
   router.get('/', authenticateToken, async (req, res) => {
     try {
       const currentUser = req.user;
-      let schedules;
+      const scope = reviewScope(currentUser);
+      const curDept = "COALESCE(NULLIF(u.department, ''), s.department_id)";
+      let rows;
 
-      if (currentUser.role === 'BOSS' || currentUser.role === 'MANAGER') {
-        schedules = await db.all('SELECT * FROM schedules ORDER BY year DESC, month DESC, submitted_at DESC') || [];
-      } else if (currentUser.role === 'SUPERVISOR') {
-        // Check if SUPERVISOR has cross-department permission
-        const userPerms = currentUser.permissions ? (typeof currentUser.permissions === 'string' ? JSON.parse(currentUser.permissions) : currentUser.permissions) : [];
-        const hasApproveLeaves = userPerms.includes('APPROVE_LEAVES');
-
-        if (hasApproveLeaves) {
-          schedules = await db.all('SELECT * FROM schedules ORDER BY year DESC, month DESC, submitted_at DESC') || [];
-        } else {
-          schedules = await db.all(
-            'SELECT * FROM schedules WHERE department_id = ? ORDER BY year DESC, month DESC, submitted_at DESC',
-            [currentUser.department]
-          ) || [];
-        }
+      if (scope === 'ALL') {
+        rows = await db.all(SCHEDULE_SELECT + SCHEDULE_ORDER);
+      } else if (scope === 'DEPT') {
+        rows = await db.all(
+          `${SCHEDULE_SELECT} WHERE ${curDept} = ? OR s.user_id = ?${SCHEDULE_ORDER}`,
+          [currentUser.department, currentUser.id]
+        );
       } else {
-        // EMPLOYEE can see their own + all APPROVED in department
-        schedules = await db.all(
-          "SELECT * FROM schedules WHERE user_id = ? OR (department_id = ? AND status = 'APPROVED') ORDER BY year DESC, month DESC, submitted_at DESC",
+        // 自己的 + 本部門已批准的
+        rows = await db.all(
+          `${SCHEDULE_SELECT} WHERE s.user_id = ? OR (${curDept} = ? AND s.status = 'APPROVED')${SCHEDULE_ORDER}`,
           [currentUser.id, currentUser.department]
-        ) || [];
+        );
       }
 
-      res.json(schedules);
+      res.json((rows || []).map(formatSchedule));
     } catch (error) {
       console.error('Get schedules error:', error);
       res.status(500).json({ error: '伺服器內部錯誤' });
@@ -46,8 +79,30 @@ function schedulesRoutes(db, wsServer) {
       const currentUser = req.user;
       const { year, month, selectedDays } = req.body;
 
-      if (!year || !month || !selectedDays || !Array.isArray(selectedDays)) {
+      if (!Number.isInteger(year) || year < 2020 || year > 2100 ||
+          !Number.isInteger(month) || month < 1 || month > 12) {
         return res.status(400).json({ error: '輸入資料無效' });
+      }
+
+      const daysError = validateSelectedDays(selectedDays, year, month);
+      if (daysError) {
+        return res.status(400).json({ error: daysError });
+      }
+
+      const department = await ownerDepartment(db, currentUser.id, currentUser.department);
+
+      const rules = await db.get('SELECT * FROM schedule_rules WHERE department_id = ?', [department]);
+      const maxDays = rules && rules.max_days_per_month != null ? rules.max_days_per_month : 8;
+      if (selectedDays.length > maxDays) {
+        return res.status(400).json({ error: `每月最多可排 ${maxDays} 天假` });
+      }
+
+      const dup = await db.get(
+        "SELECT id FROM schedules WHERE user_id = ? AND year = ? AND month = ? AND status IN ('PENDING', 'APPROVED')",
+        [currentUser.id, year, month]
+      );
+      if (dup) {
+        return res.status(409).json({ error: '這個月已送過假表' });
       }
 
       const id = `schedule-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -60,10 +115,10 @@ function schedulesRoutes(db, wsServer) {
           id, user_id, department_id, year, month, selected_days, total_days,
           status, submitted_at, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)`,
-        [id, currentUser.id, currentUser.department, year, month, selectedDaysStr, totalDays, now, now, now]
+        [id, currentUser.id, department, year, month, selectedDaysStr, totalDays, now, now, now]
       );
 
-      const schedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
+      const schedule = await getFormattedSchedule(id);
 
       if (wsServer) {
         wsServer.broadcast('SCHEDULE_CREATED', schedule);
@@ -76,6 +131,36 @@ function schedulesRoutes(db, wsServer) {
     }
   });
 
+  // 審核共用前置檢查（approve / reject / PUT）；失敗時已回應並回 null
+  async function loadReviewable(req, res, allowedStatuses, deniedMsg) {
+    const currentUser = req.user;
+    const { id } = req.params;
+
+    if (reviewScope(currentUser) === 'NONE') {
+      res.status(403).json({ error: '權限不足' });
+      return null;
+    }
+
+    const schedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
+    if (!schedule) {
+      res.status(404).json({ error: '找不到該排班' });
+      return null;
+    }
+
+    const ownerDept = await ownerDepartment(db, schedule.user_id, schedule.department_id);
+    const r = canReview(currentUser, schedule.user_id, ownerDept);
+    if (!r.ok) {
+      res.status(r.status).json({ error: r.error });
+      return null;
+    }
+
+    if (!allowedStatuses.includes(schedule.status)) {
+      res.status(400).json({ error: `${deniedMsg}（目前狀態：${schedule.status}）` });
+      return null;
+    }
+    return { schedule, ownerDept };
+  }
+
   // Approve schedule
   router.post('/:id/approve', authenticateToken, async (req, res) => {
     try {
@@ -83,39 +168,26 @@ function schedulesRoutes(db, wsServer) {
       const { id } = req.params;
       const { review_notes } = req.body;
 
-      // Check permission including APPROVE_LEAVES
-      const userPermsApprove = currentUser.permissions ? (typeof currentUser.permissions === 'string' ? JSON.parse(currentUser.permissions) : currentUser.permissions) : [];
-      const hasApproveLeaves = userPermsApprove.includes('APPROVE_LEAVES');
-      
-      const canApprove =
-        currentUser.role === 'BOSS' ||
-        currentUser.role === 'MANAGER' ||
-        currentUser.role === 'SUPERVISOR' ||
-        hasApproveLeaves;
-
-      if (!canApprove) {
-        return res.status(403).json({ error: '權限不足' });
-      }
-
-      const schedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
-      if (!schedule) {
-        return res.status(404).json({ error: '找不到該排班' });
-      }
+      const ctx = await loadReviewable(req, res, ['PENDING'], '只能審核待審的排班');
+      if (!ctx) return;
 
       const now = new Date().toISOString();
 
-      await db.run(
+      const result = await db.run(
         `UPDATE schedules SET
           status = 'APPROVED',
           reviewed_by = ?,
           reviewed_at = ?,
           review_notes = ?,
           updated_at = ?
-        WHERE id = ?`,
+        WHERE id = ? AND status = 'PENDING'`,
         [currentUser.id, now, review_notes || '', now, id]
       );
+      if (!result || result.changes === 0) {
+        return res.status(409).json({ error: '此排班已被處理' });
+      }
 
-      const updatedSchedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
+      const updatedSchedule = await getFormattedSchedule(id);
 
       if (wsServer) {
         wsServer.broadcast('SCHEDULE_UPDATED', updatedSchedule);
@@ -135,39 +207,30 @@ function schedulesRoutes(db, wsServer) {
       const { id } = req.params;
       const { review_notes } = req.body;
 
-      // Check permission including APPROVE_LEAVES
-      const userPermsReject = currentUser.permissions ? (typeof currentUser.permissions === 'string' ? JSON.parse(currentUser.permissions) : currentUser.permissions) : [];
-      const hasApproveLeavesReject = userPermsReject.includes('APPROVE_LEAVES');
-      
-      const canReject =
-        currentUser.role === 'BOSS' ||
-        currentUser.role === 'MANAGER' ||
-        currentUser.role === 'SUPERVISOR' ||
-        hasApproveLeavesReject;
+      const ctx = await loadReviewable(req, res, ['PENDING'], '只能審核待審的排班');
+      if (!ctx) return;
 
-      if (!canReject) {
-        return res.status(403).json({ error: '權限不足' });
-      }
-
-      const schedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
-      if (!schedule) {
-        return res.status(404).json({ error: '找不到該排班' });
+      if (typeof review_notes !== 'string' || review_notes.trim() === '') {
+        return res.status(400).json({ error: '駁回需填寫原因' });
       }
 
       const now = new Date().toISOString();
 
-      await db.run(
+      const result = await db.run(
         `UPDATE schedules SET
           status = 'REJECTED',
           reviewed_by = ?,
           reviewed_at = ?,
           review_notes = ?,
           updated_at = ?
-        WHERE id = ?`,
-        [currentUser.id, now, review_notes || '', now, id]
+        WHERE id = ? AND status = 'PENDING'`,
+        [currentUser.id, now, review_notes, now, id]
       );
+      if (!result || result.changes === 0) {
+        return res.status(409).json({ error: '此排班已被處理' });
+      }
 
-      const updatedSchedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
+      const updatedSchedule = await getFormattedSchedule(id);
 
       if (wsServer) {
         wsServer.broadcast('SCHEDULE_UPDATED', updatedSchedule);
@@ -180,27 +243,19 @@ function schedulesRoutes(db, wsServer) {
     }
   });
 
-  // Get department rules
-  
   // Update schedule (for supervisor adjustment)
   router.put('/:id', authenticateToken, async (req, res) => {
     try {
-      const currentUser = req.user;
       const { id } = req.params;
       const { selectedDays } = req.body;
 
-      // Check permission including APPROVE_LEAVES
-      const userPermsUpdate = currentUser.permissions ? (typeof currentUser.permissions === 'string' ? JSON.parse(currentUser.permissions) : currentUser.permissions) : [];
-      const hasApproveLeavesUpdate = userPermsUpdate.includes('APPROVE_LEAVES');
-      
-      const canManage = currentUser.role === 'BOSS' || currentUser.role === 'MANAGER' || currentUser.role === 'SUPERVISOR' || hasApproveLeavesUpdate;
-      if (!canManage) {
-        return res.status(403).json({ error: '權限不足' });
-      }
+      const ctx = await loadReviewable(req, res, ['PENDING', 'APPROVED'], '只能調整待審或已批准的排班');
+      if (!ctx) return;
+      const { schedule, ownerDept } = ctx;
 
-      const schedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
-      if (!schedule) {
-        return res.status(404).json({ error: '找不到該排班' });
+      const daysError = validateSelectedDays(selectedDays, schedule.year, schedule.month);
+      if (daysError) {
+        return res.status(400).json({ error: daysError });
       }
 
       const now = new Date().toISOString();
@@ -209,13 +264,19 @@ function schedulesRoutes(db, wsServer) {
 
       // Re-check conflicts
       const deptSchedules = await db.all(
-        'SELECT * FROM schedules WHERE department_id = ? AND year = ? AND month = ? AND id != ? AND status = ?',
-        [schedule.department_id, schedule.year, schedule.month, id, 'APPROVED']
+        `SELECT s.* FROM schedules s LEFT JOIN users u ON u.id = s.user_id
+         WHERE COALESCE(NULLIF(u.department, ''), s.department_id) = ?
+         AND s.year = ? AND s.month = ? AND s.id != ? AND s.status = ?`,
+        [ownerDept, schedule.year, schedule.month, id, 'APPROVED']
       );
 
-      const deptUsers = await db.all('SELECT * FROM users WHERE department = ?', [schedule.department_id]);
+      // 排除停用帳號（欄位不存在時 is_active 為 undefined，視為在職）
+      const deptUsers = ((await db.all('SELECT * FROM users WHERE department = ?', [ownerDept])) || [])
+        .filter(u => u.is_active !== 0);
       const conflicts = [];
       const daysInMonth = new Date(schedule.year, schedule.month, 0).getDate();
+      const rules = await db.get('SELECT * FROM schedule_rules WHERE department_id = ?', [ownerDept]);
+      const minOnDuty = rules && rules.min_on_duty_staff != null ? rules.min_on_duty_staff : 3;
 
       for (let day = 1; day <= daysInMonth; day++) {
         let offCount = 0;
@@ -227,8 +288,6 @@ function schedulesRoutes(db, wsServer) {
 
         const totalStaff = deptUsers.length;
         const onDutyCount = totalStaff - offCount;
-        const rules = await db.get('SELECT * FROM schedule_rules WHERE department_id = ?', [schedule.department_id]);
-        const minOnDuty = rules ? rules.min_on_duty_staff : 3;
 
         if (onDutyCount < minOnDuty) {
           conflicts.push({ day, onDuty: onDutyCount, required: minOnDuty });
@@ -238,12 +297,15 @@ function schedulesRoutes(db, wsServer) {
       const hasConflict = conflicts.length > 0 ? 1 : 0;
       const conflictDetails = conflicts.length > 0 ? JSON.stringify(conflicts) : null;
 
-      await db.run(
-        'UPDATE schedules SET selected_days = ?, total_days = ?, has_conflict = ?, conflict_details = ?, updated_at = ? WHERE id = ?',
+      const result = await db.run(
+        "UPDATE schedules SET selected_days = ?, total_days = ?, has_conflict = ?, conflict_details = ?, updated_at = ? WHERE id = ? AND status IN ('PENDING', 'APPROVED')",
         [selectedDaysStr, totalDays, hasConflict, conflictDetails, now, id]
       );
+      if (!result || result.changes === 0) {
+        return res.status(409).json({ error: '此排班已被處理' });
+      }
 
-      const updatedSchedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
+      const updatedSchedule = await getFormattedSchedule(id);
       if (wsServer) wsServer.broadcast('SCHEDULE_UPDATED', updatedSchedule);
       res.json({ success: true, schedule: updatedSchedule });
     } catch (error) {
@@ -251,28 +313,24 @@ function schedulesRoutes(db, wsServer) {
       res.status(500).json({ error: '伺服器內部錯誤' });
     }
   });
-router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
+
+  // Get department rules（沒有規則列時回預設值，不寫入）
+  router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
     try {
       const { departmentId } = req.params;
-      
-      let rules = await db.get(
+
+      const rules = await db.get(
         'SELECT * FROM schedule_rules WHERE department_id = ?',
         [departmentId]
       );
 
       if (!rules) {
-        const id = `rule-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        const now = new Date().toISOString();
-        
-        await db.run(
-          `INSERT INTO schedule_rules (
-            id, department_id, max_days_per_month, submission_deadline, min_on_duty_staff,
-            created_at, updated_at
-          ) VALUES (?, ?, 8, 25, 3, ?, ?)`,
-          [id, departmentId, now, now]
-        );
-
-        rules = await db.get('SELECT * FROM schedule_rules WHERE id = ?', [id]);
+        return res.json({
+          department_id: departmentId,
+          max_days_per_month: 8,
+          submission_deadline: 25,
+          min_on_duty_staff: 3
+        });
       }
 
       res.json(rules);
@@ -287,20 +345,29 @@ router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
     try {
       const currentUser = req.user;
       const { departmentId } = req.params;
-      const { max_days_per_month, submission_deadline, min_on_duty_staff } = req.body;
+      const body = req.body || {};
 
-      // Check permission including MANAGE_LEAVE_RULES
-      const userPermsRules = currentUser.permissions ? (typeof currentUser.permissions === 'string' ? JSON.parse(currentUser.permissions) : currentUser.permissions) : [];
-      const hasManageLeaveRules = userPermsRules.includes('MANAGE_LEAVE_RULES');
-      
       const canManage =
         currentUser.role === 'BOSS' ||
         currentUser.role === 'MANAGER' ||
-        hasManageLeaveRules ||
-        (currentUser.role === 'SUPERVISOR' && currentUser.department === departmentId);
+        (currentUser.role === 'SUPERVISOR' && currentUser.department === departmentId) ||
+        (permList(currentUser).includes('MANAGE_LEAVE_RULES') && currentUser.department === departmentId);
 
       if (!canManage) {
         return res.status(403).json({ error: '權限不足' });
+      }
+
+      // 缺欄位保留舊值；給了就必須是 >=0 整數
+      const FIELDS = ['max_days_per_month', 'submission_deadline', 'min_on_duty_staff'];
+      const provided = {};
+      for (const f of FIELDS) {
+        if (body[f] !== undefined) {
+          const n = parseRuleInt(body[f]);
+          if (n === null) {
+            return res.status(400).json({ error: `${f} 必須是大於等於 0 的整數` });
+          }
+          provided[f] = n;
+        }
       }
 
       const now = new Date().toISOString();
@@ -311,6 +378,8 @@ router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
       );
 
       if (rules) {
+        const m = {};
+        for (const f of FIELDS) m[f] = provided[f] !== undefined ? provided[f] : rules[f];
         await db.run(
           `UPDATE schedule_rules SET
             max_days_per_month = ?,
@@ -318,17 +387,20 @@ router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
             min_on_duty_staff = ?,
             updated_at = ?
           WHERE department_id = ?`,
-          [max_days_per_month, submission_deadline, min_on_duty_staff, now, departmentId]
+          [m.max_days_per_month, m.submission_deadline, m.min_on_duty_staff, now, departmentId]
         );
       } else {
+        const defaults = { max_days_per_month: 8, submission_deadline: 25, min_on_duty_staff: 3 };
+        const m = {};
+        for (const f of FIELDS) m[f] = provided[f] !== undefined ? provided[f] : defaults[f];
         const id = `rule-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        
+
         await db.run(
           `INSERT INTO schedule_rules (
             id, department_id, max_days_per_month, submission_deadline, min_on_duty_staff,
             created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [id, departmentId, max_days_per_month, submission_deadline, min_on_duty_staff, now, now]
+          [id, departmentId, m.max_days_per_month, m.submission_deadline, m.min_on_duty_staff, now, now]
         );
       }
 
@@ -341,55 +413,68 @@ router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
     }
   });
 
-
-  // DELETE /:id - 軟刪除排班
+  // DELETE /:id - 本人撤回待審（直接刪除）；主管取消已批准（軟刪除）
   router.delete('/:id', authenticateToken, async (req, res) => {
     try {
       const { id } = req.params;
       const currentUser = req.user;
-      
-      // 1. 查詢排班記錄
+
       const schedule = await db.get('SELECT * FROM schedules WHERE id = ?', [id]);
-      
+
       if (!schedule) {
         return res.status(404).json({ error: '排班不存在' });
       }
-      
-      // 2. 權限檢查
-      const canDelete = 
-        schedule.user_id === currentUser.id || 
-        currentUser.role === 'BOSS' || 
-        (currentUser.role === 'SUPERVISOR' && schedule.department_id === currentUser.department) ||
-        (currentUser.role === 'MANAGER' && schedule.department_id === currentUser.department);
-      
-      if (!canDelete) {
-        return res.status(403).json({ error: '無權刪除此排班' });
+
+      const isOwner = schedule.user_id === currentUser.id;
+
+      // 本人撤回自己 PENDING 的假表：直接刪除該列
+      if (isOwner && schedule.status === 'PENDING') {
+        const del = await db.run("DELETE FROM schedules WHERE id = ? AND status = 'PENDING'", [id]);
+        if (!del || del.changes === 0) {
+          return res.status(409).json({ error: '此排班已被處理' });
+        }
+        if (db.logAction) {
+          db.logAction(currentUser.id, currentUser.name, 'WITHDRAW_SCHEDULE',
+            `撤回排班: ${schedule.year}年${schedule.month}月`, 'INFO');
+        }
+        return res.json({ success: true, message: '排班已撤回' });
       }
-      
-      // 3. 狀態檢查
+
+      // 其餘情況需 canReview（BOSS 可處理自己的；其他人不可處理自己的）
+      const ownerDept = await ownerDepartment(db, schedule.user_id, schedule.department_id);
+      const r = canReview(currentUser, schedule.user_id, ownerDept);
+      if (!r.ok) {
+        const status = (isOwner && r.status === 400) ? 403 : r.status;
+        const error = (isOwner && r.status === 400) ? '已批准的排班請由上一層主管取消' : r.error;
+        return res.status(status).json({ error });
+      }
+
       if (schedule.status !== 'APPROVED') {
-        return res.status(400).json({ error: '只能刪除已批准的排班' });
+        return res.status(400).json({ error: '只能取消已批准的排班' });
       }
-      
-      // 4. 時間檢查
+
       const now = new Date();
       const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       const scheduleMonth = new Date(schedule.year, schedule.month - 1, 1);
-      
+
       if (scheduleMonth < currentMonth) {
         return res.status(400).json({ error: '無法刪除過去的排班' });
       }
-      
-      // 5. 軟刪除
+
       const now_iso = new Date().toISOString();
-      await db.run('UPDATE schedules SET status = ?, updated_at = ? WHERE id = ?', ['CANCELLED', now_iso, id]);
-      
-      // 6. 記錄日誌
+      const result = await db.run(
+        "UPDATE schedules SET status = ?, updated_at = ? WHERE id = ? AND status = 'APPROVED'",
+        ['CANCELLED', now_iso, id]
+      );
+      if (!result || result.changes === 0) {
+        return res.status(409).json({ error: '此排班已被處理' });
+      }
+
       if (db.logAction) {
-        db.logAction(currentUser.id, currentUser.name, 'DELETE_SCHEDULE', 
+        db.logAction(currentUser.id, currentUser.name, 'DELETE_SCHEDULE',
           `刪除排班: ${schedule.year}年${schedule.month}月`, 'INFO');
       }
-      
+
       console.log(`Schedule deleted: ${id} by ${currentUser.name}`);
       res.json({ success: true, message: '排班已刪除' });
     } catch (error) {
@@ -402,5 +487,3 @@ router.get('/rules/:departmentId', authenticateToken, async (req, res) => {
 }
 
 exports.schedulesRoutes = schedulesRoutes;
-
-

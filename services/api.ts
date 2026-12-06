@@ -899,16 +899,11 @@ const RealApi = {
   },
   leaves: {
     getAll: async (): Promise<any[]> => {
-      try {
-        const response = await request<any[] | { leaves: any[] }>('GET', '/leaves');
-        return Array.isArray(response) ? response : response.leaves || [];
-      } catch (error) {
-        console.error('Failed to get leaves', error);
-        return [];
-      }
+      // 不吞錯誤：由呼叫端決定失敗時要保留舊清單或提示
+      const response = await request<any[] | { leaves: any[] }>('GET', '/leaves');
+      return Array.isArray(response) ? response : response.leaves || [];
     },
     create: async (data: any) => request<any>('POST', '/leaves', data),
-    update: async (id: string, data: any) => request<any>('PUT', `/leaves/${id}`, data),
     delete: async (id: string) => request<void>('DELETE', `/leaves/${id}`),
     approve: async (id: string, data?: any) =>
       request<any>('POST', `/leaves/${id}/approve`, data || {}),

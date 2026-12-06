@@ -279,6 +279,17 @@ function AppContent() {
     }
   };
 
+  // 只重抓假單（不顯示整頁載入畫面）；失敗保留舊清單
+  const refreshLeaves = async (silent = false) => {
+    try {
+      const latest = await api.leaves.getAll();
+      setLeaves(Array.isArray(latest) ? latest : []);
+    } catch (error) {
+      console.error('更新假單資料失敗:', error);
+      if (!silent) showError('更新假單資料失敗，顯示的可能不是最新資料');
+    }
+  };
+
   useEffect(() => {
     loadData();
   }, []);
@@ -397,6 +408,15 @@ function AppContent() {
         msg.type === 'work_log_deleted'
       ) {
         window.dispatchEvent(new CustomEvent('worklog-updated'));
+      }
+
+      // 請假事件：靜默重抓，不跳訊息
+      if (
+        msg.type === 'LEAVE_CREATED' ||
+        msg.type === 'LEAVE_UPDATED' ||
+        msg.type === 'LEAVE_DELETED'
+      ) {
+        refreshLeaves(true);
       }
 
       // 建議系統事件
@@ -559,6 +579,7 @@ function AppContent() {
         api.finance.getAll(),
         api.forum.getAll(),
         api.system.getSettings(),
+        api.leaves.getAll(),
       ]);
 
       if (results[0].status === 'fulfilled') setUsers(results[0].value);
@@ -570,6 +591,9 @@ function AppContent() {
       if (results[6].status === 'fulfilled' && results[6].value.menuGroups) {
         setMenuGroups(results[6].value.menuGroups);
       }
+      setLeaves(
+        results[7].status === 'fulfilled' && Array.isArray(results[7].value) ? results[7].value : []
+      );
     } catch (err) {
       console.error('Failed to load data after login', err);
     }
@@ -578,6 +602,7 @@ function AppContent() {
   const handleLogout = () => {
     api.auth.logout(); // 清除 token
     setCurrentUser(null);
+    setLeaves([]); // 避免下一個登入的人看到上一個人的假單
     setCurrentPage(isCentralMode ? 'central-dashboard' : 'dashboard');
     setBoardTab('all');
     setSelectedTaskCategory(null);
@@ -1966,7 +1991,7 @@ function AppContent() {
                   users={users}
                   departments={departments}
                   leaves={leaves}
-                  onRefresh={() => loadData(true)}
+                  onRefresh={() => refreshLeaves()}
                 />
               )}
               {currentPage === 'personnel' && (

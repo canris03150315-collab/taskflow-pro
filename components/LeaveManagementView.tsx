@@ -46,6 +46,30 @@ const LEAVE_TYPES = [
   { value: 'MENSTRUAL', label: '生理假', color: 'bg-rose-100 text-rose-800' },
 ];
 
+// 舊資料／AI 寫入的假別可能是中文，與後端 normalizeLeaveType 同一張對照表
+const LEAVE_TYPE_ALIASES: Record<string, string> = {
+  病假: 'SICK',
+  事假: 'PERSONAL',
+  特休: 'ANNUAL',
+  年假: 'ANNUAL',
+  婚假: 'MARRIAGE',
+  喪假: 'BEREAVEMENT',
+  產假: 'MATERNITY',
+  生理假: 'MENSTRUAL',
+};
+
+const normalizeLeaveType = (value: string | null | undefined): string | null => {
+  const v = (value || '').trim();
+  if (!v) return null;
+  if (LEAVE_TYPES.some((t) => t.value === v)) return v;
+  if (LEAVE_TYPES.some((t) => t.value === v.toUpperCase())) return v.toUpperCase();
+  return LEAVE_TYPE_ALIASES[v] || null;
+};
+
+// 本機日期 YYYY-MM-DD（給日期欄位的 min 用）
+const toDateString = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 const STATUS_CONFIG = {
   PENDING: { label: '待審核', color: 'bg-yellow-100 text-yellow-800' },
   CONFLICT: { label: '有衝突', color: 'bg-orange-100 text-orange-800' },
@@ -62,12 +86,43 @@ export function LeaveManagementView({
   onRefresh,
 }: LeaveManagementViewProps) {
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState<'leave' | 'schedule'>('schedule'); // 預設顯示排班
+
+  // 審核範圍（與後端 reviewScope 同一套）。
+  // 注意：不可用 hasPermission()，它對 BOSS／MANAGER／SUPERVISOR 恆回 true，會讓每個主管都被當成可跨部門。
+  const hasApproveLeaves = !!currentUser.permissions?.includes('APPROVE_LEAVES');
+  const reviewScope: 'ALL' | 'DEPT' | 'NONE' =
+    currentUser.role === 'BOSS' ||
+    currentUser.role === 'MANAGER' ||
+    (currentUser.role === 'SUPERVISOR' && hasApproveLeaves)
+      ? 'ALL'
+      : currentUser.role === 'SUPERVISOR' || (currentUser.role === 'EMPLOYEE' && hasApproveLeaves)
+        ? 'DEPT'
+        : 'NONE';
+  const canApprove = reviewScope !== 'NONE';
+  // 可審核這個人的單：有審核範圍，且不是自己的單（BOSS 上面沒有人，例外）
+  const canReviewItem = (ownerId: string) =>
+    canApprove && (ownerId !== currentUser.id || currentUser.role === 'BOSS');
+  const isPendingLeave = (status: string) => status === 'PENDING' || status === 'CONFLICT';
+  const pendingLeaveCount = leaves.filter(
+    (l) => isPendingLeave(l.status) && canReviewItem(l.user_id)
+  ).length;
+
+  // 預設分頁只在第一次掛載決定：有待審請假就開「請假管理」，否則維持排班
+  const [activeTab, setActiveTab] = useState<'leave' | 'schedule'>(() =>
+    canApprove && pendingLeaveCount > 0 ? 'leave' : 'schedule'
+  );
   const [viewMode, setViewMode] = useState<'list' | 'calendar' | 'rules'>('list');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterType, setFilterType] = useState<string>('all');
   const [showApplyModal, setShowApplyModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  // 駁回小視窗（請假與排假共用）
+  const [rejectTarget, setRejectTarget] = useState<{
+    kind: 'leave' | 'schedule';
+    id: string;
+  } | null>(null);
+  const [rejectNotes, setRejectNotes] = useState('');
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [selectedLeave, setSelectedLeave] = useState<LeaveRequest | null>(null);
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -91,10 +146,11 @@ export function LeaveManagementView({
       if (showRulesModal) setShowRulesModal(false);
       if (showScheduleModal) setShowScheduleModal(false);
       if (showEditScheduleModal) setShowEditScheduleModal(false);
+      if (rejectTarget) closeRejectModal();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [showApplyModal, showRulesModal, showScheduleModal, showEditScheduleModal]);
+  }, [showApplyModal, showRulesModal, showScheduleModal, showEditScheduleModal, rejectTarget]);
 
   // Apply form state
   const [applyForm, setApplyForm] = useState({
@@ -105,13 +161,11 @@ export function LeaveManagementView({
     reason: '',
   });
 
-  // Rules form state
+  // Rules form state（排班規則）
   const [rulesForm, setRulesForm] = useState({
     max_days_per_month: 8,
-    submission_deadline: 3,
+    submission_deadline: 25,
     min_on_duty_staff: 3,
-    max_concurrent_leaves: 2,
-    min_advance_days: 3,
   });
 
   // Schedule form state
@@ -127,12 +181,6 @@ export function LeaveManagementView({
   });
 
   // Permission checks
-  const canApprove =
-    currentUser.role === 'BOSS' ||
-    currentUser.role === 'MANAGER' ||
-    currentUser.role === 'SUPERVISOR' ||
-    hasPermission(currentUser, 'APPROVE_LEAVES');
-
   const canManageRules =
     currentUser.role === 'BOSS' ||
     currentUser.role === 'MANAGER' ||
@@ -141,11 +189,16 @@ export function LeaveManagementView({
 
   // Filter leaves
   const filteredLeaves = useMemo(() => {
-    return leaves.filter((leave) => {
+    const filtered = leaves.filter((leave) => {
       if (filterStatus !== 'all' && leave.status !== filterStatus) return false;
-      if (filterType !== 'all' && leave.leave_type !== filterType) return false;
+      if (filterType !== 'all' && normalizeLeaveType(leave.leave_type) !== filterType) return false;
       return true;
     });
+    // 待審（PENDING／CONFLICT）在前，其餘維持原順序
+    return [
+      ...filtered.filter((l) => isPendingLeave(l.status)),
+      ...filtered.filter((l) => !isPendingLeave(l.status)),
+    ];
   }, [leaves, filterStatus, filterType]);
 
   // Get user name
@@ -179,16 +232,43 @@ export function LeaveManagementView({
     }
   };
 
+  // 駁回小視窗（請假與排假共用）
+  const openRejectModal = (kind: 'leave' | 'schedule', id: string) => {
+    setRejectNotes('');
+    setRejectTarget({ kind, id });
+  };
+  function closeRejectModal() {
+    setRejectTarget(null);
+    setRejectNotes('');
+  }
+
   // Handle reject
-  const handleReject = async (leaveId: string, notes: string) => {
+  const handleReject = async (leaveId: string, notes: string): Promise<boolean> => {
     try {
       const result = await api.leaves.reject(leaveId, { approval_notes: notes });
       console.log('駁回成功:', result);
       toast.success('假期已駁回');
       onRefresh();
+      return true;
     } catch (error: any) {
       console.error('駁回失敗:', error);
       toast.error(error?.message || '駁回失敗');
+      return false;
+    }
+  };
+
+  const handleConfirmReject = async () => {
+    const notes = rejectNotes.trim();
+    if (!rejectTarget || !notes || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok =
+        rejectTarget.kind === 'leave'
+          ? await handleReject(rejectTarget.id, notes)
+          : await handleRejectSchedule(rejectTarget.id, notes);
+      if (ok) closeRejectModal();
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -213,7 +293,9 @@ export function LeaveManagementView({
       toast.error('請選擇開始和結束日期');
       return;
     }
+    if (submitting) return;
 
+    setSubmitting(true);
     try {
       await api.leaves.create(applyForm);
       toast.success('假期申請已提交');
@@ -229,18 +311,8 @@ export function LeaveManagementView({
     } catch (error: any) {
       console.error('申請失敗:', error);
       toast.error(error?.message || '申請失敗');
-    }
-  };
-
-  // Handle update rules
-  const handleUpdateRules = async () => {
-    try {
-      await api.leaves.updateRules(currentUser.department, rulesForm);
-      toast.success('規則已更新');
-      setShowRulesModal(false);
-    } catch (error: any) {
-      console.error('更新失敗:', error);
-      toast.error(error?.message || '更新失敗');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -307,6 +379,9 @@ export function LeaveManagementView({
       return;
     }
 
+    if (submitting) return;
+
+    setSubmitting(true);
     try {
       await api.schedules.submit({
         year: scheduleForm.year,
@@ -321,9 +396,12 @@ export function LeaveManagementView({
         selectedDays: [],
       });
       onRefresh();
+      loadSchedules();
     } catch (error: any) {
       console.error('提交失敗:', error);
       toast.error(error?.message || '提交失敗');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -360,7 +438,7 @@ export function LeaveManagementView({
       if (rules) {
         setRulesForm({
           max_days_per_month: rules.max_days_per_month || 8,
-          submission_deadline: rules.submission_deadline || 3,
+          submission_deadline: rules.submission_deadline || 25,
           min_on_duty_staff: rules.min_on_duty_staff || 3,
         });
       }
@@ -373,7 +451,7 @@ export function LeaveManagementView({
   const handleSaveScheduleRules = async () => {
     try {
       // 使用 selectedDepartment 而非 currentUser.department，支持跨部門修改
-      const targetDept = canApprove ? selectedDepartment : currentUser.department;
+      const targetDept = reviewScope === 'ALL' ? selectedDepartment : currentUser.department;
       await api.schedules.updateRules(targetDept, rulesForm);
       toast.success('規則設定已保存');
       setShowRulesModal(false);
@@ -396,17 +474,30 @@ export function LeaveManagementView({
   };
 
   // Handle reject schedule
-  const handleRejectSchedule = async (scheduleId: string) => {
-    const notes = prompt('請輸入駁回原因:');
-    if (!notes) return;
-
+  const handleRejectSchedule = async (scheduleId: string, notes: string): Promise<boolean> => {
     try {
       await api.schedules.reject(scheduleId, { review_notes: notes });
       toast.success('排班已駁回');
       loadSchedules();
+      return true;
     } catch (error: any) {
       console.error('駁回失敗:', error);
       toast.error(error?.message || '駁回失敗');
+      return false;
+    }
+  };
+
+  // 員工撤回自己尚在待審的排假（後端直接刪除該筆）
+  const handleWithdrawSchedule = async (scheduleId: string, scheduleMonth: string) => {
+    if (!(await showConfirm(`確定要撤回 ${scheduleMonth} 的排假申請嗎？`))) return;
+
+    try {
+      await api.schedules.delete(scheduleId);
+      toast.success('排假已撤回');
+      loadSchedules();
+    } catch (error: any) {
+      console.error('撤回失敗:', error);
+      toast.error(error?.message || '撤回失敗');
     }
   };
 
@@ -498,31 +589,23 @@ export function LeaveManagementView({
     }
   }, [selectedDepartment, activeTab]);
 
-  // Get approved schedules for calendar view
-  const getApprovedSchedules = () => {
+  // Get approved schedules for a given year/month（今日卡與月曆格子各自傳入自己的年月）
+  const getApprovedSchedules = (year: number, month: number) => {
     return schedules.filter(
       (s) =>
         s.status === 'APPROVED' &&
-        s.year === selectedMonth.year &&
-        s.month === selectedMonth.month &&
+        s.year === year &&
+        s.month === month &&
         (canApprove
           ? s.department_id === selectedDepartment
           : s.user_id === currentUser.id || s.department_id === currentUser.department)
     );
   };
 
-  // Memoized approved schedules
-  const approvedSchedules = useMemo(() => {
-    return getApprovedSchedules();
-  }, [
-    schedules,
-    selectedMonth.year,
-    selectedMonth.month,
-    selectedDepartment,
-    canApprove,
-    currentUser.id,
-    currentUser.department,
-  ]);
+  // 待審排假數（排班分頁「排假審核」鈕用）
+  const pendingScheduleCount = schedules.filter(
+    (s) => s.status === 'PENDING' && canReviewItem(s.user_id)
+  ).length;
 
   // Memoized department users
   const deptUsers = useMemo(() => {
@@ -530,8 +613,9 @@ export function LeaveManagementView({
   }, [users, selectedDepartment]);
 
   // Get users on duty for a specific day (use memoized data)
-  const getUsersOnDuty = (day: number) => {
-    const targetDate = `${selectedMonth.year}-${String(selectedMonth.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const getUsersOnDuty = (year: number, month: number, day: number) => {
+    const targetDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const approvedSchedules = getApprovedSchedules(year, month);
 
     return deptUsers.filter((user) => {
       // 檢查排班休息日
@@ -556,8 +640,9 @@ export function LeaveManagementView({
   };
 
   // Get users off duty for a specific day (use memoized data)
-  const getUsersOffDuty = (day: number) => {
-    const targetDate = `${selectedMonth.year}-${String(selectedMonth.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const getUsersOffDuty = (year: number, month: number, day: number) => {
+    const targetDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const approvedSchedules = getApprovedSchedules(year, month);
 
     return deptUsers.filter((user) => {
       // 檢查排班休息日
@@ -591,12 +676,21 @@ export function LeaveManagementView({
 
     for (let day = 1; day <= daysInMonth; day++) {
       stats[day] = {
-        onDuty: getUsersOnDuty(day),
-        offDuty: getUsersOffDuty(day),
+        onDuty: getUsersOnDuty(selectedMonth.year, selectedMonth.month, day),
+        offDuty: getUsersOffDuty(selectedMonth.year, selectedMonth.month, day),
       };
     }
     return stats;
-  }, [approvedSchedules, deptUsers, selectedMonth, leaves]);
+  }, [
+    schedules,
+    deptUsers,
+    selectedMonth,
+    leaves,
+    selectedDepartment,
+    canApprove,
+    currentUser.id,
+    currentUser.department,
+  ]);
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50">
@@ -622,12 +716,13 @@ export function LeaveManagementView({
             {activeTab === 'leave' && (
               <button
                 onClick={() => setShowApplyModal(true)}
+                data-testid="leave-apply-open"
                 className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition font-bold"
               >
                 + 申請假期
               </button>
             )}
-            {canManageRules && (
+            {activeTab === 'schedule' && canManageRules && (
               <button
                 onClick={() => {
                   setShowRulesModal(true);
@@ -652,6 +747,7 @@ export function LeaveManagementView({
         <div className="flex gap-2 mt-4 border-b border-slate-200">
           <button
             onClick={() => setActiveTab('schedule')}
+            data-testid="tab-schedule"
             className={`px-6 py-3 font-bold transition border-b-2 flex items-center gap-1.5 ${
               activeTab === 'schedule'
                 ? 'border-blue-600 text-blue-600'
@@ -665,6 +761,7 @@ export function LeaveManagementView({
           </button>
           <button
             onClick={() => setActiveTab('leave')}
+            data-testid="tab-leave"
             className={`px-6 py-3 font-bold transition border-b-2 flex items-center gap-1.5 ${
               activeTab === 'leave'
                 ? 'border-blue-600 text-blue-600'
@@ -678,7 +775,7 @@ export function LeaveManagementView({
                 clipRule="evenodd"
               />
             </svg>
-            請假管理
+            請假管理{pendingLeaveCount > 0 ? ` (${pendingLeaveCount})` : ''}
           </button>
         </div>
 
@@ -701,6 +798,7 @@ export function LeaveManagementView({
               </button>
               <button
                 onClick={() => setScheduleViewMode('list')}
+                data-testid="schedule-review-open"
                 className={`px-4 py-2 rounded-lg font-bold transition flex items-center gap-1.5 ${
                   scheduleViewMode === 'list'
                     ? 'bg-blue-100 text-blue-800'
@@ -714,14 +812,15 @@ export function LeaveManagementView({
                     clipRule="evenodd"
                   />
                 </svg>
-                假表審核
+                排假審核{pendingScheduleCount > 0 ? ` (${pendingScheduleCount})` : ''}
               </button>
             </div>
 
-            {canApprove && (
+            {reviewScope === 'ALL' && (
               <div className="flex items-center gap-2">
                 <label className="text-sm font-bold text-slate-700">部門:</label>
                 <select
+                  data-testid="dept-select"
                   value={selectedDepartment}
                   onChange={(e) => setSelectedDepartment(e.target.value)}
                   className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
@@ -862,9 +961,12 @@ export function LeaveManagementView({
             <div className="mb-4">
               {(() => {
                 const today = new Date();
+                // 今日卡固定用真正的今天（年、月、日與資料來源都不跟著月曆選的月份）
+                const todayYear = today.getFullYear();
+                const todayMonth = today.getMonth() + 1;
                 const todayDay = today.getDate();
-                const onDuty = getUsersOnDuty(todayDay);
-                const offDuty = getUsersOffDuty(todayDay);
+                const onDuty = getUsersOnDuty(todayYear, todayMonth, todayDay);
+                const offDuty = getUsersOffDuty(todayYear, todayMonth, todayDay);
                 const deptUsers = users.filter((u) => u.department === selectedDepartment);
                 const minOnDuty = rulesForm.min_on_duty_staff;
                 const hasConflict = onDuty.length < minOnDuty;
@@ -1228,18 +1330,26 @@ export function LeaveManagementView({
                 </div>
               </div>
             ) : (
-              schedules
+              [...schedules]
                 .filter((schedule) => !canApprove || schedule.department_id === selectedDepartment)
+                // 待審在前（sort 穩定，其餘維持原順序）
+                .sort((a, b) => Number(b.status === 'PENDING') - Number(a.status === 'PENDING'))
                 .map((schedule) => {
                   const user = users.find((u) => u.id === schedule.user_id);
                   const dept = departments.find((d) => d.id === schedule.department_id);
                   const selectedDays = JSON.parse(schedule.selected_days || '[]');
-                  const canReview = canApprove && schedule.status === 'PENDING';
-                  const canManageApproved = canApprove && schedule.status === 'APPROVED';
+                  const reviewable = canReviewItem(schedule.user_id);
+                  const canReview = reviewable && schedule.status === 'PENDING';
+                  const canManageApproved = reviewable && schedule.status === 'APPROVED';
+                  const isOwnSchedule = schedule.user_id === currentUser.id;
+                  const canWithdraw = isOwnSchedule && schedule.status === 'PENDING';
+                  const needsUpperReview =
+                    canApprove && !reviewable && isOwnSchedule && schedule.status === 'PENDING';
 
                   return (
                     <div
                       key={schedule.id}
+                      data-testid="schedule-card"
                       className="bg-white rounded-lg border border-slate-200 p-4"
                     >
                       <div className="flex items-start justify-between">
@@ -1255,14 +1365,18 @@ export function LeaveManagementView({
                                   ? 'bg-yellow-100 text-yellow-800'
                                   : schedule.status === 'APPROVED'
                                     ? 'bg-green-100 text-green-800'
-                                    : 'bg-red-100 text-red-800'
+                                    : schedule.status === 'CANCELLED'
+                                      ? 'bg-stone-100 text-slate-800'
+                                      : 'bg-red-100 text-red-800'
                               }`}
                             >
                               {schedule.status === 'PENDING'
                                 ? '待審核'
                                 : schedule.status === 'APPROVED'
                                   ? '已批准'
-                                  : '已駁回'}
+                                  : schedule.status === 'CANCELLED'
+                                    ? '已取消'
+                                    : '已駁回'}
                             </span>
                             {schedule.has_conflict === 1 && (
                               <span className="px-2 py-1 rounded text-xs font-bold bg-orange-100 text-orange-800">
@@ -1325,49 +1439,73 @@ export function LeaveManagementView({
                           </div>
                         </div>
 
-                        {(canReview || canManageApproved) && (
+                        {(canReview || canManageApproved || canWithdraw || needsUpperReview) && (
                           <div className="flex flex-col gap-2 ml-4">
-                            {schedule.status === 'APPROVED' ? (
+                            {needsUpperReview && (
+                              <span className="text-xs text-slate-500">需由上一層主管審核</span>
+                            )}
+                            {canWithdraw && (
+                              <button
+                                data-testid="schedule-withdraw"
+                                onClick={() =>
+                                  handleWithdrawSchedule(
+                                    schedule.id,
+                                    `${schedule.year}年${schedule.month}月`
+                                  )
+                                }
+                                className="px-3 py-1 bg-slate-600 text-white rounded text-sm hover:bg-slate-700 transition"
+                              >
+                                撤回
+                              </button>
+                            )}
+                            {(canReview || canManageApproved) && (
                               <>
-                                <button
-                                  onClick={() => handleEditSchedule(schedule)}
-                                  className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition"
-                                >
-                                  ✏️ 調整
-                                </button>
-                                <button
-                                  onClick={() =>
-                                    handleDeleteSchedule(
-                                      schedule.id,
-                                      users.find((u) => u.id === schedule.user_id)?.name || '未知',
-                                      `${schedule.year}年${schedule.month}月`
-                                    )
-                                  }
-                                  className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
-                                >
-                                  🗑️ 刪除
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  onClick={() => handleEditSchedule(schedule)}
-                                  className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition"
-                                >
-                                  ✏️ 調整
-                                </button>
-                                <button
-                                  onClick={() => handleApproveSchedule(schedule.id)}
-                                  className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700 transition"
-                                >
-                                  ✓ 批准
-                                </button>
-                                <button
-                                  onClick={() => handleRejectSchedule(schedule.id)}
-                                  className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
-                                >
-                                  ✗ 駁回
-                                </button>
+                                {schedule.status === 'APPROVED' ? (
+                                  <>
+                                    <button
+                                      onClick={() => handleEditSchedule(schedule)}
+                                      className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition"
+                                    >
+                                      ✏️ 調整
+                                    </button>
+                                    <button
+                                      onClick={() =>
+                                        handleDeleteSchedule(
+                                          schedule.id,
+                                          users.find((u) => u.id === schedule.user_id)?.name ||
+                                            '未知',
+                                          `${schedule.year}年${schedule.month}月`
+                                        )
+                                      }
+                                      className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
+                                    >
+                                      🗑️ 刪除
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      onClick={() => handleEditSchedule(schedule)}
+                                      className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 transition"
+                                    >
+                                      ✏️ 調整
+                                    </button>
+                                    <button
+                                      data-testid="schedule-approve"
+                                      onClick={() => handleApproveSchedule(schedule.id)}
+                                      className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700 transition"
+                                    >
+                                      ✓ 批准
+                                    </button>
+                                    <button
+                                      data-testid="schedule-reject"
+                                      onClick={() => openRejectModal('schedule', schedule.id)}
+                                      className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
+                                    >
+                                      ✗ 駁回
+                                    </button>
+                                  </>
+                                )}
                               </>
                             )}
                           </div>
@@ -1391,36 +1529,46 @@ export function LeaveManagementView({
               />
             ) : (
               filteredLeaves.map((leave) => {
-                const leaveType = LEAVE_TYPES.find((t) => t.value === leave.leave_type);
+                const leaveType = LEAVE_TYPES.find(
+                  (t) => t.value === normalizeLeaveType(leave.leave_type)
+                );
                 const status = STATUS_CONFIG[leave.status as keyof typeof STATUS_CONFIG];
                 const isOwn = leave.user_id === currentUser.id;
-                const isBossOrManager =
-                  currentUser.role === 'BOSS' || currentUser.role === 'MANAGER';
-                // Allow approving own leaves for testing if user has approve permission
-                const canApproveThis =
-                  canApprove && (leave.status === 'PENDING' || leave.status === 'CONFLICT');
-                // Allow canceling own leaves (any status except CANCELLED), or BOSS/MANAGER can cancel any
-                const canCancelThis = (isOwn || isBossOrManager) && leave.status !== 'CANCELLED';
+                const reviewable = canReviewItem(leave.user_id);
+                // 只有可審核者（非自己的單，BOSS 例外）才有批准／駁回
+                const canApproveThis = reviewable && isPendingLeave(leave.status);
+                // 自己的待審單：主管不能自批，改顯示提示
+                const needsUpperReview =
+                  canApprove && !reviewable && isOwn && isPendingLeave(leave.status);
+                // 取消：待審／有衝突／已批准，且（本人或可審核者）
+                const canCancelThis =
+                  (leave.status === 'PENDING' ||
+                    leave.status === 'CONFLICT' ||
+                    leave.status === 'APPROVED') &&
+                  (isOwn || reviewable);
 
                 return (
                   <div
                     key={leave.id}
+                    data-testid="leave-card"
+                    data-leave-id={leave.id}
+                    data-status={leave.status}
                     className="bg-white rounded-lg border border-slate-200 p-4 hover:shadow-md transition"
                   >
                     <div className="flex items-start justify-between">
                       <div className="flex-1">
                         <div className="flex items-center gap-2 mb-2">
                           <span
-                            className={`px-2 py-1 rounded text-xs font-bold ${leaveType?.color}`}
+                            className={`px-2 py-1 rounded text-xs font-bold ${leaveType?.color || 'bg-stone-100 text-slate-800'}`}
                           >
-                            {leaveType?.label}
+                            {leaveType?.label || leave.leave_type || '未知假別'}
                           </span>
                           <span className={`px-2 py-1 rounded text-xs font-bold ${status?.color}`}>
                             {status?.label}
                           </span>
-                          {leave.has_conflict === 1 && (
+                          {(leave.has_conflict === 1 || leave.status === 'CONFLICT') && (
                             <span className="px-2 py-1 rounded text-xs font-bold bg-orange-100 text-orange-800">
-                              ⚠️ 衝突
+                              ⚠️ 與本人另一張假單重疊
                             </span>
                           )}
                         </div>
@@ -1489,32 +1637,27 @@ export function LeaveManagementView({
                         {canApproveThis && (
                           <>
                             <button
-                              onClick={() => handleApprove(leave.id, false)}
+                              data-testid="leave-approve"
+                              onClick={() => handleApprove(leave.id, leave.status === 'CONFLICT')}
                               className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700 transition"
                             >
                               ✓ 批准
                             </button>
-                            {leave.has_conflict === 1 && (
-                              <button
-                                onClick={() => handleApprove(leave.id, true)}
-                                className="px-3 py-1 bg-orange-600 text-white rounded text-sm hover:bg-orange-700 transition"
-                              >
-                                ⚠️ 覆蓋批准
-                              </button>
-                            )}
                             <button
-                              onClick={() => {
-                                const notes = prompt('請輸入駁回原因:');
-                                if (notes) handleReject(leave.id, notes);
-                              }}
+                              data-testid="leave-reject"
+                              onClick={() => openRejectModal('leave', leave.id)}
                               className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700 transition"
                             >
                               ✗ 駁回
                             </button>
                           </>
                         )}
+                        {needsUpperReview && (
+                          <span className="text-xs text-slate-500">需由上一層主管審核</span>
+                        )}
                         {canCancelThis && (
                           <button
+                            data-testid="leave-cancel"
                             onClick={() => handleCancel(leave.id)}
                             className="px-3 py-1 bg-slate-600 text-white rounded text-sm hover:bg-slate-700 transition"
                           >
@@ -1576,12 +1719,17 @@ export function LeaveManagementView({
                   value={applyForm.start_date}
                   onChange={(e) => {
                     const newStart = e.target.value;
+                    // 起始日改到比結束日晚時，清空結束日
+                    const newEnd =
+                      applyForm.end_date && newStart > applyForm.end_date ? '' : applyForm.end_date;
                     setApplyForm({
                       ...applyForm,
                       start_date: newStart,
-                      days: calculateDays(newStart, applyForm.end_date),
+                      end_date: newEnd,
+                      days: calculateDays(newStart, newEnd),
                     });
                   }}
+                  min={toDateString(new Date())}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>
@@ -1600,7 +1748,7 @@ export function LeaveManagementView({
                       days: calculateDays(applyForm.start_date, newEnd),
                     });
                   }}
-                  min={applyForm.start_date}
+                  min={applyForm.start_date || toDateString(new Date())}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>
@@ -1611,12 +1759,10 @@ export function LeaveManagementView({
                 <input
                   type="number"
                   value={applyForm.days}
-                  onChange={(e) =>
-                    setApplyForm({ ...applyForm, days: parseInt(e.target.value) || 1 })
-                  }
-                  min="1"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  readOnly
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-slate-100 text-slate-600 cursor-not-allowed"
                 />
+                <p className="text-xs text-slate-500 mt-1">依開始、結束日期自動計算</p>
               </div>
 
               {/* Reason */}
@@ -1636,9 +1782,11 @@ export function LeaveManagementView({
             <div className="flex gap-3 mt-6">
               <button
                 onClick={handleApplyLeave}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition font-bold"
+                disabled={submitting}
+                data-testid="leave-apply-submit"
+                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition font-bold disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed"
               >
-                提交申請
+                {submitting ? '送出中...' : '提交申請'}
               </button>
               <button
                 onClick={() => setShowApplyModal(false)}
@@ -1663,158 +1811,80 @@ export function LeaveManagementView({
             className="bg-white rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="text-2xl font-bold mb-6 text-slate-800">
-              {activeTab === 'schedule' ? '部門排班規則設定' : '部門請假規則設定'}
-            </h2>
+            <h2 className="text-2xl font-bold mb-6 text-slate-800">部門排班規則設定</h2>
 
-            {activeTab === 'schedule' ? (
-              <div className="space-y-6">
-                {/* Max Days Per Month */}
-                <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-2">
-                    每月最多休息天數
-                  </label>
-                  <input
-                    type="number"
-                    value={rulesForm.max_days_per_month}
-                    onChange={(e) =>
-                      setRulesForm({
-                        ...rulesForm,
-                        max_days_per_month: parseInt(e.target.value) || 1,
-                      })
-                    }
-                    min="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">員工每月最多可以選擇多少天休息</p>
-                </div>
-
-                {/* Submission Deadline */}
-                <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-2">
-                    提交截止日期
-                  </label>
-                  <input
-                    type="number"
-                    value={rulesForm.submission_deadline}
-                    onChange={(e) =>
-                      setRulesForm({
-                        ...rulesForm,
-                        submission_deadline: parseInt(e.target.value) || 1,
-                      })
-                    }
-                    min="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">
-                    每月幾號前必須提交排班（例如：3 表示每月3號前）
-                  </p>
-                </div>
-
-                {/* Min On Duty Staff */}
-                <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-2">
-                    最少在職人數
-                  </label>
-                  <input
-                    type="number"
-                    value={rulesForm.min_on_duty_staff}
-                    onChange={(e) =>
-                      setRulesForm({
-                        ...rulesForm,
-                        min_on_duty_staff: parseInt(e.target.value) || 1,
-                      })
-                    }
-                    min="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">部門每天必須保持的最少在職人數</p>
-                </div>
-
-                {/* Info Box */}
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                  <p className="text-sm text-blue-800">
-                    <span className="font-bold">💡 提示：</span>
-                    這些規則將應用於整個部門的排班管理。修改後將立即生效。
-                  </p>
-                </div>
+            <div className="space-y-6">
+              {/* Max Days Per Month */}
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">
+                  每月最多休息天數
+                </label>
+                <input
+                  type="number"
+                  value={rulesForm.max_days_per_month}
+                  onChange={(e) =>
+                    setRulesForm({
+                      ...rulesForm,
+                      max_days_per_month: parseInt(e.target.value) || 1,
+                    })
+                  }
+                  min="1"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+                <p className="text-xs text-slate-500 mt-1">員工每月最多可以選擇多少天休息</p>
               </div>
-            ) : (
-              <div className="space-y-6">
-                {/* Max Concurrent Leaves */}
-                <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-2">
-                    最大同時請假人數
-                  </label>
-                  <input
-                    type="number"
-                    value={rulesForm.max_concurrent_leaves}
-                    onChange={(e) =>
-                      setRulesForm({
-                        ...rulesForm,
-                        max_concurrent_leaves: parseInt(e.target.value) || 1,
-                      })
-                    }
-                    min="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">同一時間最多允許多少人請假</p>
-                </div>
 
-                {/* Min On Duty Staff */}
-                <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-2">
-                    最少在職人數
-                  </label>
-                  <input
-                    type="number"
-                    value={rulesForm.min_on_duty_staff}
-                    onChange={(e) =>
-                      setRulesForm({
-                        ...rulesForm,
-                        min_on_duty_staff: parseInt(e.target.value) || 1,
-                      })
-                    }
-                    min="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">部門必須保持的最少在職人數</p>
-                </div>
-
-                {/* Min Advance Days */}
-                <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-2">
-                    最少提前天數
-                  </label>
-                  <input
-                    type="number"
-                    value={rulesForm.min_advance_days}
-                    onChange={(e) =>
-                      setRulesForm({
-                        ...rulesForm,
-                        min_advance_days: parseInt(e.target.value) || 0,
-                      })
-                    }
-                    min="0"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">請假需要提前多少天申請</p>
-                </div>
-
-                {/* Info Box */}
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                  <p className="text-sm text-blue-800">
-                    <span className="font-bold">💡 提示：</span>
-                    這些規則將應用於整個部門的請假管理。修改後將立即生效。
-                  </p>
-                </div>
+              {/* Submission Deadline */}
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">提交截止日期</label>
+                <input
+                  type="number"
+                  value={rulesForm.submission_deadline}
+                  onChange={(e) =>
+                    setRulesForm({
+                      ...rulesForm,
+                      submission_deadline: parseInt(e.target.value) || 1,
+                    })
+                  }
+                  min="1"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+                <p className="text-xs text-slate-500 mt-1">
+                  每月幾號前必須提交排班（例如：3 表示每月3號前）
+                </p>
               </div>
-            )}
+
+              {/* Min On Duty Staff */}
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">最少在職人數</label>
+                <input
+                  type="number"
+                  value={rulesForm.min_on_duty_staff}
+                  onChange={(e) =>
+                    setRulesForm({
+                      ...rulesForm,
+                      min_on_duty_staff: parseInt(e.target.value) || 1,
+                    })
+                  }
+                  min="1"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+                <p className="text-xs text-slate-500 mt-1">部門每天必須保持的最少在職人數</p>
+              </div>
+
+              {/* Info Box */}
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                <p className="text-sm text-blue-800">
+                  <span className="font-bold">💡 提示：</span>
+                  這些規則將應用於整個部門的排班管理。修改後將立即生效。
+                </p>
+              </div>
+            </div>
 
             {/* Actions */}
             <div className="flex gap-3 mt-6">
               <button
-                onClick={activeTab === 'schedule' ? handleSaveScheduleRules : handleUpdateRules}
+                onClick={handleSaveScheduleRules}
                 className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition font-bold"
               >
                 保存規則
@@ -1954,9 +2024,9 @@ export function LeaveManagementView({
             <div className="flex gap-3 mt-6">
               <button
                 onClick={handleSubmitSchedule}
-                disabled={scheduleForm.selectedDays.length === 0}
+                disabled={scheduleForm.selectedDays.length === 0 || submitting}
                 className={`flex-1 px-4 py-2 rounded-lg transition font-bold ${
-                  scheduleForm.selectedDays.length === 0
+                  scheduleForm.selectedDays.length === 0 || submitting
                     ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
                     : 'bg-blue-600 text-white hover:bg-blue-700'
                 }`}
@@ -1965,6 +2035,52 @@ export function LeaveManagementView({
               </button>
               <button
                 onClick={() => setShowScheduleModal(false)}
+                className="px-4 py-2 bg-slate-200 text-slate-700 rounded-lg hover:bg-slate-300 transition font-bold"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Modal（請假與排假共用） */}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in"
+          onClick={closeRejectModal}
+          role="dialog"
+          aria-modal="true"
+          data-testid="reject-modal"
+        >
+          <div
+            className="bg-white rounded-2xl p-6 max-w-md w-full max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="text-2xl font-bold mb-4 text-slate-800">
+              {rejectTarget.kind === 'leave' ? '駁回假期申請' : '駁回排假申請'}
+            </h2>
+            <label className="block text-sm font-bold text-slate-700 mb-2">駁回原因（必填）</label>
+            <textarea
+              value={rejectNotes}
+              onChange={(e) => setRejectNotes(e.target.value)}
+              rows={3}
+              autoFocus
+              data-testid="reject-notes"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              placeholder="請輸入駁回原因..."
+            />
+            <div className="flex gap-3 mt-6">
+              <button
+                onClick={handleConfirmReject}
+                disabled={!rejectNotes.trim() || submitting}
+                data-testid="reject-confirm"
+                className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition font-bold disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed"
+              >
+                確定駁回
+              </button>
+              <button
+                onClick={closeRejectModal}
                 className="px-4 py-2 bg-slate-200 text-slate-700 rounded-lg hover:bg-slate-300 transition font-bold"
               >
                 取消

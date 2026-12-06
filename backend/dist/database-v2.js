@@ -451,7 +451,7 @@ class SecureDatabase {
         if (!this.db)
             throw new Error('資料庫未初始化');
         const stmt = this.db.prepare(sql);
-        stmt.run(...params);
+        return stmt.run(...params);
     }
     async get(sql, params = []) {
         if (!this.db)
