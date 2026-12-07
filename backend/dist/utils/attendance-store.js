@@ -6,11 +6,12 @@
 // （整台打不了卡）。所以這裡一律取 better-sqlite3 原生連線，用 prepare(sql).run() 寫入，
 // 錯誤同步拋出，由呼叫端 try/catch。禁止走 dbCall('run')、db.logAction、logSystemAction。
 //
-// 本檔這一步只放：getRawDb、ensureShiftRulesTable、audit、遲到規則的讀寫。
-// resolveMissing / createManual 之後的 commit 才加。
+// 內容：getRawDb、ensureShiftRulesTable、audit、遲到規則的讀寫、
+// 補登（resolveMissing、insertManual）、權限與時間驗證共用函式。
 
 const { CREATE_SHIFT_RULES_SQL, SHIFT_RULES_TABLE } = require('./attendance-schema');
-const { parseHm } = require('./attendance-calc');
+const calc = require('./attendance-calc');
+const { parseHm } = calc;
 
 // SecureDatabase 包著原生連線在 .db；傳進來若已是原生連線就直接用
 function getRawDb(db) {
@@ -111,4 +112,205 @@ function setShiftRule(db, { departmentId, startTime, graceMinutes, actor }) {
   return { ok: true, before, after };
 }
 
-module.exports = { getRawDb, ensureShiftRulesTable, audit, getShiftRules, setShiftRule };
+// ---------------------------------------------------------------------------
+// 補登（計畫 4.4）
+// ---------------------------------------------------------------------------
+const MAX_SHIFT_MINUTES = 960; // 16 小時，沿用下班打卡的警告值
+
+const fail = (status, error) => ({ ok: false, status, error });
+
+const AUDIT_FIELDS = [
+  'id',
+  'user_id',
+  'date',
+  'clock_in',
+  'clock_out',
+  'duration_minutes',
+  'work_hours',
+  'status',
+  'clockout_missing',
+  'is_manual',
+  'manual_by',
+  'manual_reason',
+  'manual_at',
+];
+// 稽核用快照（只取關鍵欄位）
+function snapshot(row) {
+  if (!row) return null;
+  const out = {};
+  for (const k of AUDIT_FIELDS) out[k] = row[k] === undefined ? null : row[k];
+  return out;
+}
+
+// 資料列 -> 前端慣用的 camelCase（與既有 /manual 回應一致，只增不減）
+function formatRecord(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    date: row.date,
+    clockIn: row.clock_in,
+    clockOut: row.clock_out,
+    durationMinutes: row.duration_minutes,
+    workHours: row.work_hours,
+    status: row.status,
+    isManual: Boolean(row.is_manual),
+    manualBy: row.manual_by,
+    manualReason: row.manual_reason,
+    manualAt: row.manual_at,
+    clockoutMissing: Number(row.clockout_missing) === 1,
+  };
+}
+
+// 主管補登／編輯／刪除權限：BOSS／MANAGER 任何人；SUPERVISOR 只限同部門「一般員工」
+// （主管不能動自己的，也不能動其他主管的）；其他角色一律不行。
+function checkManagePermission(actor, target) {
+  const role = actor && actor.role;
+  if (role === 'BOSS' || role === 'MANAGER') return { ok: true };
+  if (role === 'SUPERVISOR') {
+    if (!target || target.department !== actor.department) return fail(403, '只能處理同部門下屬的紀錄');
+    if (target.role !== 'EMPLOYEE') return fail(403, '只能處理一般員工的紀錄');
+    return { ok: true };
+  }
+  return fail(403, '權限不足');
+}
+
+// 上下班時間驗證：下班要晚於上班、不超過 16 小時、不可晚於現在。通過回 null，否則回錯誤訊息。
+function validateTimes(inMs, outMs, nowMs) {
+  if (!Number.isFinite(inMs) || !Number.isFinite(outMs)) return '時間格式不正確';
+  if (outMs <= inMs) return '下班要晚於上班（跨日請勾「隔天」）';
+  if (calc.minutesBetween(inMs, outMs) > MAX_SHIFT_MINUTES) return '本班超過 16 小時，請確認日期與時間';
+  if (outMs > nowMs) return '下班時間不可晚於現在';
+  return null;
+}
+
+// 兩個毫秒是否在同一分鐘
+const sameMinute = (a, b) =>
+  Number.isFinite(a) && Number.isFinite(b) && Math.floor(a / 60000) === Math.floor(b / 60000);
+
+// 佔位值判斷：待補登紀錄（clockout_missing=1）的 clock_out 是複製 clock_in 的佔位值。
+// 送來的下班時間空白，或與該筆「原本的 clock_in」同一分鐘，都視為「沒提供下班」。
+// outMs 為 null 代表沒送（或空白）。
+function isPlaceholderOut(existing, outMs) {
+  if (Number(existing.clockout_missing) !== 1) return false;
+  if (outMs === null || outMs === undefined) return true;
+  return sameMinute(outMs, calc.parseStored(existing.clock_in, existing.date));
+}
+
+// 補登一筆待補登／未簽退的紀錄（只動這一筆的下班欄位，clock_in 絕不改）。
+// 同步函式；回 { ok:true, row, before } 或 { ok:false, status, error }。
+function resolveMissing(db, { id, clockOut, clockOutDate, reason, actor, nowMs }) {
+  const raw = getRawDb(db);
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const rec = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+  if (!rec) return fail(404, '記錄不存在');
+
+  const target = raw.prepare('SELECT * FROM users WHERE id = ?').get(rec.user_id);
+  const perm = checkManagePermission(actor, target);
+  if (!perm.ok) return perm;
+
+  const eligible = Number(rec.clockout_missing) === 1 || rec.clock_out === null || rec.clock_out === undefined;
+  if (!eligible) return fail(400, '這筆已有下班時間');
+  const day = calc.recordDay(rec);
+  const inMs = calc.parseStored(rec.clock_in, day);
+  if (inMs === null) return fail(400, '上班時間損毀，請老闆用編輯修正');
+
+  if (typeof reason !== 'string' || !reason.trim()) return fail(400, '請填寫補登原因');
+  if (typeof clockOut !== 'string' || calc.parseHm(clockOut) === null) {
+    return fail(400, '下班時間格式需為 HH:mm');
+  }
+  const outDate = clockOutDate === undefined || clockOutDate === null || clockOutDate === '' ? day : clockOutDate;
+  if (!calc.isValidDateStr(outDate) || (outDate !== day && outDate !== calc.addDaysStr(day, 1))) {
+    return fail(400, '下班日期只能是上班當天或隔天');
+  }
+  const outIso = calc.toStoredIso(outDate, clockOut.trim());
+  const outMs = outIso ? Date.parse(outIso) : null;
+  const bad = validateTimes(inMs, outMs, now);
+  if (bad) return fail(400, bad);
+
+  const minutes = calc.minutesBetween(inMs, outMs);
+  const nowIso = new Date(now).toISOString();
+  const info = raw
+    .prepare(
+      `UPDATE attendance_records
+       SET clock_out = ?, duration_minutes = ?, work_hours = ?, status = 'OFFLINE', clockout_missing = 0,
+           is_manual = 1, manual_by = ?, manual_at = ?, manual_reason = ?
+       WHERE id = ? AND (clockout_missing = 1 OR clock_out IS NULL)`
+    )
+    .run(outIso, minutes, (minutes / 60).toFixed(2), actor.id, nowIso, reason.trim(), id);
+  if (info.changes === 0) return fail(409, '這筆已被處理，請重新整理');
+
+  const row = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+  audit(db, actor, 'ATTENDANCE_RESOLVE', {
+    recordId: id,
+    userId: rec.user_id,
+    date: rec.date,
+    before: snapshot(rec),
+    after: snapshot(row),
+    reason: reason.trim(),
+  });
+  return { ok: true, row, before: snapshot(rec) };
+}
+
+// 新增一筆完整的補登紀錄（日期＋上班 HH:mm＋下班 HH:mm，營業時區），同步。
+// 呼叫端負責權限與「該日是否已有紀錄」的判斷。回 { ok:true, row } 或 { ok:false, status, error }。
+function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowMs }) {
+  const raw = getRawDb(db);
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const toMs = (v) => (typeof v === 'string' ? calc.parseStored(`${date}T${v.trim()}`, date) : null);
+  const inMs = toMs(clockIn);
+  const outMs = toMs(clockOut);
+  if (inMs === null || outMs === null) return fail(400, '時間格式不正確');
+  const bad = validateTimes(inMs, outMs, now);
+  if (bad) return fail(400, bad);
+
+  const minutes = calc.minutesBetween(inMs, outMs);
+  const id = 'attendance-' + now + '-' + Math.random().toString(36).slice(2, 11);
+  const nowIso = new Date(now).toISOString();
+  raw
+    .prepare(
+      'INSERT INTO attendance_records (id, user_id, date, clock_in, clock_out, duration_minutes, work_hours, status, is_manual, manual_by, manual_reason, manual_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+    .run(
+      id,
+      userId,
+      date,
+      new Date(inMs).toISOString(),
+      new Date(outMs).toISOString(),
+      minutes,
+      (minutes / 60).toFixed(2),
+      'OFFLINE',
+      1,
+      actor.id,
+      reason,
+      nowIso,
+      nowIso
+    );
+  const row = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+  audit(db, actor, 'ATTENDANCE_RESOLVE', {
+    recordId: id,
+    userId,
+    date,
+    mode: 'create',
+    before: null,
+    after: snapshot(row),
+    reason,
+  });
+  return { ok: true, row };
+}
+
+module.exports = {
+  getRawDb,
+  ensureShiftRulesTable,
+  audit,
+  getShiftRules,
+  setShiftRule,
+  MAX_SHIFT_MINUTES,
+  snapshot,
+  formatRecord,
+  checkManagePermission,
+  validateTimes,
+  sameMinute,
+  isPlaceholderOut,
+  resolveMissing,
+  insertManual,
+};

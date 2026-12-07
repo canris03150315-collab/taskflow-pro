@@ -288,128 +288,88 @@ router.get('/status', authenticateToken, async (req, res) => {
 
 
 // POST /manual - Manual attendance entry by supervisor
+// 同日有「待補登或未簽退」的那筆時，內部轉 resolveMissing（不再回「已有完整打卡記錄」）。
 router.post('/manual', authenticateToken, async (req, res) => {
   try {
     const db = req.db;
     const currentUser = req.user;
     const { userId, date, clockIn, clockOut, reason } = req.body;
-    
+
     // Permission check
     if (currentUser.role !== 'BOSS' && currentUser.role !== 'MANAGER' && currentUser.role !== 'SUPERVISOR') {
-      return res.status(403).json({ error: '\u6b0a\u9650\u4e0d\u8db3' });
+      return res.status(403).json({ error: '權限不足' });
     }
-    
+
     // Validate required fields
     if (!userId || !date || !clockIn || !clockOut || !reason) {
-      return res.status(400).json({ error: '\u7f3a\u5c11\u5fc5\u8981\u6b04\u4f4d' });
+      return res.status(400).json({ error: '缺少必要欄位' });
     }
-    
+
     // Check if user exists
     const targetUser = await dbCall(db, 'get', 'SELECT * FROM users WHERE id = ?', [userId]);
     if (!targetUser) {
-      return res.status(404).json({ error: '\u7528\u6236\u4e0d\u5b58\u5728' });
+      return res.status(404).json({ error: '用戶不存在' });
     }
-    
+
     // SUPERVISOR permission check
     if (currentUser.role === 'SUPERVISOR') {
       if (targetUser.department !== currentUser.department) {
-        return res.status(403).json({ error: '\u53ea\u80fd\u70ba\u540c\u90e8\u9580\u4e0b\u5c6c\u88dc\u767b' });
+        return res.status(403).json({ error: '只能為同部門下屬補登' });
       }
       if (targetUser.role !== 'EMPLOYEE') {
-        return res.status(403).json({ error: '\u53ea\u80fd\u70ba\u4e00\u822c\u54e1\u5de5\u88dc\u767b' });
+        return res.status(403).json({ error: '只能為一般員工補登' });
       }
     }
-    
-    // Check for existing record
-    const existing = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE user_id = ? AND date = ?', [userId, date]);
-    
+
+    // 同日要處理的那筆：待補登／未簽退優先，其次最晚的
+    const raw = attendanceStore.getRawDb(db);
+    const existing = raw
+      .prepare(
+        'SELECT * FROM attendance_records WHERE user_id = ? AND date = ? ORDER BY (clock_out IS NULL OR clockout_missing = 1) DESC, clock_in DESC'
+      )
+      .get(userId, date);
+
     if (existing) {
-      // Check if record already has clock_out
-      if (existing.clock_out) {
-        return res.status(400).json({ error: '\u8a72\u65e5\u671f\u5df2\u6709\u5b8c\u6574\u6253\u5361\u8a18\u9304' });
+      if (existing.clock_out && Number(existing.clockout_missing) !== 1) {
+        return res.status(400).json({ error: '該日期已有完整打卡記錄' });
       }
-      
-      // Record exists but no clock_out - UPDATE mode
-      console.log('[Manual Attendance] Updating existing record:', existing.id);
-      
-      // 時間一律用營業時區（+8）解析；新寫入存 UTC ISO（計畫 4.1）
-      const clockOutMs = wallToMs(date, clockOut);
-      const clockInMs = calc.parseStored(existing.clock_in, date);
-      if (clockOutMs === null || clockInMs === null) {
-        return res.status(400).json({ error: BAD_TIME_MSG });
-      }
-      const durationMinutes = calc.minutesBetween(clockInMs, clockOutMs);
-      const workHours = (durationMinutes / 60).toFixed(2);
-      const now = new Date().toISOString();
-      
-      // Update existing record - status stays as is (ONLINE or OFFLINE)
-      attendanceStore.getRawDb(db).prepare(
-        'UPDATE attendance_records SET clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, is_manual = ?, manual_by = ?, manual_reason = ?, manual_at = ? WHERE id = ?'
-      ).run(new Date(clockOutMs).toISOString(), durationMinutes, workHours, 'OFFLINE', 1, currentUser.id, reason, now, existing.id);
-      
-      const updated = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [existing.id]);
-      
-      return res.json({
-        success: true,
-        mode: 'update',
-        record: {
-          id: updated.id,
-          userId: updated.user_id,
-          date: updated.date,
-          clockIn: updated.clock_in,
-          clockOut: updated.clock_out,
-          durationMinutes: updated.duration_minutes,
-          workHours: updated.work_hours,
-          status: updated.status,
-          isManual: Boolean(updated.is_manual),
-          manualBy: updated.manual_by,
-          manualReason: updated.manual_reason,
-          manualAt: updated.manual_at
-        }
+      const result = attendanceStore.resolveMissing(db, {
+        id: existing.id,
+        clockOut,
+        reason,
+        actor: currentUser,
       });
+      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      return res.json({ success: true, mode: 'update', record: attendanceStore.formatRecord(result.row) });
     }
-    
+
     // No existing record - CREATE mode
-    const newInMs = wallToMs(date, clockIn);
-    const newOutMs = wallToMs(date, clockOut);
-    if (newInMs === null || newOutMs === null) {
-      return res.status(400).json({ error: BAD_TIME_MSG });
-    }
-    const durationMinutes = calc.minutesBetween(newInMs, newOutMs);
-    const workHours = (durationMinutes / 60).toFixed(2);
-    
-    const id = 'attendance-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
-    const now = new Date().toISOString();
-    
-    // Insert new record - status must be 'OFFLINE' (manual entry is offline)；時間存 UTC ISO
-    attendanceStore.getRawDb(db).prepare(
-      'INSERT INTO attendance_records (id, user_id, date, clock_in, clock_out, duration_minutes, work_hours, status, is_manual, manual_by, manual_reason, manual_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, userId, date, new Date(newInMs).toISOString(), new Date(newOutMs).toISOString(), durationMinutes, workHours, 'OFFLINE', 1, currentUser.id, reason, now, now);
-    
-    const record = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [id]);
-    
-    res.json({
-      success: true,
-      mode: 'create',
-      record: {
-        id: record.id,
-        userId: record.user_id,
-        date: record.date,
-        clockIn: record.clock_in,
-        clockOut: record.clock_out,
-        durationMinutes: record.duration_minutes,
-        workHours: record.work_hours,
-        status: record.status,
-        isManual: Boolean(record.is_manual),
-        manualBy: record.manual_by,
-        manualReason: record.manual_reason,
-        manualAt: record.manual_at
-      }
-    });
-    
+    const created = attendanceStore.insertManual(db, { userId, date, clockIn, clockOut, reason, actor: currentUser });
+    if (!created.ok) return res.status(created.status).json({ error: created.error });
+    res.json({ success: true, mode: 'create', record: attendanceStore.formatRecord(created.row) });
   } catch (error) {
     console.error('Manual attendance error:', error);
-    res.status(500).json({ error: '\u4f3a\u670d\u5668\u5167\u90e8\u932f\u8aa4' });
+    res.status(500).json({ error: '伺服器內部錯誤' });
+  }
+});
+
+// POST /:id/resolve - 補登下班（待補登或未簽退的那一筆）
+// body: { clockOut:'HH:mm', clockOutDate?:'YYYY-MM-DD'（只能是紀錄當天或隔天，預設當天）, reason }
+router.post('/:id/resolve', authenticateToken, (req, res) => {
+  try {
+    const { clockOut, clockOutDate, reason } = req.body || {};
+    const result = attendanceStore.resolveMissing(req.db, {
+      id: req.params.id,
+      clockOut,
+      clockOutDate,
+      reason,
+      actor: req.user,
+    });
+    if (!result.ok) return res.status(result.status).json({ success: false, error: result.error });
+    res.json({ success: true, record: attendanceStore.formatRecord(result.row), before: result.before });
+  } catch (error) {
+    console.error('[Attendance] resolve error:', error.message);
+    res.status(500).json({ success: false, error: '伺服器內部錯誤' });
   }
 });
 
@@ -468,73 +428,107 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
     const currentUser = req.user;
     const { id } = req.params;
     const { clockIn, clockOut, reason } = req.body;
-    
+
     // Permission check
     if (currentUser.role !== 'BOSS' && currentUser.role !== 'MANAGER' && currentUser.role !== 'SUPERVISOR') {
-      return res.status(403).json({ error: '\u6b0a\u9650\u4e0d\u8db3' });
+      return res.status(403).json({ error: '權限不足' });
     }
-    
+
     // Get existing record
     const existing = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [id]);
     if (!existing) {
-      return res.status(404).json({ error: '\u8a18\u9304\u4e0d\u5b58\u5728' });
+      return res.status(404).json({ error: '記錄不存在' });
     }
-    
+
     // Only allow editing manual records
     if (!existing.is_manual) {
-      return res.status(400).json({ error: '\u53ea\u80fd\u4fee\u6539\u88dc\u767b\u8a18\u9304' });
+      return res.status(400).json({ error: '只能修改補登記錄' });
     }
-    
-    // SUPERVISOR can only edit records for their department
+
+    // SUPERVISOR 只能動同部門「一般員工」的紀錄，不能動自己的（與補登規則一致）
     if (currentUser.role === 'SUPERVISOR') {
       const targetUser = await dbCall(db, 'get', 'SELECT * FROM users WHERE id = ?', [existing.user_id]);
-      if (targetUser && targetUser.department !== currentUser.department) {
-        return res.status(403).json({ error: '\u53ea\u80fd\u4fee\u6539\u540c\u90e8\u9580\u7684\u8a18\u9304' });
-      }
+      const perm = attendanceStore.checkManagePermission(currentUser, targetUser);
+      if (!perm.ok) return res.status(perm.status).json({ error: perm.error });
     }
-    
-    // Calculate new duration
+
     const date = existing.date;
-    // 有送新時間就用營業時區（+8）解析並存 UTC ISO；沒送就保留原值
-    const inMs = clockIn ? wallToMs(date, clockIn) : calc.parseStored(existing.clock_in, date);
-    const outMs = clockOut ? wallToMs(date, clockOut) : calc.parseStored(existing.clock_out, date);
-    if (inMs === null || outMs === null) {
+    const existingInMs = calc.parseStored(existing.clock_in, date);
+    const inProvided = Boolean(clockIn);
+    const outProvided = Boolean(clockOut);
+    const inMs = inProvided ? wallToMs(date, clockIn) : existingInMs;
+    let outMs = outProvided ? wallToMs(date, clockOut) : null;
+    if ((inProvided && inMs === null) || (outProvided && outMs === null)) {
       return res.status(400).json({ error: BAD_TIME_MSG });
     }
-    const newClockIn = clockIn ? new Date(inMs).toISOString() : existing.clock_in;
-    const newClockOut = clockOut ? new Date(outMs).toISOString() : existing.clock_out;
-    const durationMinutes = calc.minutesBetween(inMs, outMs);
-    const workHours = (durationMinutes / 60).toFixed(2);
+
+    const raw = attendanceStore.getRawDb(db);
     const now = new Date().toISOString();
-    
-    // Update record
-    attendanceStore.getRawDb(db).prepare(
-      'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, manual_reason = ?, manual_at = ? WHERE id = ?'
-    ).run(newClockIn, newClockOut, durationMinutes, workHours, 'OFFLINE', reason || existing.manual_reason, now, id);
-    
-    const updated = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [id]);
-    
-    res.json({
-      success: true,
-      record: {
-        id: updated.id,
-        userId: updated.user_id,
-        date: updated.date,
-        clockIn: updated.clock_in,
-        clockOut: updated.clock_out,
-        durationMinutes: updated.duration_minutes,
-        workHours: updated.work_hours,
-        status: updated.status,
-        isManual: Boolean(updated.is_manual),
-        manualBy: updated.manual_by,
-        manualReason: updated.manual_reason,
-        manualAt: updated.manual_at
-      }
+    const newReason = reason || existing.manual_reason;
+
+    // 佔位值不算下班：待補登紀錄的 clock_out 是複製 clock_in 的佔位值（見計畫 4.4）
+    if (attendanceStore.isPlaceholderOut(existing, outProvided ? outMs : null)) {
+      if (inProvided && inMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
+      raw
+        .prepare('UPDATE attendance_records SET clock_in = ?, manual_reason = ?, manual_at = ? WHERE id = ?')
+        .run(inProvided ? new Date(inMs).toISOString() : existing.clock_in, newReason, now, id);
+      const updatedPh = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+      attendanceStore.audit(db, currentUser, 'ATTENDANCE_EDIT', {
+        recordId: id,
+        userId: existing.user_id,
+        date: existing.date,
+        before: attendanceStore.snapshot(existing),
+        after: attendanceStore.snapshot(updatedPh),
+        reason: reason || null,
+        clockOutIgnored: true,
+      });
+      return res.json({
+        success: true,
+        clockOutIgnored: true,
+        record: attendanceStore.formatRecord(updatedPh),
+      });
+    }
+
+    let update;
+    if (!inProvided && !outProvided) {
+      // 只改原因：不動任何時間與工時
+      update = { sql: 'UPDATE attendance_records SET manual_reason = ?, manual_at = ? WHERE id = ?', params: [newReason, now, id] };
+    } else {
+      if (!outProvided) outMs = calc.parseStored(existing.clock_out, date);
+      if (inMs === null || outMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
+      const bad = attendanceStore.validateTimes(inMs, outMs, Date.now());
+      if (bad) return res.status(400).json({ error: bad });
+      const durationMinutes = calc.minutesBetween(inMs, outMs);
+      update = {
+        sql: 'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, clockout_missing = 0, manual_reason = ?, manual_at = ? WHERE id = ?',
+        params: [
+          inProvided ? new Date(inMs).toISOString() : existing.clock_in,
+          outProvided ? new Date(outMs).toISOString() : existing.clock_out,
+          durationMinutes,
+          (durationMinutes / 60).toFixed(2),
+          'OFFLINE',
+          newReason,
+          now,
+          id,
+        ],
+      };
+    }
+    raw.prepare(update.sql).run(...update.params);
+
+    const updated = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+    attendanceStore.audit(db, currentUser, 'ATTENDANCE_EDIT', {
+      recordId: id,
+      userId: existing.user_id,
+      date: existing.date,
+      before: attendanceStore.snapshot(existing),
+      after: attendanceStore.snapshot(updated),
+      reason: reason || null,
     });
-    
+
+    res.json({ success: true, record: attendanceStore.formatRecord(updated) });
   } catch (error) {
     console.error('Update manual attendance error:', error);
-    res.status(500).json({ error: '\u4f3a\u670d\u5668\u5167\u90e8\u932f\u8aa4' });
+    res.status(500).json({ error: '伺服器內部錯誤' });
   }
 });
 
@@ -545,44 +539,51 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     const db = req.db;
     const currentUser = req.user;
     const { id } = req.params;
-    
+
     // Permission check - only BOSS, MANAGER, SUPERVISOR can delete
     if (currentUser.role !== 'BOSS' && currentUser.role !== 'MANAGER' && currentUser.role !== 'SUPERVISOR') {
-      return res.status(403).json({ error: '\u6b0a\u9650\u4e0d\u8db3' });
+      return res.status(403).json({ error: '權限不足' });
     }
-    
+
     // Get existing record
     const existing = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [id]);
     if (!existing) {
-      return res.status(404).json({ error: '\u8a18\u9304\u4e0d\u5b58\u5728' });
+      return res.status(404).json({ error: '記錄不存在' });
     }
-    
-    // SUPERVISOR can only delete records for their department
+
+    // SUPERVISOR 只能刪同部門「一般員工」的紀錄，不能刪自己的（與補登規則一致）
     if (currentUser.role === 'SUPERVISOR') {
       const targetUser = await dbCall(db, 'get', 'SELECT * FROM users WHERE id = ?', [existing.user_id]);
-      if (targetUser && targetUser.department !== currentUser.department) {
-        return res.status(403).json({ error: '\u53ea\u80fd\u522a\u9664\u540c\u90e8\u9580\u7684\u8a18\u9304' });
-      }
+      const perm = attendanceStore.checkManagePermission(currentUser, targetUser);
+      if (!perm.ok) return res.status(perm.status).json({ error: perm.error });
     }
-    
-    // Delete record
-    await dbCall(db, 'run', 'DELETE FROM attendance_records WHERE id = ?', [id]);
-    
+
+    // 同步刪除，成功後留稽核（含整筆刪除前的內容，可供備查還原）
+    const info = attendanceStore.getRawDb(db).prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
+    if (info.changes === 0) return res.status(404).json({ error: '記錄不存在' });
+    attendanceStore.audit(
+      db,
+      currentUser,
+      'ATTENDANCE_DELETE',
+      { recordId: id, userId: existing.user_id, date: existing.date, before: existing, after: null },
+      'DANGER'
+    );
+
     console.log('[Attendance] Deleted record:', id, 'by:', currentUser.name);
-    
+
     res.json({
       success: true,
-      message: '\u6253\u5361\u8a18\u9304\u5df2\u522a\u9664'
+      message: '打卡記錄已刪除'
     });
-    
+
   } catch (error) {
     console.error('Delete attendance error:', error);
-    res.status(500).json({ error: '\u4f3a\u670d\u5668\u5167\u90e8\u932f\u8aa4' });
+    res.status(500).json({ error: '伺服器內部錯誤' });
   }
 });
 
 
-// PUT /api/attendance/:id - ???????????? BOSS ?????
+// PUT /api/attendance/:id - 編輯打卡紀錄（只有 BOSS）
 router.put('/:id', authenticateToken, async (req, res) => {
   try {
     const db = req.db;
@@ -590,53 +591,92 @@ router.put('/:id', authenticateToken, async (req, res) => {
     const { id } = req.params;
     const { clock_in, clock_out, notes } = req.body;
 
-    // ????????? BOSS ?????
     if (currentUser.role !== 'BOSS') {
-      return res.status(403).json({ error: '\u53ea\u6709\u8001\u95c6\u53ef\u4ee5\u7de8\u8f2f\u6253\u5361\u8a18\u9304' });
+      return res.status(403).json({ error: '只有老闆可以編輯打卡記錄' });
     }
 
-    // ????????????
     const existing = await db.get('SELECT * FROM attendance_records WHERE id = ?', [id]);
     if (!existing) {
-      return res.status(404).json({ error: '\u6253\u5361\u8a18\u9304\u4e0d\u5b58\u5728' });
+      return res.status(404).json({ error: '打卡記錄不存在' });
     }
 
-    // ??????
     // 時間字串一律以營業時區（+8）解析（無時區者當 +8），新寫入存 UTC ISO
-    let newIn = existing.clock_in;
-    let newOut = existing.clock_out;
     let inMs = null;
     let outMs = null;
     if (clock_in) {
       inMs = calc.parseStored(String(clock_in), existing.date);
       if (inMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
-      newIn = new Date(inMs).toISOString();
     }
     if (clock_out) {
       outMs = calc.parseStored(String(clock_out), existing.date);
       if (outMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
-      newOut = new Date(outMs).toISOString();
     }
+
+    // 佔位值不算下班：待補登紀錄的 clock_out 是複製 clock_in 的佔位值，
+    // 送來的下班時間空白或等於原本的 clock_in（到分鐘）→ 視為沒提供下班
+    const clockOutIgnored = attendanceStore.isPlaceholderOut(existing, clock_out ? outMs : null);
+
+    let newIn = existing.clock_in;
+    let newOut = existing.clock_out;
     let durationMinutes = existing.duration_minutes;
-    if (clock_in && clock_out) {
-      durationMinutes = calc.minutesBetween(inMs, outMs);
+    let clearFlag = false;
+    if (clock_in) newIn = new Date(inMs).toISOString();
+
+    if (!clockOutIgnored) {
+      if (clock_out) newOut = new Date(outMs).toISOString();
+      const effIn = clock_in ? inMs : calc.parseStored(existing.clock_in, existing.date);
+      const effOut = clock_out ? outMs : null;
+      if (clock_in || clock_out) {
+        // 有改時間才驗證（下班晚於上班、不超過 16 小時、不晚於現在）；沒有下班（仍未簽退）就不驗
+        const finalOut = clock_out ? outMs : calc.parseStored(existing.clock_out, existing.date);
+        if (finalOut !== null && effIn !== null) {
+          const bad = attendanceStore.validateTimes(effIn, finalOut, Date.now());
+          if (bad) return res.status(400).json({ error: bad });
+        }
+        if (clock_in && clock_out) {
+          durationMinutes = calc.minutesBetween(inMs, outMs);
+        } else if (effOut !== null && Number(existing.clockout_missing) === 1 && effIn !== null) {
+          // 待補登紀錄補上有效下班：工時一併算出，旗標歸零
+          durationMinutes = calc.minutesBetween(effIn, effOut);
+        }
+        if (Number(existing.clockout_missing) === 1 && clock_out) clearFlag = true;
+      }
     }
 
-    attendanceStore.getRawDb(db).prepare(
-      'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ? WHERE id = ?'
-    ).run(newIn, newOut, durationMinutes, id);
+    // 老闆編輯不動 is_manual／manual_by／manual_at；有送非空白的 notes 才寫進 manual_reason
+    const note = typeof notes === 'string' ? notes.trim() : '';
+    const raw = attendanceStore.getRawDb(db);
+    raw
+      .prepare(
+        'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, clockout_missing = ?, manual_reason = ? WHERE id = ?'
+      )
+      .run(
+        newIn,
+        newOut,
+        durationMinutes,
+        clearFlag ? 0 : existing.clockout_missing === undefined ? 0 : existing.clockout_missing,
+        note ? note : existing.manual_reason,
+        id
+      );
 
-    // ????????????
     const updated = await db.get('SELECT * FROM attendance_records WHERE id = ?', [id]);
-
-    res.json({
-      message: '\u6253\u5361\u8a18\u9304\u5df2\u66f4\u65b0',
-      record: updated
+    attendanceStore.audit(db, currentUser, 'ATTENDANCE_EDIT', {
+      recordId: id,
+      userId: existing.user_id,
+      date: existing.date,
+      before: attendanceStore.snapshot(existing),
+      after: attendanceStore.snapshot(updated),
+      reason: note || null,
+      clockOutIgnored: clockOutIgnored && Boolean(clock_out) ? true : undefined,
     });
 
+    const body = { message: '打卡記錄已更新', record: updated };
+    if (clockOutIgnored) body.clockOutIgnored = true;
+    res.json(body);
+
   } catch (error) {
-    console.error('\u7de8\u8f2f\u6253\u5361\u8a18\u9304\u932f\u8aa4:', error);
-    res.status(500).json({ error: '\u4f3a\u670d\u5668\u5167\u90e8\u932f\u8aa4' });
+    console.error('編輯打卡記錄錯誤:', error);
+    res.status(500).json({ error: '伺服器內部錯誤' });
   }
 });
 
