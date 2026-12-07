@@ -145,6 +145,9 @@ function AppContent() {
   const [pendingSchedules, setPendingSchedules] = useState<ScheduleRequest[]>([]);
   // 每次更新待審（回前景、60 秒）就 +1，讓假表頁決定要不要重抓自己的清單
   const [refreshTick, setRefreshTick] = useState(0);
+  // 排休推播訊號：收到 SCHEDULE_* 就 +1，假表頁據此無條件重抓
+  const [scheduleSignal, setScheduleSignal] = useState(0);
+  const scheduleSignalTimerRef = useRef<number | null>(null);
   const [backendVersion, setBackendVersion] = useState<string>('載入中...');
 
   // WebSocket Client
@@ -488,6 +491,22 @@ function AppContent() {
         refreshLeaves(true);
       }
 
+      // 排休事件：500ms 尾端去抖後，審核者重抓待審、所有人通知假表頁重抓
+      if (
+        msg.type === 'SCHEDULE_CREATED' ||
+        msg.type === 'SCHEDULE_UPDATED' ||
+        msg.type === 'SCHEDULE_DELETED'
+      ) {
+        if (scheduleSignalTimerRef.current !== null) {
+          window.clearTimeout(scheduleSignalTimerRef.current);
+        }
+        scheduleSignalTimerRef.current = window.setTimeout(() => {
+          scheduleSignalTimerRef.current = null;
+          if (reviewerUserId) refreshPendingSchedules();
+          setScheduleSignal((n) => n + 1);
+        }, 500);
+      }
+
       // 建議系統事件
       if (
         msg.type === 'SUGGESTION_CREATED' ||
@@ -509,6 +528,10 @@ function AppContent() {
 
     // 清理函數
     return () => {
+      if (scheduleSignalTimerRef.current !== null) {
+        window.clearTimeout(scheduleSignalTimerRef.current);
+        scheduleSignalTimerRef.current = null;
+      }
       if (wsClientRef.current) {
         wsClientRef.current.disconnect();
         wsClientRef.current = null;
@@ -2088,6 +2111,7 @@ function AppContent() {
                   pendingTotal={pendingReviewTotal}
                   onSchedulesChanged={handleSchedulesChanged}
                   refreshTick={refreshTick}
+                  scheduleSignal={scheduleSignal}
                   appPendingScheduleIds={pendingSchedules.map((s) => s.id)}
                 />
               )}

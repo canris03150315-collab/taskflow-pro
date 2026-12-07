@@ -75,6 +75,8 @@ interface LeavePageProps {
   onSchedulesChanged: (list: ScheduleRequest[], requestedBy?: string) => void;
   /** App 每次更新待審（回前景、60 秒）就 +1；頁內清單落後時才重抓 */
   refreshTick: number;
+  /** 排休推播訊號：每收到 SCHEDULE_* 推播就 +1，變動時無條件重抓排休 */
+  scheduleSignal: number;
   /** App 目前的待審排休 id */
   appPendingScheduleIds: string[];
 }
@@ -88,6 +90,7 @@ export function LeavePage({
   pendingTotal,
   onSchedulesChanged,
   refreshTick,
+  scheduleSignal,
   appPendingScheduleIds,
 }: LeavePageProps) {
   const toast = useToast();
@@ -734,6 +737,15 @@ export function LeavePage({
     if (!samePendingIds(appPendingScheduleIds, schedules)) loadSchedules();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshTick]);
+
+  // 排休推播：別人的批准不改待審 id 集合、卻會改人力數字，所以無條件重抓（略過首次）
+  const lastSignalRef = useRef(scheduleSignal);
+  useEffect(() => {
+    if (lastSignalRef.current === scheduleSignal) return;
+    lastSignalRef.current = scheduleSignal;
+    loadSchedules();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scheduleSignal]);
 
   // 規則：進頁與所選部門改變時載入（選日上限、班表規則小字都用它）
   useEffect(() => {
