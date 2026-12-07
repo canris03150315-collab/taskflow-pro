@@ -43,6 +43,8 @@ test('F1. 使用者被刪除、紀錄還在：紀錄明細照常打開，顯示�
   await openDataCenter(page);
   await page.getByTestId('att-subtab-detail').click();
   await expect(page.getByTestId('att-detail')).toBeVisible();
+  // 全公司明細一次只顯示 100 列，測試資料庫累積後這位可能排在第一頁之外，所以先用員工篩選鎖定他
+  await page.getByTestId('att-detail-user').selectOption(ghost.id);
   const row = page.getByTestId(`att-day-row-${ghost.id}-${d}`);
   await expect(row).toBeVisible();
   await expect(row).toContainText('已刪除的使用者');
