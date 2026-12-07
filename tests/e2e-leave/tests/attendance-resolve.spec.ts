@@ -151,15 +151,10 @@ test('R3. 主管不能補登別部門、不能處理自己或其他主管的紀�
   await expect(page.getByTestId(`att-fix-${ownId}`)).toBeVisible();
   await expect(page.getByTestId(`att-resolve-btn-${ownId}`)).toHaveCount(0);
 
-  // 同事主管：有入口（畫面不知道對方是主管），送出被後端擋，訊息顯示在面板內
-  await page.getByTestId(`att-resolve-btn-${peerId}`).click();
-  await page.getByTestId('att-resolve-out-time').fill('18:00');
-  await page.getByTestId('att-resolve-reason').fill('試試看');
-  await page.getByTestId('att-resolve-submit').click();
-  await expect(page.getByTestId('att-resolve-error')).toBeVisible();
-  await expect(page.getByTestId('att-resolve-sheet')).toBeVisible();
+  // 同事主管：看得到那筆待補登，但畫面（後端回的 canManage=false）不給補登入口
+  await expect(page.getByTestId(`att-fix-${peerId}`)).toBeVisible();
+  await expect(page.getByTestId(`att-resolve-btn-${peerId}`)).toHaveCount(0);
   expect(attendanceOf(peer)[0].clockout_missing).toBe(1);
-  await page.getByTestId('att-resolve-cancel').click();
 
   // 明細：自己那天沒有補登、刪除；同事那天按刪除被擋，錯誤顯示在明細上方
   await page.getByTestId('att-subtab-detail').click();
@@ -171,10 +166,12 @@ test('R3. 主管不能補登別部門、不能處理自己或其他主管的紀�
     page.getByTestId(`att-day-row-${sup.id}-${date}`).getByRole('button', { name: '補登下班' })
   ).toHaveCount(0);
 
+  // 同事那天：有紀錄，但沒有刪除／補登鈕；直接打 API 後端仍擋（不靠畫面）
   await page.getByTestId(`att-day-toggle-${peer.id}-${date}`).click();
-  await page.getByTestId(`att-delete-btn-${peerId}`).click();
-  await page.getByTestId('confirm-ok').click();
-  await expect(page.getByTestId('att-detail-action-error')).toBeVisible();
+  await expect(page.getByTestId(`att-day-shift-${peerId}`)).toBeVisible();
+  await expect(page.getByTestId(`att-delete-btn-${peerId}`)).toHaveCount(0);
+  await expect(page.getByTestId(`att-day-shift-resolve-${peerId}`)).toHaveCount(0);
+  expect((await call('DELETE', `/attendance/${peerId}`, sup.token)).status).toBe(403);
   expect(attendanceOf(peer)).toHaveLength(1);
 });
 

@@ -46,9 +46,10 @@ test('F1. 使用者被刪除、紀錄還在：紀錄明細照常打開，顯示�
   const row = page.getByTestId(`att-day-row-${ghost.id}-${d}`);
   await expect(row).toBeVisible();
   await expect(row).toContainText('已刪除的使用者');
+  // 測試資料庫會累積多位已刪除使用者（每位各一個選項），所以只確認至少有一個
   await expect(
-    page.getByTestId('att-detail').locator('select option', { hasText: '已刪除的使用者' })
-  ).toHaveCount(1);
+    page.getByTestId('att-detail').locator('select option', { hasText: '已刪除的使用者' }).first()
+  ).toBeAttached();
 
   await page.evaluate(() => {
     (window as any).__exported = null;
