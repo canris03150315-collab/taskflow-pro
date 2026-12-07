@@ -23,6 +23,11 @@
   RoutineRecord,
   ReviewMetrics,
 } from '../types';
+import type {
+  TodayResponse,
+  DaysResponse,
+  ShiftRule,
+} from '../components/attendance/attendanceModel';
 
 // ============================================================================
 // CONFIGURATION
@@ -529,6 +534,25 @@ const RealApi = {
         return null;
       }
     },
+    /** 同 getTodayStatus，但請求失敗會拋錯（不把「查不到」誤當成「沒有紀錄」）；回到前景重抓狀態用 */
+    getStatus: async (): Promise<AttendanceRecord | null> => {
+      const response = await request<{ today: { record: any } }>('GET', `/attendance/status`);
+      const record = response.today?.record;
+      if (!record) return null;
+      return {
+        id: record.id,
+        userId: record.user_id,
+        date: record.date,
+        clockIn: record.clock_in,
+        clockOut: record.clock_out || null,
+        durationMinutes: record.duration_minutes || 0,
+        status: record.status,
+        clockoutMissing: Boolean(record.clockout_missing),
+        locationLat: record.location_lat ?? null,
+        locationLng: record.location_lng ?? null,
+        locationAddress: record.location_address ?? null,
+      };
+    },
     getHistory: async (): Promise<AttendanceRecord[]> => {
       const response = await request<{ records: any[] }>('GET', `/attendance`);
       return (response.records || []).map((r: any) => ({
@@ -648,6 +672,116 @@ const RealApi = {
     // BOSS / MANAGER / SUPERVISOR — delete an attendance record
     delete: async (id: string): Promise<void> => {
       await request<{ success: boolean }>('DELETE', `/attendance/${id}`);
+    },
+
+    // ---- 出勤升級（計畫 4.2、4.7）：回應形狀見 docs/superpowers/plans/2026-12-07-attendance-api.md ----
+
+    /** 上班（冪等）。不帶位置；位置由 updateLocation 事後補上。 */
+    clockInEx: async (
+      userId: string,
+      opts?: { forgotPrevious?: boolean }
+    ): Promise<{
+      record: AttendanceRecord | null;
+      alreadyClockedIn: boolean;
+      forgotPreviousAborted: boolean;
+      flaggedRecordIds: string[];
+      message: string;
+    }> => {
+      const body: Record<string, unknown> = {};
+      if (opts?.forgotPrevious) body.forgotPrevious = true;
+      const res = await request<{
+        record: any;
+        alreadyClockedIn?: boolean;
+        forgotPreviousAborted?: boolean;
+        flaggedRecordIds?: string[];
+        message?: string;
+      }>('POST', '/attendance/clock-in', body);
+      const r = res.record;
+      return {
+        record: r
+          ? {
+              id: r.id,
+              userId: r.user_id || userId,
+              date: r.date,
+              clockIn: r.clock_in,
+              clockOut: r.clock_out || null,
+              durationMinutes: r.duration_minutes || 0,
+              status: r.status || 'ONLINE',
+              clockoutMissing: Boolean(r.clockout_missing),
+              locationLat: r.location_lat ?? null,
+              locationLng: r.location_lng ?? null,
+              locationAddress: r.location_address ?? null,
+            }
+          : null,
+        alreadyClockedIn: Boolean(res.alreadyClockedIn),
+        forgotPreviousAborted: Boolean(res.forgotPreviousAborted),
+        flaggedRecordIds: res.flaggedRecordIds || [],
+        message: res.message || '',
+      };
+    },
+    /** 背景補位置（只有該筆原本沒座標才會寫入）；呼叫端自行吞掉失敗 */
+    updateLocation: async (
+      recordId: string,
+      loc: { lat: number; lng: number; address?: string }
+    ): Promise<{ updated: boolean }> => {
+      const body: Record<string, unknown> = { lat: loc.lat, lng: loc.lng };
+      if (loc.address) body.address = loc.address;
+      const res = await request<{ updated?: boolean }>(
+        'PATCH',
+        `/attendance/${recordId}/location`,
+        body
+      );
+      return { updated: Boolean(res.updated) };
+    },
+    /** 今日出勤總覽（BOSS／MANAGER 全部、SUPERVISOR 本部門、EMPLOYEE 403） */
+    getToday: async (department?: string): Promise<TodayResponse> => {
+      const qs =
+        department && department !== 'ALL' ? `?department=${encodeURIComponent(department)}` : '';
+      return request<TodayResponse & { success: boolean }>('GET', `/attendance/today${qs}`);
+    },
+    /** 一人一天一列（後端彙整好的） */
+    getDays: async (params: {
+      from?: string;
+      to?: string;
+      department?: string;
+      userId?: string;
+    }): Promise<DaysResponse> => {
+      const q: string[] = [];
+      if (params.from) q.push(`from=${encodeURIComponent(params.from)}`);
+      if (params.to) q.push(`to=${encodeURIComponent(params.to)}`);
+      if (params.department && params.department !== 'ALL')
+        q.push(`department=${encodeURIComponent(params.department)}`);
+      if (params.userId) q.push(`userId=${encodeURIComponent(params.userId)}`);
+      return request<DaysResponse & { success: boolean }>(
+        'GET',
+        `/attendance/days${q.length ? `?${q.join('&')}` : ''}`
+      );
+    },
+    /** 補登下班：只動這一筆的下班時間 */
+    resolve: async (
+      recordId: string,
+      body: { clockOut: string; clockOutDate?: string; reason: string }
+    ): Promise<any> => {
+      return request<{ success: boolean; record: any }>(
+        'POST',
+        `/attendance/${recordId}/resolve`,
+        body
+      );
+    },
+    getShiftRules: async (): Promise<ShiftRule[]> => {
+      const res = await request<{ rules: ShiftRule[] }>('GET', '/attendance/shift-rules');
+      return res.rules || [];
+    },
+    /** startTime=null 代表取消該部門設定 */
+    setShiftRule: async (
+      departmentId: string,
+      body: { startTime: string | null; graceMinutes?: number }
+    ): Promise<any> => {
+      return request<{ success: boolean; rule: ShiftRule | null }>(
+        'PUT',
+        `/attendance/shift-rules/${encodeURIComponent(departmentId)}`,
+        body
+      );
     },
   },
   chat: {

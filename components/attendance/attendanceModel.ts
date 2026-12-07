@@ -1,0 +1,477 @@
+/**
+ * 出勤前端「顯示用」小函式與型別（計畫 4.0、4.1）。
+ *
+ * 原則：狀態、遲到、待補登、一人一天一列都由後端算好，這裡只負責
+ *  - 時間／日期的顯示（固定 UTC+8，不用 getHours／toLocale* 這類受本機時區影響的 API）
+ *  - 標籤、顏色、排序
+ *  - 補登面板的即時「本班 X 小時 Y 分」預覽（只顯示，不預填、不當成驗證依據，真正驗證在後端）
+ *
+ * 與後端 backend/dist/utils/attendance-calc.js 重疊的小函式（isValidDateStr、bizDate、
+ * bizMinutesOfDay、addDaysStr、parseHm、parseStored、minutesBetween）由
+ * backend/tests/attendance-model.test.js 餵同一批輸入、斷言輸出一致，防止兩邊走樣。
+ *
+ * 本檔刻意零 import：測試用 TypeScript 單檔轉譯來載入。
+ */
+
+// ---------------------------------------------------------------------------
+// 型別（對應後端 GET /today、GET /days、GET /shift-rules 的回應）
+// ---------------------------------------------------------------------------
+
+export type RosterState = 'WORKING' | 'DONE' | 'MISSING' | 'ON_LEAVE' | 'OFF_DUTY' | 'NOT_YET';
+
+export interface TodayRow {
+  userId: string;
+  name: string;
+  department: string;
+  state: RosterState;
+  firstClockInAt: string | null;
+  lastClockOutAt: string | null;
+  minutes: number;
+  hasRule: boolean;
+  late: boolean | null;
+  lateMinutes: number;
+  notDue: boolean;
+  overdue: boolean;
+  halfLeave: boolean;
+  leave: { type?: string; half?: boolean } | null;
+  offDuty: boolean;
+  fromPrevDay: boolean;
+  openRecordId: string | null;
+  missingRecordId: string | null;
+}
+
+export interface PendingFix {
+  recordId: string;
+  userId: string;
+  name: string;
+  department: string;
+  date: string;
+  clockIn: string | null;
+  clockInAt: string | null;
+}
+
+export interface TodaySummary {
+  expected: number;
+  working: number;
+  done: number;
+  onLeave: number;
+  offDuty: number;
+  notYet: number;
+  notDue: number;
+  overdue: number;
+  late: number;
+  missing: number;
+  missingToday: number;
+}
+
+export interface TodayResponse {
+  date: string;
+  nowIso: string;
+  summary: TodaySummary;
+  rows: TodayRow[];
+  pendingFixes: PendingFix[];
+  rules: Record<string, { startTime: string; graceMinutes: number }>;
+}
+
+export interface DayShift {
+  id: string;
+  clockIn: string | null;
+  clockOut: string | null;
+  minutes: number;
+  open: boolean;
+  pending: boolean;
+  manual: boolean;
+  mismatch: boolean;
+  timeError: boolean;
+}
+
+export interface DayRow {
+  userId: string;
+  name: string;
+  department: string;
+  date: string;
+  firstClockIn: string | null;
+  lastClockOut: string | null;
+  minutes: number;
+  working: boolean;
+  done: boolean;
+  pending: boolean;
+  pendingCount: number;
+  manualCount: number;
+  hasManual: boolean;
+  mismatch: boolean;
+  timeError: boolean;
+  late: boolean | null;
+  lateMinutes: number;
+  halfLeave: boolean;
+  shifts: DayShift[];
+}
+
+export interface DaysSummary {
+  attendanceDays: number;
+  totalMinutes: number;
+  avgMinutes: number;
+  pendingCount: number;
+  manualCount: number;
+  lateCount: number;
+}
+
+export interface DaysResponse {
+  from: string;
+  to: string;
+  rows: DayRow[];
+  summary: DaysSummary;
+  byUser: Record<string, DaysSummary>;
+}
+
+export interface ShiftRule {
+  departmentId: string;
+  startTime: string;
+  graceMinutes: number;
+  updatedBy?: string | null;
+  updatedAt?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// 時間（固定 UTC+8；與後端 attendance-calc.js 同一套規則）
+// ---------------------------------------------------------------------------
+
+export const TW_OFFSET_MS = 8 * 3600 * 1000;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+export function isValidDateStr(s: unknown): boolean {
+  if (typeof s !== 'string' || !DATE_RE.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function bizDate(ms: unknown): string | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const d = new Date(ms + TW_OFFSET_MS);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+/** 營業日的「今天」（UTC+8），與瀏覽器所在時區無關 */
+export function bizToday(nowMs: number = Date.now()): string {
+  return bizDate(nowMs) as string;
+}
+
+export function bizMinutesOfDay(ms: unknown): number | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const d = new Date(ms + TW_OFFSET_MS);
+  return d.getUTCHours() * 60 + d.getUTCMinutes();
+}
+
+export function addDaysStr(dateStr: string, n: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+export function parseHm(hhmm: unknown): number | null {
+  if (typeof hhmm !== 'string') return null;
+  const m = HM_RE.exec(hhmm.trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** 讀資料庫裡各種格式的時間字串 -> 絕對毫秒；沒時區一律當 +8；解析不出來回 null */
+export function parseStored(value: unknown, dateFallback?: string | null): number | null {
+  if (typeof value !== 'string') return null;
+  const s = value.trim();
+  if (!s) return null;
+
+  let m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(
+    s
+  );
+  if (m) {
+    const date = m[1];
+    const hh = m[2];
+    const mi = m[3];
+    const ss = m[4] === undefined ? '00' : m[4];
+    const frac = m[5] === undefined ? '' : m[5];
+    const tz = m[6];
+    if (!isValidDateStr(date) || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59) return null;
+    let zone = '+08:00';
+    if (tz) {
+      zone = tz === 'Z' ? 'Z' : tz.length === 5 ? `${tz.slice(0, 3)}:${tz.slice(3)}` : tz;
+    }
+    const ms = Date.parse(`${date}T${hh}:${mi}:${ss}${frac}${zone}`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (m) {
+    if (!isValidDateStr(dateFallback)) return null;
+    const hh = Number(m[1]);
+    const mi = Number(m[2]);
+    if (hh > 23 || mi > 59) return null;
+    const ms = Date.parse(`${dateFallback}T${pad2(hh)}:${pad2(mi)}:00+08:00`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+export function minutesBetween(inMs: unknown, outMs: unknown): number | null {
+  if (typeof inMs !== 'number' || typeof outMs !== 'number') return null;
+  if (!Number.isFinite(inMs) || !Number.isFinite(outMs)) return null;
+  return Math.round((outMs - inMs) / 60000);
+}
+
+// ---------------------------------------------------------------------------
+// 顯示
+// ---------------------------------------------------------------------------
+
+export const DASH = '—';
+
+/** 時間字串 -> 'HH:mm'（UTC+8）；空或壞掉顯示「—」 */
+export function fmtHm(value: string | null | undefined, dateFallback?: string | null): string {
+  const ms = parseStored(value, dateFallback);
+  const mins = bizMinutesOfDay(ms);
+  if (mins === null) return DASH;
+  return `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+}
+
+/** 時間字串 -> 'MM/DD HH:mm'（UTC+8） */
+export function fmtMdHm(value: string | null | undefined): string {
+  const ms = parseStored(value, null);
+  const d = bizDate(ms);
+  if (!d || ms === null) return DASH;
+  return `${d.slice(5, 7)}/${d.slice(8, 10)} ${fmtHm(value)}`;
+}
+
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+
+/** '2026-12-07' -> '12/07（一）' */
+export function fmtDayLabel(dateStr: string): string {
+  if (!isValidDateStr(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return `${pad2(m)}/${pad2(d)}（${WEEKDAYS[dow]}）`;
+}
+
+/** 分鐘 -> '9h 12m'（表格用） */
+export function fmtDuration(minutes: number | null | undefined): string {
+  const n = Math.max(0, Math.round(Number(minutes) || 0));
+  return `${Math.floor(n / 60)}h ${n % 60}m`;
+}
+
+/** 分鐘 -> '9 小時 12 分'（面板預覽、打卡成功訊息用） */
+export function fmtDurationZh(minutes: number): string {
+  const n = Math.max(0, Math.round(minutes));
+  const h = Math.floor(n / 60);
+  const m = n % 60;
+  if (h === 0) return `${m} 分`;
+  if (m === 0) return `${h} 小時`;
+  return `${h} 小時 ${m} 分`;
+}
+
+// ---------------------------------------------------------------------------
+// 今日總覽：標籤、計數卡、排序
+// ---------------------------------------------------------------------------
+
+export interface StatusLabel {
+  key: string;
+  label: string;
+  chip: string; // 底色＋字色 class（文字一定同時存在，不只靠顏色）
+}
+
+const CHIP = {
+  red: 'bg-red-100 text-red-800',
+  amber: 'bg-amber-100 text-amber-800',
+  green: 'bg-green-100 text-green-800',
+  slate: 'bg-slate-100 text-slate-700',
+  blue: 'bg-blue-100 text-blue-800',
+  orange: 'bg-orange-100 text-orange-800',
+  purple: 'bg-purple-100 text-purple-800',
+};
+
+/** 名單上一個人的主狀態籤（只讀後端算好的旗標） */
+export function rowStatus(row: TodayRow): StatusLabel {
+  switch (row.state) {
+    case 'WORKING':
+      return { key: 'working', label: '上班中', chip: CHIP.green };
+    case 'DONE':
+      return { key: 'done', label: '已下班', chip: CHIP.slate };
+    case 'MISSING':
+      return { key: 'missing', label: '待補登', chip: CHIP.amber };
+    case 'ON_LEAVE':
+      return { key: 'leave', label: '休假', chip: CHIP.blue };
+    case 'OFF_DUTY':
+      return { key: 'offduty', label: '排休', chip: CHIP.blue };
+    default:
+      if (row.overdue) return { key: 'overdue', label: '沒到', chip: CHIP.red };
+      if (row.notDue) return { key: 'notdue', label: '還沒到上班時間', chip: CHIP.slate };
+      return { key: 'notyet', label: '尚未打卡', chip: CHIP.slate };
+  }
+}
+
+/** 名單分組（決定排序與計數卡篩選） */
+export type RosterGroup = 'overdue' | 'missing' | 'late' | 'notyet' | 'working' | 'done' | 'leave';
+
+export const GROUP_ORDER: RosterGroup[] = [
+  'overdue',
+  'missing',
+  'late',
+  'notyet',
+  'working',
+  'done',
+  'leave',
+];
+
+export function rosterGroup(row: TodayRow): RosterGroup {
+  if (row.state === 'ON_LEAVE' || row.state === 'OFF_DUTY') return 'leave';
+  if (row.state === 'MISSING') return 'missing';
+  if (row.state === 'NOT_YET') return row.overdue ? 'overdue' : 'notyet';
+  if (row.late === true) return 'late';
+  return row.state === 'WORKING' ? 'working' : 'done';
+}
+
+/** 沒到 → 待補登 → 遲到 → 尚未打卡 → 上班中 → 已下班 → 休假；同組內遲到久的在前、其餘依姓名 */
+export function sortRoster(rows: TodayRow[]): TodayRow[] {
+  return rows
+    .map((row, i) => ({ row, i, g: GROUP_ORDER.indexOf(rosterGroup(row)) }))
+    .sort((a, b) => {
+      if (a.g !== b.g) return a.g - b.g;
+      if (a.row.late === true && b.row.late === true && a.row.lateMinutes !== b.row.lateMinutes) {
+        return b.row.lateMinutes - a.row.lateMinutes;
+      }
+      const byName = String(a.row.name || '').localeCompare(String(b.row.name || ''), 'zh-Hant');
+      return byName !== 0 ? byName : a.i - b.i;
+    })
+    .map((x) => x.row);
+}
+
+export type CountKey = 'overdue' | 'late' | 'working' | 'done' | 'missing' | 'leave';
+
+export interface CountCard {
+  key: CountKey;
+  label: string;
+  tone: string; // 數字顏色
+}
+
+export const COUNT_CARDS: CountCard[] = [
+  { key: 'overdue', label: '沒到', tone: 'text-red-600' },
+  { key: 'late', label: '遲到', tone: 'text-orange-600' },
+  { key: 'working', label: '上班中', tone: 'text-green-600' },
+  { key: 'done', label: '已下班', tone: 'text-slate-700' },
+  { key: 'missing', label: '待補登', tone: 'text-amber-600' },
+  { key: 'leave', label: '休假', tone: 'text-blue-600' },
+];
+
+/** 計數卡上的數字：全部取後端 summary（待補登＝近 30 天筆數） */
+export function countValue(summary: TodaySummary, key: CountKey): number {
+  switch (key) {
+    case 'overdue':
+      return summary.overdue;
+    case 'late':
+      return summary.late;
+    case 'working':
+      return summary.working;
+    case 'done':
+      return summary.done;
+    case 'missing':
+      return summary.missing;
+    default:
+      return summary.onLeave + summary.offDuty;
+  }
+}
+
+/** 點計數卡後名單要留哪些人 */
+export function matchesCount(row: TodayRow, key: CountKey): boolean {
+  switch (key) {
+    case 'overdue':
+      return row.state === 'NOT_YET' && row.overdue;
+    case 'late':
+      return row.late === true;
+    case 'working':
+      return row.state === 'WORKING';
+    case 'done':
+      return row.state === 'DONE';
+    case 'missing':
+      return row.state === 'MISSING';
+    default:
+      return row.state === 'ON_LEAVE' || row.state === 'OFF_DUTY';
+  }
+}
+
+/** 遲到籤文字；不判遲到（late !== true）回 null */
+export function lateText(row: { late: boolean | null; lateMinutes: number }): string | null {
+  if (row.late !== true) return null;
+  return `遲到 ${Math.max(1, Math.round(row.lateMinutes))} 分`;
+}
+
+// ---------------------------------------------------------------------------
+// 補登下班面板
+// ---------------------------------------------------------------------------
+
+export type ResolvePreview =
+  | { kind: 'empty' }
+  | { kind: 'ok'; minutes: number }
+  | { kind: 'invalid'; reason: 'not-after' | 'bad-time' };
+
+/**
+ * 面板即時預覽「本班 X 小時 Y 分」。只顯示，不當驗證：真正的檢查（16 小時、不可晚於現在…）在後端。
+ * clockIn：該筆的上班時間字串；date：該筆的 date；nextDay：勾了「隔天」。
+ */
+export function previewResolve(
+  clockIn: string | null | undefined,
+  date: string,
+  outHm: string,
+  nextDay: boolean
+): ResolvePreview {
+  if (!outHm) return { kind: 'empty' };
+  if (parseHm(outHm) === null) return { kind: 'invalid', reason: 'bad-time' };
+  const inMs = parseStored(clockIn, date);
+  if (inMs === null || !isValidDateStr(date)) return { kind: 'invalid', reason: 'bad-time' };
+  const outDate = nextDay ? addDaysStr(date, 1) : date;
+  const outMs = parseStored(`${outDate}T${outHm}:00`, null);
+  const minutes = minutesBetween(inMs, outMs);
+  if (minutes === null) return { kind: 'invalid', reason: 'bad-time' };
+  if (minutes <= 0) return { kind: 'invalid', reason: 'not-after' };
+  return { kind: 'ok', minutes };
+}
+
+// ---------------------------------------------------------------------------
+// 紀錄明細（一人一天一列）
+// ---------------------------------------------------------------------------
+
+/** 「只看有問題的」：待補登、遲到、工時與時間不符、時間異常（旗標全由後端給） */
+export function dayHasProblem(row: DayRow): boolean {
+  return row.pending || row.late === true || row.mismatch || row.timeError;
+}
+
+/** 一天的狀態籤（中文；待補登優先） */
+export function dayStatus(row: DayRow): StatusLabel {
+  if (row.pending) return { key: 'pending', label: '待補登', chip: CHIP.amber };
+  if (row.working) return { key: 'working', label: '上班中', chip: CHIP.green };
+  if (row.done) return { key: 'done', label: '已下班', chip: CHIP.slate };
+  return { key: 'none', label: DASH, chip: CHIP.slate };
+}
+
+export const DAY_PRESET_RANGE_MAX = 93;
+
+/** 日期區間天數（含頭尾）；任一格式錯回 null */
+export function rangeDays(from: string, to: string): number | null {
+  if (!isValidDateStr(from) || !isValidDateStr(to)) return null;
+  const [fy, fm, fd] = from.split('-').map(Number);
+  const [ty, tm, td] = to.split('-').map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000) + 1;
+}
+
+// ---------------------------------------------------------------------------
+// 員工打卡小工具
+// ---------------------------------------------------------------------------
+
+/** 上班成功訊息：已上班打卡 08:32 */
+export function clockedInMessage(clockInIso: string | null | undefined): string {
+  return `已上班打卡 ${fmtHm(clockInIso)}`;
+}
+
+/** 下班成功訊息：已下班，本班 9 小時 12 分 */
+export function clockedOutMessage(minutes: number | null | undefined): string {
+  return `已下班，本班 ${fmtDurationZh(Math.max(0, Number(minutes) || 0))}`;
+}

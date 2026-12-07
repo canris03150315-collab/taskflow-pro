@@ -1,0 +1,392 @@
+/**
+ * 出勤前端顯示函式的 parity 測試（作法同 leave-model.test.js）。
+ * 轉譯 components/attendance/attendanceModel.ts 這一個檔，
+ * 與後端單一事實來源 backend/dist/utils/attendance-calc.js 餵同一批輸入，斷言輸出一致；
+ * 另外測標籤、排序、面板預覽。純函式，不碰資料庫。
+ */
+const fs = require('fs');
+const path = require('path');
+const ts = require('typescript');
+const calc = require('../dist/utils/attendance-calc');
+
+function loadModel() {
+  const file = path.join(__dirname, '..', '..', 'components', 'attendance', 'attendanceModel.ts');
+  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+  }).outputText;
+  const m = { exports: {} };
+  new Function('module', 'exports', 'require', code)(m, m.exports, require);
+  return m.exports;
+}
+
+const M = loadModel();
+
+const STORED = [
+  '2026-12-07T01:30:00.000Z',
+  '2026-12-07T01:30:00Z',
+  '2026-12-07T09:30:00',
+  '2026-12-07T09:30',
+  '2026-12-07 09:30:15',
+  '2026-12-07T09:30:00+08:00',
+  '2026-12-07T09:30:00+0800',
+  '2026-12-07T01:30:00-05:00',
+  '2026-12-07T23:59:59.999Z',
+  '2026-12-07T00:00:00.000Z',
+  '2026-02-31T09:00:00',
+  '2026-12-07T24:00:00',
+  '2026-12-07T09:60:00',
+  '09:30',
+  '9:05',
+  '25:00',
+  '',
+  '   ',
+  'abc',
+  null,
+  undefined,
+  12345,
+];
+const FALLBACKS = ['2026-12-07', null, undefined, '2026-13-01', 'x'];
+
+describe('與後端 attendance-calc 的 parity', () => {
+  test('parseStored：同輸入同輸出', () => {
+    for (const v of STORED) {
+      for (const fb of FALLBACKS) {
+        expect([v, fb, M.parseStored(v, fb)]).toEqual([v, fb, calc.parseStored(v, fb)]);
+      }
+    }
+  });
+
+  test('isValidDateStr', () => {
+    for (const s of [
+      '2026-12-07',
+      '2026-02-29',
+      '2024-02-29',
+      '2026-13-01',
+      '2026-1-1',
+      '',
+      null,
+      undefined,
+      20261207,
+    ]) {
+      expect(M.isValidDateStr(s)).toBe(calc.isValidDateStr(s));
+    }
+  });
+
+  test('bizDate／bizMinutesOfDay：跨午夜與非有限數字', () => {
+    const inputs = [
+      Date.parse('2026-12-06T15:59:59.999Z'), // +8 仍是 12/06 23:59
+      Date.parse('2026-12-06T16:00:00.000Z'), // +8 變 12/07 00:00
+      Date.parse('2026-12-07T01:30:00Z'),
+      0,
+      NaN,
+      Infinity,
+      '2026-12-07',
+      null,
+    ];
+    for (const ms of inputs) {
+      expect(M.bizDate(ms)).toBe(calc.bizDate(ms));
+      expect(M.bizMinutesOfDay(ms)).toBe(calc.bizMinutesOfDay(ms));
+    }
+    expect(M.bizToday(Date.parse('2026-12-06T16:00:00Z'))).toBe(
+      calc.bizToday(Date.parse('2026-12-06T16:00:00Z'))
+    );
+  });
+
+  test('addDaysStr：跨月、跨年、閏日', () => {
+    for (const [d, n] of [
+      ['2026-12-31', 1],
+      ['2026-01-01', -1],
+      ['2024-02-28', 1],
+      ['2026-03-01', -1],
+      ['2026-12-07', 0],
+      ['2026-12-07', 93],
+    ]) {
+      expect(M.addDaysStr(d, n)).toBe(calc.addDaysStr(d, n));
+    }
+  });
+
+  test('parseHm／minutesBetween', () => {
+    for (const s of [
+      '00:00',
+      '09:30',
+      ' 18:05 ',
+      '23:59',
+      '24:00',
+      '9:30',
+      '12:60',
+      '',
+      null,
+      930,
+    ]) {
+      expect(M.parseHm(s)).toBe(calc.parseHm(s));
+    }
+    for (const [a, b] of [
+      [0, 60000],
+      [0, 89999],
+      [0, 90000],
+      [1000, 0],
+      [NaN, 1],
+      [1, Infinity],
+    ]) {
+      expect(M.minutesBetween(a, b)).toBe(calc.minutesBetween(a, b));
+    }
+  });
+
+  test('fmtHm：等於 後端 bizMinutesOfDay(parseStored) 轉 HH:mm，壞值顯示「—」', () => {
+    const expected = (v, fb) => {
+      const mins = calc.bizMinutesOfDay(calc.parseStored(v, fb));
+      if (mins === null) return '—';
+      return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+    };
+    for (const v of STORED) {
+      expect(M.fmtHm(v, '2026-12-07')).toBe(expected(v, '2026-12-07'));
+    }
+    expect(M.fmtHm('2026-12-07T01:30:00.000Z')).toBe('09:30');
+    expect(M.fmtHm('2026-12-06T16:00:00.000Z')).toBe('00:00');
+  });
+});
+
+describe('在不同容器時區下結果不變', () => {
+  const { execFileSync } = require('child_process');
+  test.each(['UTC', 'Asia/Taipei', 'America/New_York'])('TZ=%s', (tz) => {
+    const file = path.join(__dirname, '..', '..', 'components', 'attendance', 'attendanceModel.ts');
+    const script = `
+      const fs=require('fs');const ts=require('typescript');
+      const code=ts.transpileModule(fs.readFileSync(${JSON.stringify(file)},'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2019}}).outputText;
+      const m={exports:{}};new Function('module','exports','require',code)(m,m.exports,require);
+      const M=m.exports;
+      process.stdout.write(JSON.stringify([
+        M.fmtHm('2026-12-06T16:00:00.000Z'), M.bizToday(Date.parse('2026-12-06T16:00:00Z')),
+        M.fmtDayLabel('2026-12-07'), M.fmtMdHm('2026-12-06T16:00:00.000Z'),
+        M.previewResolve('2026-12-07T00:00:00.000Z','2026-12-07','18:00',false)
+      ]));`;
+    const out = execFileSync(process.execPath, ['-e', script], {
+      env: { ...process.env, TZ: tz },
+      cwd: path.join(__dirname, '..'),
+    }).toString();
+    expect(JSON.parse(out)).toEqual([
+      '00:00',
+      '2026-12-07',
+      '12/07（一）',
+      '12/07 00:00',
+      { kind: 'ok', minutes: 600 },
+    ]);
+  });
+});
+
+describe('顯示格式', () => {
+  test('fmtDayLabel：星期固定用營業日算', () => {
+    expect(M.fmtDayLabel('2026-12-07')).toBe('12/07（一）');
+    expect(M.fmtDayLabel('2026-12-06')).toBe('12/06（日）');
+    expect(M.fmtDayLabel('壞的')).toBe('壞的');
+  });
+
+  test('fmtDuration／fmtDurationZh', () => {
+    expect(M.fmtDuration(552)).toBe('9h 12m');
+    expect(M.fmtDuration(0)).toBe('0h 0m');
+    expect(M.fmtDuration(null)).toBe('0h 0m');
+    expect(M.fmtDurationZh(552)).toBe('9 小時 12 分');
+    expect(M.fmtDurationZh(540)).toBe('9 小時');
+    expect(M.fmtDurationZh(45)).toBe('45 分');
+  });
+
+  test('打卡成功訊息', () => {
+    expect(M.clockedInMessage('2026-12-07T00:32:00.000Z')).toBe('已上班打卡 08:32');
+    expect(M.clockedOutMessage(552)).toBe('已下班，本班 9 小時 12 分');
+    expect(M.clockedOutMessage(undefined)).toBe('已下班，本班 0 分');
+  });
+
+  test('rangeDays', () => {
+    expect(M.rangeDays('2026-12-01', '2026-12-07')).toBe(7);
+    expect(M.rangeDays('2026-12-07', '2026-12-07')).toBe(1);
+    expect(M.rangeDays('2026-12-08', '2026-12-07')).toBe(0);
+    expect(M.rangeDays('x', '2026-12-07')).toBeNull();
+  });
+});
+
+const row = (over) => ({
+  userId: 'u',
+  name: '王',
+  department: 'A',
+  state: 'NOT_YET',
+  firstClockInAt: null,
+  lastClockOutAt: null,
+  minutes: 0,
+  hasRule: true,
+  late: null,
+  lateMinutes: 0,
+  notDue: false,
+  overdue: false,
+  halfLeave: false,
+  leave: null,
+  offDuty: false,
+  fromPrevDay: false,
+  openRecordId: null,
+  missingRecordId: null,
+  ...over,
+});
+
+describe('今日名單：標籤', () => {
+  test('每個狀態都有文字籤，用詞照計畫 4.3', () => {
+    expect(M.rowStatus(row({ state: 'WORKING' })).label).toBe('上班中');
+    expect(M.rowStatus(row({ state: 'DONE' })).label).toBe('已下班');
+    expect(M.rowStatus(row({ state: 'MISSING' })).label).toBe('待補登');
+    expect(M.rowStatus(row({ state: 'ON_LEAVE' })).label).toBe('休假');
+    expect(M.rowStatus(row({ state: 'OFF_DUTY' })).label).toBe('排休');
+    expect(M.rowStatus(row({ state: 'NOT_YET', overdue: true })).label).toBe('沒到');
+    expect(M.rowStatus(row({ state: 'NOT_YET', notDue: true })).label).toBe('還沒到上班時間');
+    expect(M.rowStatus(row({ state: 'NOT_YET' })).label).toBe('尚未打卡');
+  });
+
+  test('遲到籤：只有後端判 late===true 才有；分鐘至少 1', () => {
+    expect(M.lateText({ late: true, lateMinutes: 12 })).toBe('遲到 12 分');
+    expect(M.lateText({ late: true, lateMinutes: 0 })).toBe('遲到 1 分');
+    expect(M.lateText({ late: false, lateMinutes: 12 })).toBeNull();
+    expect(M.lateText({ late: null, lateMinutes: 12 })).toBeNull();
+  });
+});
+
+describe('今日名單：排序與計數卡', () => {
+  test('沒到 → 待補登 → 遲到 → 尚未打卡 → 上班中 → 已下班 → 休假', () => {
+    const rows = [
+      row({ userId: 'leave', name: '休', state: 'ON_LEAVE' }),
+      row({ userId: 'done', name: '下', state: 'DONE' }),
+      row({ userId: 'work', name: '上', state: 'WORKING' }),
+      row({ userId: 'notyet', name: '尚', state: 'NOT_YET' }),
+      row({ userId: 'notdue', name: '未', state: 'NOT_YET', notDue: true }),
+      row({ userId: 'late', name: '遲', state: 'WORKING', late: true, lateMinutes: 5 }),
+      row({ userId: 'miss', name: '補', state: 'MISSING' }),
+      row({ userId: 'over', name: '沒', state: 'NOT_YET', overdue: true }),
+    ];
+    const ids = M.sortRoster(rows).map((r) => r.userId);
+    expect(ids.indexOf('over')).toBe(0);
+    expect(ids.indexOf('miss')).toBe(1);
+    expect(ids.indexOf('late')).toBe(2);
+    expect(ids.slice(3, 5).sort()).toEqual(['notdue', 'notyet']);
+    expect(ids.slice(5)).toEqual(['work', 'done', 'leave']);
+  });
+
+  test('遲到組：遲得久的在前；不改動原陣列', () => {
+    const rows = [
+      row({ userId: 'a', name: '甲', state: 'WORKING', late: true, lateMinutes: 5 }),
+      row({ userId: 'b', name: '乙', state: 'DONE', late: true, lateMinutes: 40 }),
+    ];
+    const copy = rows.slice();
+    expect(M.sortRoster(rows).map((r) => r.userId)).toEqual(['b', 'a']);
+    expect(rows).toEqual(copy);
+  });
+
+  test('rosterGroup：遲到的上班中歸遲到組；準時歸上班中', () => {
+    expect(M.rosterGroup(row({ state: 'WORKING', late: true }))).toBe('late');
+    expect(M.rosterGroup(row({ state: 'WORKING', late: false }))).toBe('working');
+    expect(M.rosterGroup(row({ state: 'DONE', late: null }))).toBe('done');
+    expect(M.rosterGroup(row({ state: 'OFF_DUTY' }))).toBe('leave');
+  });
+
+  test('countValue 全取後端 summary；休假＝休假＋排休', () => {
+    const s = {
+      expected: 9,
+      working: 1,
+      done: 2,
+      onLeave: 1,
+      offDuty: 2,
+      notYet: 3,
+      notDue: 0,
+      overdue: 4,
+      late: 5,
+      missing: 6,
+      missingToday: 1,
+    };
+    expect(M.COUNT_CARDS.map((c) => [c.key, M.countValue(s, c.key)])).toEqual([
+      ['overdue', 4],
+      ['late', 5],
+      ['working', 1],
+      ['done', 2],
+      ['missing', 6],
+      ['leave', 3],
+    ]);
+  });
+
+  test('matchesCount', () => {
+    expect(M.matchesCount(row({ state: 'NOT_YET', overdue: true }), 'overdue')).toBe(true);
+    expect(M.matchesCount(row({ state: 'NOT_YET' }), 'overdue')).toBe(false);
+    expect(M.matchesCount(row({ state: 'WORKING', late: true }), 'late')).toBe(true);
+    expect(M.matchesCount(row({ state: 'WORKING', late: true }), 'working')).toBe(true);
+    expect(M.matchesCount(row({ state: 'OFF_DUTY' }), 'leave')).toBe(true);
+    expect(M.matchesCount(row({ state: 'MISSING' }), 'missing')).toBe(true);
+  });
+});
+
+describe('補登下班面板預覽', () => {
+  const IN = '2026-12-06T00:00:00.000Z'; // 12/06 08:00
+  test('空白不預填：回 empty', () => {
+    expect(M.previewResolve(IN, '2026-12-06', '', false)).toEqual({ kind: 'empty' });
+  });
+  test('同日 18:00 → 600 分', () => {
+    expect(M.previewResolve(IN, '2026-12-06', '18:00', false)).toEqual({
+      kind: 'ok',
+      minutes: 600,
+    });
+  });
+  test('早於上班且沒勾隔天 → not-after；勾隔天 → 跨日計算', () => {
+    expect(M.previewResolve(IN, '2026-12-06', '07:00', false)).toEqual({
+      kind: 'invalid',
+      reason: 'not-after',
+    });
+    expect(M.previewResolve(IN, '2026-12-06', '07:00', true)).toEqual({
+      kind: 'ok',
+      minutes: 1380,
+    });
+  });
+  test('等於上班 → not-after；格式壞或上班時間壞 → bad-time', () => {
+    expect(M.previewResolve(IN, '2026-12-06', '08:00', false).reason).toBe('not-after');
+    expect(M.previewResolve(IN, '2026-12-06', '25:00', false).reason).toBe('bad-time');
+    expect(M.previewResolve('壞掉', '2026-12-06', '18:00', false).reason).toBe('bad-time');
+  });
+  test('上班時間是舊格式（無時區）也當 +8', () => {
+    expect(M.previewResolve('2026-12-06T08:00:00', '2026-12-06', '18:00', false)).toEqual({
+      kind: 'ok',
+      minutes: 600,
+    });
+  });
+});
+
+describe('紀錄明細', () => {
+  const day = (over) => ({
+    userId: 'u',
+    name: '王',
+    department: 'A',
+    date: '2026-12-07',
+    firstClockIn: null,
+    lastClockOut: null,
+    minutes: 0,
+    working: false,
+    done: false,
+    pending: false,
+    pendingCount: 0,
+    manualCount: 0,
+    hasManual: false,
+    mismatch: false,
+    timeError: false,
+    late: null,
+    lateMinutes: 0,
+    halfLeave: false,
+    shifts: [],
+    ...over,
+  });
+
+  test('只看有問題的＝待補登、遲到、工時不符、時間異常', () => {
+    expect(M.dayHasProblem(day({}))).toBe(false);
+    expect(M.dayHasProblem(day({ done: true, late: false }))).toBe(false);
+    expect(M.dayHasProblem(day({ pending: true }))).toBe(true);
+    expect(M.dayHasProblem(day({ late: true }))).toBe(true);
+    expect(M.dayHasProblem(day({ mismatch: true }))).toBe(true);
+    expect(M.dayHasProblem(day({ timeError: true }))).toBe(true);
+  });
+
+  test('狀態中文；待補登優先', () => {
+    expect(M.dayStatus(day({ pending: true, working: true })).label).toBe('待補登');
+    expect(M.dayStatus(day({ working: true })).label).toBe('上班中');
+    expect(M.dayStatus(day({ done: true })).label).toBe('已下班');
+  });
+});
