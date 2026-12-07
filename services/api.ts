@@ -679,7 +679,7 @@ const RealApi = {
     /** 上班（冪等）。不帶位置；位置由 updateLocation 事後補上。 */
     clockInEx: async (
       userId: string,
-      opts?: { forgotPrevious?: boolean }
+      opts?: { forgotPrevious?: boolean; forgotPreviousId?: string }
     ): Promise<{
       record: AttendanceRecord | null;
       alreadyClockedIn: boolean;
@@ -689,6 +689,8 @@ const RealApi = {
     }> => {
       const body: Record<string, unknown> = {};
       if (opts?.forgotPrevious) body.forgotPrevious = true;
+      if (opts?.forgotPrevious && opts.forgotPreviousId)
+        body.forgotPreviousId = opts.forgotPreviousId;
       const res = await request<{
         record: any;
         alreadyClockedIn?: boolean;

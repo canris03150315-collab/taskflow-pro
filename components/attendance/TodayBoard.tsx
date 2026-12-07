@@ -19,6 +19,8 @@ import {
   rosterGroup,
   rowStatus,
   sortRoster,
+  canManageRow,
+  displayName,
 } from './attendanceModel';
 
 interface TodayBoardProps {
@@ -113,8 +115,8 @@ export function TodayBoard({
     if (!row.missingRecordId || !data) return;
     setResolveTarget({
       recordId: row.missingRecordId,
-      userName: row.name,
-      deptName: getDeptName(row.department),
+      userName: displayName(row.name),
+      deptName: row.department ? getDeptName(row.department) : '',
       date: data.date,
       clockIn: row.firstClockInAt,
     });
@@ -123,8 +125,8 @@ export function TodayBoard({
   const openResolveForFix = (fix: PendingFix) =>
     setResolveTarget({
       recordId: fix.recordId,
-      userName: fix.name,
-      deptName: getDeptName(fix.department),
+      userName: displayName(fix.name),
+      deptName: fix.department ? getDeptName(fix.department) : '',
       date: fix.date,
       clockIn: fix.clockIn || fix.clockInAt,
     });
@@ -143,8 +145,10 @@ export function TodayBoard({
       >
         <div className="min-w-0">
           <div className="flex items-baseline gap-2 flex-wrap">
-            <span className="font-bold text-slate-800">{row.name}</span>
-            <span className="text-xs text-slate-500">{getDeptName(row.department)}</span>
+            <span className="font-bold text-slate-800">{displayName(row.name)}</span>
+            <span className="text-xs text-slate-500">
+              {row.department ? getDeptName(row.department) : ''}
+            </span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <span
@@ -194,7 +198,7 @@ export function TodayBoard({
           {row.state === 'MISSING' &&
             row.missingRecordId &&
             canResolve &&
-            row.userId !== blockedUserId && (
+            canManageRow(row, blockedUserId) && (
               <button
                 type="button"
                 data-testid={`att-row-resolve-${row.userId}`}
@@ -361,14 +365,16 @@ export function TodayBoard({
                 className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white rounded-lg border border-amber-200 px-3 py-2"
               >
                 <span className="text-sm text-slate-800">
-                  <span className="font-bold">{f.name}</span>
-                  <span className="text-slate-500 text-xs ml-2">{getDeptName(f.department)}</span>
+                  <span className="font-bold">{displayName(f.name)}</span>
+                  <span className="text-slate-500 text-xs ml-2">
+                    {f.department ? getDeptName(f.department) : ''}
+                  </span>
                   <span className="ml-2 font-mono">
                     {fmtDayLabel(f.date).split('（')[0]} {fmtHm(f.clockIn || f.clockInAt, f.date)}{' '}
                     上班
                   </span>
                 </span>
-                {canResolve && f.userId !== blockedUserId && (
+                {canResolve && canManageRow(f, blockedUserId) && (
                   <button
                     type="button"
                     data-testid={`att-resolve-btn-${f.recordId}`}

@@ -408,3 +408,14 @@ export async function openDataCenter(page: Page, mobile = false) {
   else await page.getByRole('button', { name: '部門數據中心' }).click();
   await expect(page.getByTestId('att-tab')).toBeVisible();
 }
+
+/** 只刪 users 那一列（模擬 BOSS 強制刪除員工；出勤紀錄刻意保留）。只動測試資料庫。 */
+export function deleteUserRowOnly(userId: string) {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { timeout: 10_000 });
+  try {
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  } finally {
+    db.close();
+  }
+}

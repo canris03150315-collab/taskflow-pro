@@ -147,6 +147,7 @@ describe('GET /today 內容', () => {
     );
     expect(Object.keys(r.body.rows[0]).sort()).toEqual(
       [
+        'canManage',
         'department',
         'firstClockInAt',
         'fromPrevDay',
@@ -252,6 +253,7 @@ describe('GET /today 內容', () => {
     expect(r.body.summary.missing).toBe(2);
     expect(r.body.pendingFixes[0]).toMatchObject({ department: 'A' });
     expect(Object.keys(r.body.pendingFixes[0]).sort()).toEqual([
+      'canManage',
       'clockIn',
       'clockInAt',
       'date',
@@ -404,5 +406,52 @@ describe('GET /days', () => {
     expect((await days(U.boss, '?from=2026-02-31&to=2026-03-01')).status).toBe(400);
     expect((await days(U.boss, '?from=abc')).status).toBe(400);
     expect((await days(U.boss, `?from=${T}&to=${d(-1)}`)).status).toBe(400);
+  });
+});
+
+describe('已刪除使用者與 canManage', () => {
+  test('/days：使用者被刪除、紀錄還在 → name 回「已刪除的使用者」、department 空字串、不是 null', async () => {
+    const ghost = await t.makeUser({ role: 'EMPLOYEE', department: 'A', name: '幽靈' });
+    insertRecord(ghost, { clock_in: at('09:00'), clock_out: at('18:00'), duration_minutes: 540 });
+    t.db.db.prepare('DELETE FROM users WHERE id = ?').run(ghost.id);
+    const r = await days(U.boss);
+    expect(r.status).toBe(200);
+    const row = r.body.rows.find((x) => x.userId === ghost.id);
+    expect(row.name).toBe('已刪除的使用者');
+    expect(row.department).toBe('');
+  });
+
+  test('/today pendingFixes 與 /days rows 帶 canManage：BOSS 全 true；主管只對同部門一般員工 true', async () => {
+    const d = addDays(T, -2);
+    const pA1 = insertRecord(U.a1, {
+      date: d,
+      clock_in: at('09:00', d),
+      clock_out: at('09:00', d),
+      duration_minutes: 0,
+      clockout_missing: true,
+    });
+    const pSup = insertRecord(U.supA, {
+      date: d,
+      clock_in: at('09:00', d),
+      clock_out: at('09:00', d),
+      duration_minutes: 0,
+      clockout_missing: true,
+    });
+    const fix = (body, id) => body.pendingFixes.find((f) => f.recordId === id);
+    const tb = (await today(U.boss)).body;
+    expect(fix(tb, pA1).canManage).toBe(true);
+    expect(fix(tb, pSup).canManage).toBe(true);
+    const ts = (await today(U.supA)).body;
+    expect(fix(ts, pA1).canManage).toBe(true);
+    expect(fix(ts, pSup).canManage).toBe(false);
+    const db_ = (await days(U.supA, `?from=${d}&to=${d}`)).body;
+    expect(rowOf(db_, U.a1).canManage).toBe(true);
+    expect(rowOf(db_, U.supA).canManage).toBe(false);
+    const dBoss = (await days(U.boss, `?from=${d}&to=${d}`)).body;
+    expect(rowOf(dBoss, U.supA).canManage).toBe(true);
+    // 今日名單的列也帶
+    const rs = ts.rows.find((x) => x.userId === U.supA.id);
+    expect(rs.canManage).toBe(false);
+    expect(ts.rows.find((x) => x.userId === U.a1.id).canManage).toBe(true);
   });
 });

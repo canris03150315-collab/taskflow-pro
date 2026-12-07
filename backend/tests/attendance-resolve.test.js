@@ -699,3 +699,41 @@ describe('DELETE 同步寫入與稽核', () => {
     expect(d.before).toMatchObject({ id, clock_in: CI, duration_minutes: 540 });
   });
 });
+
+describe('佔位值：也比對目前存的 clock_out（先改過上班時間的待補登紀錄）', () => {
+  test('PUT /:id：先只把上班改到 07:00，再把舊分頁預填的佔位值（原 clock_out）送回 → 仍視為沒提供下班、旗標保留、工時 0', async () => {
+    const id = pending();
+    const r1 = await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T07:00:00`,
+    });
+    expect(r1.status).toBe(200);
+    expect(rec(id).clock_out).toBe(CI);
+    // 舊分頁送回原本的佔位值（CI＝08:00 +8）與新的上班時間
+    const r2 = await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T07:00:00`,
+      clock_out: `${day}T08:00:00`,
+    });
+    expect(r2.status).toBe(200);
+    expect(r2.body.clockOutIgnored).toBe(true);
+    const row = rec(id);
+    expect(row.clockout_missing).toBe(1);
+    expect(row.duration_minutes).toBe(0);
+    expect(row.clock_out).toBe(CI);
+  });
+
+  test('PUT /manual/:id：同理（待補登的補登紀錄）', async () => {
+    const id = pending(U.empA, { is_manual: true, manual_by: U.boss.id, manual_reason: 'x' });
+    await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, {
+      clockIn: '07:00',
+      reason: 'y',
+    });
+    const r = await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, {
+      clockIn: '07:00',
+      clockOut: '08:00',
+      reason: 'z',
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.clockOutIgnored).toBe(true);
+    expect(rec(id).clockout_missing).toBe(1);
+  });
+});

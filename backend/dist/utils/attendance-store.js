@@ -193,7 +193,11 @@ const sameMinute = (a, b) =>
 function isPlaceholderOut(existing, outMs) {
   if (Number(existing.clockout_missing) !== 1) return false;
   if (outMs === null || outMs === undefined) return true;
-  return sameMinute(outMs, calc.parseStored(existing.clock_in, existing.date));
+  // 也比對「目前存的 clock_out」（佔位值本身）：只改過上班時間的待補登紀錄，clock_out 仍是舊佔位值
+  return (
+    sameMinute(outMs, calc.parseStored(existing.clock_in, existing.date)) ||
+    sameMinute(outMs, calc.parseStored(existing.clock_out, existing.date))
+  );
 }
 
 // 補登一筆待補登／未簽退的紀錄（只動這一筆的下班欄位，clock_in 絕不改）。

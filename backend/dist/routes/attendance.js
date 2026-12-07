@@ -125,7 +125,7 @@ router.post('/clock-in', authenticateToken, async (req, res) => {
     try {
         const db = req.db;
         const currentUser = req.user;
-        const { location_lat, location_lng, location_address, is_offline = false, client_timestamp, forgotPrevious } = req.body;
+        const { location_lat, location_lng, location_address, is_offline = false, client_timestamp, forgotPrevious, forgotPreviousId } = req.body;
 
         const today = getTaiwanToday();
         console.log(`[Attendance V37.3] Clock-in attempt by ${currentUser.name} (${currentUser.id}) for date ${today}`);
@@ -142,17 +142,21 @@ router.post('/clock-in', authenticateToken, async (req, res) => {
         const insertSql = "INSERT INTO attendance_records (id, user_id, date, clock_in, status, location_lat, location_lng, location_address, is_offline) VALUES (?, ?, ?, ?, 'ONLINE', ?, ?, ?, ?)";
         const insertParams = [id, currentUser.id, today, clockInTime.toISOString(), location_lat || null, location_lng || null, location_address || '', is_offline ? 1 : 0];
 
-        if (opens.length > 0 && forgotPrevious === true) {
+        // forgotPreviousId：確認當下使用者看到的那一筆。帶了就只對那一筆生效（id 不符、或已簽退／已被標記 → 放棄）；
+        // 沒帶則維持舊行為（全部未簽退者）。
+        const fpId = typeof forgotPreviousId === 'string' && forgotPreviousId ? forgotPreviousId : null;
+        if (forgotPrevious === true && (opens.length > 0 || fpId)) {
+            const targets = fpId ? opens.filter((o) => o.id === fpId) : opens;
             // 「上一班忘了打下班」：同步交易 ①把上一筆（全部未簽退者）標成待補登 ②開新的一班。
             // better-sqlite3 的交易只接受同步函式；任何一筆沒改到（changes≠1，例如別台裝置剛簽退）就整個放棄。
             const flagStmt = raw.prepare(
                 "UPDATE attendance_records SET clock_out = clock_in, duration_minutes = 0, status = 'OFFLINE', clockout_missing = 1 WHERE id = ? AND clock_out IS NULL"
             );
             const insStmt = raw.prepare(insertSql);
-            let aborted = false;
+            let aborted = targets.length === 0;
             try {
-                raw.transaction(() => {
-                    for (const o of opens) {
+                if (!aborted) raw.transaction(() => {
+                    for (const o of targets) {
                         if (flagStmt.run(o.id).changes !== 1) throw SELF_FLAG_ABORT;
                     }
                     insStmt.run(...insertParams);
@@ -167,8 +171,8 @@ router.post('/clock-in', authenticateToken, async (req, res) => {
             }
             attendanceStore.audit(db, currentUser, 'ATTENDANCE_SELF_FLAG', {
                 userId: currentUser.id,
-                flaggedRecordIds: opens.map((o) => o.id),
-                before: opens.map((o) => attendanceStore.snapshot(o)),
+                flaggedRecordIds: targets.map((o) => o.id),
+                before: targets.map((o) => attendanceStore.snapshot(o)),
                 newRecordId: id,
                 date: today,
                 reason: 'forgotPrevious',
@@ -177,7 +181,7 @@ router.post('/clock-in', authenticateToken, async (req, res) => {
                 success: true,
                 message: '打卡成功',
                 forgotPrevious: true,
-                flaggedRecordIds: opens.map((o) => o.id),
+                flaggedRecordIds: targets.map((o) => o.id),
                 record: { id, user_id: currentUser.id, date: today, clock_in: clockInTime.toISOString(), status: 'ONLINE' }
             });
         }
@@ -463,12 +467,15 @@ router.get('/today', authenticateToken, (req, res) => {
 
     const roster = calc.buildRoster({ users: rosterUsers, records, leaves, schedules, rules, nowMs });
     const deptOf = new Map(rosterUsers.map((u) => [u.id, u.department || '']));
+    // canManage：目前登入者能不能補登／處理這個人的紀錄（規則與 checkManagePermission 一致），前端據此顯示按鈕
+    const userById = new Map(rosterUsers.map((u) => [u.id, u]));
+    const canManageUser = (uid) => attendanceStore.checkManagePermission(currentUser, userById.get(uid)).ok === true;
     res.json({
       success: true,
       date: roster.date,
       nowIso: new Date(nowMs).toISOString(),
       summary: roster.summary,
-      rows: roster.rows,
+      rows: roster.rows.map((r) => ({ ...r, canManage: canManageUser(r.userId) })),
       pendingFixes: roster.pendingFixes.map((p) => ({
         recordId: p.recordId,
         userId: p.userId,
@@ -477,6 +484,7 @@ router.get('/today', authenticateToken, (req, res) => {
         date: p.date,
         clockIn: p.clockIn,
         clockInAt: p.clockInMs === null ? null : new Date(p.clockInMs).toISOString(),
+        canManage: canManageUser(p.userId),
       })),
       rules,
     });
@@ -542,8 +550,9 @@ router.get('/days', authenticateToken, (req, res) => {
       }
       return {
         userId: g.userId,
-        name: u ? u.name : null,
+        name: u && u.name ? u.name : '已刪除的使用者',
         department: u ? u.department || '' : '',
+        canManage: attendanceStore.checkManagePermission(currentUser, u).ok === true,
         date: g.date,
         firstClockIn: g.firstClockIn,
         lastClockOut: g.lastClockOut,

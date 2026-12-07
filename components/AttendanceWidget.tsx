@@ -149,6 +149,8 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   const [notice, setNotice] = useState<string | null>(null);
   // 同步鎖：state 在同一個事件迴圈內還沒更新，連點兩下會讀到舊值；ref 立即生效
   const busyRef = useRef(false);
+  // 「上一班忘了打下班？」確認框開著的同步鎖：連點只會出現一個確認框
+  const confirmingRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -276,7 +278,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       });
   };
 
-  const handleClockIn = async (forgotPrevious = false) => {
+  const handleClockIn = async (forgotPrevious = false, forgotPreviousId?: string) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setIsSubmitting(true);
@@ -285,7 +287,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     try {
       const res = await api.attendance.clockInEx(
         currentUser.id,
-        forgotPrevious ? { forgotPrevious: true } : undefined
+        forgotPrevious ? { forgotPrevious: true, forgotPreviousId } : undefined
       );
       if (res.forgotPreviousAborted || !res.record) {
         // 別台裝置剛簽退：後端整個放棄，沒有開新班
@@ -349,13 +351,21 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   };
 
   const handleForgotPrevious = async () => {
-    if (busyRef.current) return;
-    const ok = await showConfirm(
-      '上一班的下班時間會交給主管補登，這段不計工時。確定要把上一班標成「忘了打下班」，並開始新的一班嗎？',
-      { title: '上一班忘了打下班？', confirmText: '確定，開始新的一班' }
-    );
+    if (busyRef.current || confirmingRef.current) return;
+    confirmingRef.current = true;
+    // 確認的是「現在畫面上這一筆」：後端只對這個 id 生效，狀態變了（別台簽退、已被標記）就放棄
+    const prevId = record && !record.clockOut ? record.id : undefined;
+    let ok = false;
+    try {
+      ok = await showConfirm(
+        '上一班的下班時間會交給主管補登，這段不計工時。確定要把上一班標成「忘了打下班」，並開始新的一班嗎？',
+        { title: '上一班忘了打下班？', confirmText: '確定，開始新的一班' }
+      );
+    } finally {
+      confirmingRef.current = false;
+    }
     if (!ok) return;
-    await handleClockIn(true);
+    await handleClockIn(true, prevId);
   };
 
   const formatTime = (date: Date) => {

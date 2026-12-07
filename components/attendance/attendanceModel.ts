@@ -38,6 +38,8 @@ export interface TodayRow {
   fromPrevDay: boolean;
   openRecordId: string | null;
   missingRecordId: string | null;
+  /** 目前登入者能不能處理這個人的紀錄（後端依權限算；沒帶＝舊後端，視為可以） */
+  canManage?: boolean;
 }
 
 export interface PendingFix {
@@ -48,6 +50,7 @@ export interface PendingFix {
   date: string;
   clockIn: string | null;
   clockInAt: string | null;
+  canManage?: boolean;
 }
 
 export interface TodaySummary {
@@ -87,8 +90,10 @@ export interface DayShift {
 
 export interface DayRow {
   userId: string;
-  name: string;
-  department: string;
+  /** 使用者被刪除後紀錄還在：後端回「已刪除的使用者」，但前端仍要容忍 null */
+  name: string | null;
+  department: string | null;
+  canManage?: boolean;
   date: string;
   firstClockIn: string | null;
   lastClockOut: string | null;
@@ -322,6 +327,31 @@ export const GROUP_ORDER: RosterGroup[] = [
   'leave',
 ];
 
+export const DELETED_USER_NAME = '已刪除的使用者';
+
+/** 顯示用姓名：null／空白（使用者已被刪除、紀錄還在）→「已刪除的使用者」 */
+export function displayName(name: string | null | undefined): string {
+  return name && String(name).trim() ? String(name) : DELETED_USER_NAME;
+}
+
+/** 紀錄明細的員工下拉選項（依姓名排序，容忍 null 姓名） */
+export function userOptionsOf(
+  rows: Array<{ userId: string; name?: string | null }>
+): Array<[string, string]> {
+  const m = new Map<string, string>();
+  for (const r of rows) m.set(r.userId, displayName(r.name));
+  return Array.from(m.entries()).sort((a, b) => a[1].localeCompare(b[1], 'zh-Hant'));
+}
+
+/** 補登／刪除鈕要不要顯示：後端明說 canManage=false 就不顯示；自己的紀錄（blockedUserId）也不顯示 */
+export function canManageRow(
+  row: { userId: string; canManage?: boolean },
+  blockedUserId?: string
+): boolean {
+  if (blockedUserId && row.userId === blockedUserId) return false;
+  return row.canManage !== false;
+}
+
 export function rosterGroup(row: TodayRow): RosterGroup {
   if (row.state === 'ON_LEAVE' || row.state === 'OFF_DUTY') return 'leave';
   if (row.state === 'MISSING') return 'missing';
@@ -483,18 +513,30 @@ export function clockedOutMessage(minutes: number | null | undefined): string {
 /** 匯出 Excel 的一列：時間用 HH:mm、狀態中文，加「待補登」「遲到」欄（旗標全由後端給） */
 export function dayExportRow(row: DayRow, deptName: string): Record<string, string | number> {
   const status = dayStatus(row);
+  const mixedPending = row.pending && row.done;
   const abnormal: string[] = [];
   if (row.mismatch) abnormal.push('工時與時間不符');
   if (row.timeError) abnormal.push('時間異常');
   return {
     日期: row.date,
-    姓名: row.name,
+    姓名: displayName(row.name),
     部門: deptName,
     上班時間: fmtHm(row.firstClockIn, row.date),
-    下班時間: row.pending ? '待補登' : row.working ? '未簽退' : fmtHm(row.lastClockOut, row.date),
-    工時分鐘: row.pending ? 0 : row.minutes || 0,
+    // 同一天有已下班的班、又有待補登的班：工時用後端分鐘數（已排除待補登那筆），兩件事都要寫出來
+    下班時間: mixedPending
+      ? `${fmtHm(row.lastClockOut, row.date)}（另有 ${row.pendingCount} 筆待補登）`
+      : row.pending
+        ? '待補登'
+        : row.working
+          ? '未簽退'
+          : fmtHm(row.lastClockOut, row.date),
+    工時分鐘: row.minutes || 0,
     狀態: status.label,
-    待補登: row.pending ? '是' : '否',
+    待補登: mixedPending
+      ? `是（${row.pendingCount} 筆，另有已下班的班）`
+      : row.pending
+        ? '是'
+        : '否',
     遲到: row.late === true ? '是' : '否',
     遲到分鐘: row.late === true ? row.lateMinutes : 0,
     補登: row.hasManual ? `是（${row.manualCount} 筆）` : '否',

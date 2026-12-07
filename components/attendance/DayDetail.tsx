@@ -28,6 +28,9 @@ import {
   fmtHm,
   lateText,
   rangeDays,
+  canManageRow,
+  displayName,
+  userOptionsOf,
 } from './attendanceModel';
 
 interface DayDetailProps {
@@ -163,9 +166,7 @@ export function DayDetail({
   }, []);
 
   const userOptions = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const r of data?.rows || []) m.set(r.userId, r.name);
-    return Array.from(m.entries()).sort((a, b) => a[1].localeCompare(b[1], 'zh-Hant'));
+    return userOptionsOf(data?.rows || []);
   }, [data]);
 
   const filtered = useMemo(() => {
@@ -182,7 +183,8 @@ export function DayDetail({
 
   // 匯出用：目前畫面上的（含篩選）全部列，不受「顯示更多」分頁影響
   useEffect(() => {
-    exportRef.current = () => filtered.map((r) => dayExportRow(r, getDeptName(r.department)));
+    exportRef.current = () =>
+      filtered.map((r) => dayExportRow(r, r.department ? getDeptName(r.department) : ''));
     return () => {
       exportRef.current = null;
     };
@@ -201,8 +203,8 @@ export function DayDetail({
   const openResolve = (row: DayRow, shift: DayShift) =>
     setResolveTarget({
       recordId: shift.id,
-      userName: row.name,
-      deptName: getDeptName(row.department),
+      userName: displayName(row.name),
+      deptName: row.department ? getDeptName(row.department) : '',
       date: row.date,
       clockIn: shift.clockIn,
     });
@@ -215,7 +217,7 @@ export function DayDetail({
   const handleDelete = async (row: DayRow, shift: DayShift) => {
     setActionError(null);
     const ok = await showConfirm(
-      `確定要刪除 ${row.name} ${fmtDayLabel(row.date)} 的這筆打卡記錄嗎？此操作無法復原。`
+      `確定要刪除 ${displayName(row.name)} ${fmtDayLabel(row.date)} 的這筆打卡記錄嗎？此操作無法復原。`
     );
     if (!ok) return;
     try {
@@ -450,9 +452,12 @@ export function DayDetail({
                         />
                       )}
                       <span className="min-w-0">
-                        <span className="block font-bold text-slate-800">{row.name}</span>
+                        <span className="block font-bold text-slate-800">
+                          {displayName(row.name)}
+                        </span>
                         <span className="block text-xs text-slate-500">
-                          {fmtDayLabel(row.date)} · {getDeptName(row.department)}
+                          {fmtDayLabel(row.date)} ·{' '}
+                          {row.department ? getDeptName(row.department) : ''}
                         </span>
                       </span>
                     </button>
@@ -521,22 +526,25 @@ export function DayDetail({
                       </span>
                     </div>
 
-                    {row.pending && firstPending && canManual && row.userId !== blockedUserId && (
-                      <button
-                        type="button"
-                        data-testid={`att-resolve-btn-${firstPending.id}`}
-                        onClick={() => openResolve(row, firstPending)}
-                        className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600 whitespace-nowrap"
-                      >
-                        補登下班
-                      </button>
-                    )}
+                    {row.pending &&
+                      firstPending &&
+                      canManual &&
+                      canManageRow(row, blockedUserId) && (
+                        <button
+                          type="button"
+                          data-testid={`att-resolve-btn-${firstPending.id}`}
+                          onClick={() => openResolve(row, firstPending)}
+                          className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600 whitespace-nowrap"
+                        >
+                          補登下班
+                        </button>
+                      )}
                   </div>
 
                   {open && (
                     <ul
                       data-testid={`att-day-shifts-${idKey}`}
-                      aria-label={`${row.name} ${fmtDayLabel(row.date)} 的各筆打卡`}
+                      aria-label={`${displayName(row.name)} ${fmtDayLabel(row.date)} 的各筆打卡`}
                       className="bg-slate-50 border-t border-slate-100 px-4 py-2 space-y-2"
                     >
                       {row.shifts.map((s) => {
@@ -597,7 +605,7 @@ export function DayDetail({
                               </span>
                             )}
                             <div className="flex gap-2">
-                              {s.pending && canManual && row.userId !== blockedUserId && (
+                              {s.pending && canManual && canManageRow(row, blockedUserId) && (
                                 <button
                                   type="button"
                                   data-testid={`att-day-shift-resolve-${s.id}`}
@@ -617,7 +625,7 @@ export function DayDetail({
                                   編輯
                                 </button>
                               )}
-                              {canManual && row.userId !== blockedUserId && (
+                              {canManual && canManageRow(row, blockedUserId) && (
                                 <button
                                   type="button"
                                   data-testid={`att-delete-btn-${s.id}`}

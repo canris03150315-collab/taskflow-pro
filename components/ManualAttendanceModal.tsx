@@ -61,6 +61,12 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
 
   // Check for existing attendance record when user and date are selected
   useEffect(() => {
+    // 換員工或換日期：上下班欄一律重設為空白（不能留著上一個日期／員工預填的值，等於系統代填）
+    setClockIn('');
+    setClockOut('');
+    setExistingRecord(null);
+    // 回應順序顛倒時，丟掉過期的結果
+    let stale = false;
     const checkExistingRecord = async () => {
       if (!selectedUserId || !date) {
         setExistingRecord(null);
@@ -70,6 +76,7 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
       setIsCheckingRecord(true);
       try {
         const records = await api.attendance.getHistory();
+        if (stale) return;
         // 同一天可能有好幾筆：優先找「未簽退」或「待補登」的那一筆（補下班用）
         const record = records.find(
           (r) =>
@@ -88,11 +95,14 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
       } catch (error) {
         console.error('Failed to check existing record:', error);
       } finally {
-        setIsCheckingRecord(false);
+        if (!stale) setIsCheckingRecord(false);
       }
     };
 
     checkExistingRecord();
+    return () => {
+      stale = true;
+    };
   }, [selectedUserId, date]);
 
   const handleSubmit = async (e: React.FormEvent) => {

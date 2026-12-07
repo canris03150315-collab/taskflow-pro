@@ -3,7 +3,15 @@ import { Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useToast } from '../Toast';
 import { BottomSheet } from '../leave/parts/BottomSheet';
-import { DayRow, DayShift, bizDate, fmtDayLabel, fmtHm, parseStored } from './attendanceModel';
+import {
+  DayRow,
+  DayShift,
+  bizDate,
+  displayName,
+  fmtDayLabel,
+  fmtHm,
+  parseStored,
+} from './attendanceModel';
 
 interface EditRecordSheetProps {
   row: DayRow;
@@ -123,7 +131,7 @@ export function EditRecordSheet({
         <dl className="grid grid-cols-2 gap-2 text-sm bg-slate-50 rounded-lg p-3">
           <div>
             <dt className="text-xs text-slate-500">員工</dt>
-            <dd className="font-bold text-slate-800">{row.name}</dd>
+            <dd className="font-bold text-slate-800">{displayName(row.name)}</dd>
           </div>
           <div>
             <dt className="text-xs text-slate-500">上班日期</dt>

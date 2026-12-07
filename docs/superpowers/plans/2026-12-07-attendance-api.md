@@ -42,6 +42,8 @@
 - `halfLeave:true`：半天假，只顯示「半天假」小籤，不判遲到與沒到。`leave:{type,half}` 有請假時帶。
 - `fromPrevDay:true`：昨天開卡、仍未簽退、未滿 13 小時的跨午夜班，算今天上班中。
 - `summary.missing`＝`pendingFixes.length`（近 30 天待補登筆數，橫幅與計數卡用這個）；`missingToday`＝今天狀態為 `MISSING` 的人數。
+- `canManage`（`rows[]` 與 `pendingFixes[]` 都有）：目前登入者能不能處理這個人的紀錄，規則同 `checkManagePermission`（BOSS／MANAGER 全 true；SUPERVISOR 只對同部門 EMPLOYEE 為 true）。前端只在 `canManage !== false` 時顯示「補登下班／刪除」。`/days` 的每列同樣有 `canManage`。
+- `/days` 的 `name`：使用者已被刪除（紀錄還在）時回 `"已刪除的使用者"`（不再是 null）、`department` 回 `""`；前端仍容忍 null。
 - `pendingFixes`：近 30 天待補登（含資料庫還沒被標記、但已開卡超過 13 小時的未簽退）。每顆「補登下班」按鈕用 `recordId` 呼叫 `/resolve`。
 - 名單不含停用者與免打卡者。排序由前端依計畫 4.9 做。
 
@@ -90,16 +92,17 @@
 
 ## 既有補登／編輯端點的變化（回應欄位只增不減）
 - `POST /manual`：同日有待補登或未簽退的那筆時內部轉 resolve（回 `mode:'update'`）；新增與更新都驗證（下班晚於上班、≤16 小時、不晚於現在、時間格式），失敗 400。回應 `record` 多了 `clockoutMissing`。
-- `PUT /manual/:id`、`PUT /:id`：待補登紀錄（`clockout_missing=1`）送來的下班時間空白，或與該筆原本的上班時間同一分鐘 → 視為沒提供下班：只改上班時間、旗標保留、工時 0，回應多帶 **`clockOutIgnored:true`**（前端提示「下班時間沒有被儲存，請用補登下班」）。新前端對待補登紀錄的下班欄請留空。
+- `PUT /manual/:id`、`PUT /:id`：待補登紀錄（`clockout_missing=1`）送來的下班時間空白，或與該筆原本的上班時間同一分鐘，或與該筆目前存的 clock_out（佔位值本身；只改過上班時間的待補登紀錄，clock_out 仍是舊佔位值）同一分鐘 → 視為沒提供下班：只改上班時間、旗標保留、工時 0，回應多帶 **`clockOutIgnored:true`**（前端提示「下班時間沒有被儲存，請用補登下班」）。新前端對待補登紀錄的下班欄請留空。
 - `PUT /:id`（老闆）：不動 `is_manual`／`manual_by`／`manual_at`；有送非空白的 `notes` 才寫進 `manual_reason`。下班有效時待補登旗標歸零並算工時。時間壞掉、下班不晚於上班等一律 400。
 - `PUT /manual/:id`、`DELETE /:id`：SUPERVISOR 只能動同部門一般員工，不能動自己或其他主管的（403）。
 
 ## POST /clock-in　上班（冪等）
-請求（全部選填）：`{ location_lat, location_lng, location_address, is_offline, client_timestamp, forgotPrevious }`。新前端先送、不帶位置，再用 PATCH 補位置。
+請求（全部選填）：`{ location_lat, location_lng, location_address, is_offline, client_timestamp, forgotPrevious, forgotPreviousId }`。新前端先送、不帶位置，再用 PATCH 補位置。
 
 - 一般成功：`{ "success":true, "message":"打卡成功", "record":{ "id","user_id","date","clock_in","status":"ONLINE" } }`
 - 已在上班中（任何日期、未滿 13 小時的未簽退）：**HTTP 200** `{ "success":true, "alreadyClockedIn":true, "message":"你已經上班打卡了", "record":{ ...整列 snake_case... } }`。前端顯示「你已在 HH:mm 上班」並切成下班鈕。
-- `forgotPrevious:true`（只在存在上班中的紀錄時有效，否則忽略）：上一筆（若有多筆重複全部）變待補登（工時 0），並開新的一班：
+- `forgotPreviousId`（選填，搭配 `forgotPrevious:true`）：使用者按下確認當下看到的那一筆未簽退紀錄 id。**帶了就只對這一筆生效**：該 id 不是此人目前未簽退的紀錄（已被簽退、已被標記成待補登、別人的、不存在）→ 一律走下面的「放棄」分支，什麼都不改、不開新班；用來擋「兩個確認框都按確定」把剛開的新班也標掉。沒帶 id 的請求維持舊行為（全部未簽退者）。帶了 id 而此人已沒有任何未簽退紀錄時也是放棄（不是當一般上班卡）。
+- `forgotPrevious:true`（沒帶 `forgotPreviousId` 時，只在存在上班中的紀錄時有效，否則忽略）：上一筆（若有多筆重複全部）變待補登（工時 0），並開新的一班：
   `{ "success":true, "message":"打卡成功", "forgotPrevious":true, "flaggedRecordIds":["att-1"], "record":{ ...新的一班... } }`
   如果標記時發現別台裝置剛簽退（沒改到列）→ 整個放棄、不開新班：`{ "success":true, "forgotPreviousAborted":true, "alreadyClockedIn":false, "record":null, "message":"狀態已變更，請確認目前打卡狀態" }`，前端收到就重抓 `/status`。
   確認文案請寫明「上一班的下班時間會交給主管補登，這段不計工時」。

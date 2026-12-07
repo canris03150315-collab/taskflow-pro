@@ -408,3 +408,55 @@ describe('PATCH /:id/location', () => {
     }
   });
 });
+
+describe('forgotPreviousId（只標記確認當下看到的那一筆）', () => {
+  test('帶 id：只標記該筆並開新班', async () => {
+    const prev = insertRecord(U.emp, { clock_in: agoIso(5 * H) });
+    const r = await clockIn(U.emp, { forgotPrevious: true, forgotPreviousId: prev });
+    expect(r.body).toMatchObject({ forgotPrevious: true, flaggedRecordIds: [prev] });
+    expect(rec(prev).clockout_missing).toBe(1);
+    expect(recsOf(U.emp)).toHaveLength(2);
+  });
+
+  test('第二個確認框也按確定（id 那筆已被標成待補登）：放棄，不會把剛開的新班也標掉', async () => {
+    const prev = insertRecord(U.emp, { clock_in: agoIso(5 * H) });
+    const a = await clockIn(U.emp, { forgotPrevious: true, forgotPreviousId: prev });
+    expect(a.body.forgotPrevious).toBe(true);
+    const b = await clockIn(U.emp, { forgotPrevious: true, forgotPreviousId: prev });
+    expect(b.status).toBe(200);
+    expect(b.body.forgotPreviousAborted).toBe(true);
+    expect(b.body.alreadyClockedIn).toBe(true);
+    const rows = recsOf(U.emp);
+    expect(rows).toHaveLength(2);
+    expect(rows.filter((x) => x.clockout_missing === 1)).toHaveLength(1);
+    expect(rows.filter((x) => x.clock_out === null)).toHaveLength(1);
+    expect(selfFlagLogs()).toHaveLength(1);
+  });
+
+  test('id 不是目前未簽退的那一筆（別人的、不存在的）：放棄，什麼都不改', async () => {
+    const mine = insertRecord(U.emp, { clock_in: agoIso(5 * H) });
+    const theirs = insertRecord(U.emp2, { clock_in: agoIso(5 * H) });
+    for (const bad of [theirs, 'no-such-id']) {
+      const r = await clockIn(U.emp, { forgotPrevious: true, forgotPreviousId: bad });
+      expect(r.body.forgotPreviousAborted).toBe(true);
+    }
+    expect(rec(mine).clockout_missing).toBe(0);
+    expect(rec(theirs).clockout_missing).toBe(0);
+    expect(recsOf(U.emp)).toHaveLength(1);
+    expect(selfFlagLogs()).toHaveLength(0);
+  });
+
+  test('id 那筆已被別台簽退：放棄、不開新班', async () => {
+    const prev = insertRecord(U.emp, { clock_in: agoIso(5 * H) });
+    await t.api('POST', '/api/attendance/clock-out', U.emp.token, {});
+    const r = await clockIn(U.emp, { forgotPrevious: true, forgotPreviousId: prev });
+    expect(r.body.forgotPreviousAborted).toBe(true);
+    expect(recsOf(U.emp)).toHaveLength(1);
+  });
+
+  test('沒帶 id 的請求維持原行為（全部未簽退者標成待補登）', async () => {
+    const prev = insertRecord(U.emp, { clock_in: agoIso(5 * H) });
+    const r = await clockIn(U.emp, { forgotPrevious: true });
+    expect(r.body.flaggedRecordIds).toEqual([prev]);
+  });
+});

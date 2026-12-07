@@ -463,3 +463,87 @@ describe('匯出列', () => {
     expect(r['狀態']).toBe('上班中');
   });
 });
+
+describe('終審修正：匯出混合日、已刪除使用者、canManage', () => {
+  const mixed = {
+    userId: 'u1',
+    name: '甲',
+    department: 'd1',
+    date: '2026-12-05',
+    firstClockIn: '2026-12-05T00:00:00.000Z',
+    lastClockOut: '2026-12-05T08:00:00.000Z',
+    minutes: 480,
+    working: false,
+    done: true,
+    pending: true,
+    pendingCount: 1,
+    manualCount: 0,
+    hasManual: false,
+    mismatch: false,
+    timeError: false,
+    late: null,
+    lateMinutes: null,
+  };
+
+  test('I1：同一天有已下班的班又有待補登的班 → 工時用後端分鐘數；下班欄與待補登欄同時表達兩件事', () => {
+    const r = M.dayExportRow(mixed, 'x');
+    expect(r['工時分鐘']).toBe(480);
+    expect(r['下班時間']).toBe('16:00（另有 1 筆待補登）');
+    expect(r['待補登']).toBe('是（1 筆，另有已下班的班）');
+    expect(r['狀態']).not.toBe('已下班'); // 狀態仍以待補登為主，不被蓋掉
+  });
+
+  test('I1：純待補登（沒有完成的班）維持原樣', () => {
+    const r = M.dayExportRow({ ...mixed, done: false, minutes: 0 }, 'x');
+    expect(r['下班時間']).toBe('待補登');
+    expect(r['工時分鐘']).toBe(0);
+    expect(r['待補登']).toBe('是');
+  });
+
+  test('I2：姓名為 null 或空字串 → 顯示「已刪除的使用者」，匯出與排序都不拋錯', () => {
+    expect(M.displayName(null)).toBe('已刪除的使用者');
+    expect(M.displayName('')).toBe('已刪除的使用者');
+    expect(M.displayName('甲')).toBe('甲');
+    expect(M.dayExportRow({ ...mixed, name: null, department: null }, '')['姓名']).toBe(
+      '已刪除的使用者'
+    );
+    const opts = M.userOptionsOf([
+      { ...mixed, userId: 'a', name: null },
+      { ...mixed, userId: 'b', name: '乙' },
+      { ...mixed, userId: 'c', name: undefined },
+    ]);
+    expect(opts.map((o) => o[0]).sort()).toEqual(['a', 'b', 'c']);
+    expect(opts.find((o) => o[0] === 'a')[1]).toBe('已刪除的使用者');
+  });
+
+  test('I2：dayStatus／dayHasProblem／sortTodayRows 對 null 姓名、null 時間不拋錯', () => {
+    const nullRow = {
+      ...mixed,
+      name: null,
+      department: null,
+      firstClockIn: null,
+      lastClockOut: null,
+      minutes: null,
+    };
+    expect(() => M.dayStatus(nullRow)).not.toThrow();
+    expect(() => M.dayHasProblem(nullRow)).not.toThrow();
+    expect(() => M.dayExportRow(nullRow, '')).not.toThrow();
+    const tr = (id, name) => ({
+      userId: id,
+      name,
+      department: null,
+      state: 'NOT_YET',
+      overdue: false,
+      late: null,
+      firstClockInAt: null,
+    });
+    expect(() => M.sortRoster([tr('a', null), tr('b', '乙')])).not.toThrow();
+  });
+
+  test('N4：canManage 為 false 才隱藏按鈕；沒帶（舊後端）或 true 都顯示；自己的紀錄（blockedUserId）一律隱藏', () => {
+    expect(M.canManageRow({ userId: 'x', canManage: false })).toBe(false);
+    expect(M.canManageRow({ userId: 'x', canManage: true })).toBe(true);
+    expect(M.canManageRow({ userId: 'x' })).toBe(true);
+    expect(M.canManageRow({ userId: 'me', canManage: true }, 'me')).toBe(false);
+  });
+});
