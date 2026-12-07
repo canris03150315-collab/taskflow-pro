@@ -3,7 +3,15 @@ import { Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useToast } from '../Toast';
 import { BottomSheet } from '../leave/parts/BottomSheet';
-import { addDaysStr, fmtDayLabel, fmtDurationZh, fmtHm, previewResolve } from './attendanceModel';
+import {
+  addDaysStr,
+  fmtDayLabel,
+  fmtDurationZh,
+  fmtHm,
+  previewResolve,
+  RESOLVE_REASON_CHIPS,
+  resolveLongShiftWarning,
+} from './attendanceModel';
 
 /** 要補登下班的那一筆（今日名單、待補登橫幅、紀錄明細都用同一種形狀開面板） */
 export interface ResolveTarget {
@@ -38,11 +46,16 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
   const [errors, setErrors] = useState<{ out?: string; reason?: string; form?: string }>({});
   // 同步鎖：連點送出兩次只會送一次
   const busyRef = useRef(false);
+  const outRef = useRef<HTMLInputElement | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement | null>(null);
+  const formErrRef = useRef<HTMLDivElement | null>(null);
 
   const preview = useMemo(
     () => previewResolve(target.clockIn, target.date, outHm, nextDay),
     [target.clockIn, target.date, outHm, nextDay]
   );
+
+  const longWarning = resolveLongShiftWarning(preview);
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -52,6 +65,10 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
     if (!reason.trim()) next.reason = '請填寫補登原因';
     if (next.out || next.reason) {
       setErrors(next);
+      // 捲到並聚焦第一個有問題的欄位
+      const el = next.out ? outRef.current : reasonRef.current;
+      el?.scrollIntoView({ block: 'center' });
+      el?.focus();
       return;
     }
     busyRef.current = true;
@@ -67,6 +84,7 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
       onDone();
     } catch (err: any) {
       setErrors({ form: err?.message || '補登失敗，請稍後再試' });
+      setTimeout(() => formErrRef.current?.scrollIntoView({ block: 'center' }), 0);
       if (err?.status === 409 || err?.status === 404) onStale();
     } finally {
       busyRef.current = false;
@@ -136,6 +154,7 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
           </label>
           <input
             id="att-resolve-out-time"
+            ref={outRef}
             type="time"
             value={outHm}
             onChange={(e) => setOutHm(e.target.value)}
@@ -186,6 +205,15 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
                 ? '下班要晚於上班（跨日請勾「下班在隔天」）'
                 : '時間格式有誤，請重新選擇')}
           </p>
+          {longWarning && (
+            <p
+              role="status"
+              data-testid="att-resolve-long-warning"
+              className="mt-1 text-sm text-amber-700 font-bold"
+            >
+              {longWarning}
+            </p>
+          )}
         </div>
 
         <div>
@@ -195,8 +223,22 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
           >
             補登原因（必填）
           </label>
+          <div className="flex flex-wrap gap-2 mb-2">
+            {RESOLVE_REASON_CHIPS.map((c, i) => (
+              <button
+                key={c}
+                type="button"
+                data-testid={`att-resolve-reason-chip-${i}`}
+                onClick={() => setReason(c)}
+                className="min-h-[44px] px-3 rounded-full border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                {c}
+              </button>
+            ))}
+          </div>
           <textarea
             id="att-resolve-reason"
+            ref={reasonRef}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             rows={3}
@@ -222,6 +264,7 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
 
         {errors.form && (
           <div
+            ref={formErrRef}
             role="alert"
             data-testid="att-resolve-error"
             className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700"

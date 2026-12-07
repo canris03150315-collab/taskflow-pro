@@ -454,3 +454,5 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | A5 | `att-day-minutes-<key>` | 正在上班且還沒有已完成工時顯示「上班中」，不再是「0h 0m」 |
 | B5 | `att-forgot-prev-link`／`confirm-dialog` | 連結文字不變、與下班鈕間距 20px（mt-5）、高 ≥44px；確認框內文改為「今天 HH:mm 開始的這一班／MM/DD HH:mm 開始的那一班，下班時間會交給主管補登，這段不計工時，並立刻開始新的一班。」（`forgotPrevConfirmText`） |
 | B1b | `att-widget-slow` | 送出超過 8 秒顯示「網路較慢，仍在處理…」；25 秒放棄等待、解鎖按鈕並走 B1a 網路失敗流程（含重抓狀態）。逾時只在小工具內處理（`withSlowGuard`），e2e 用 `window.__attSlowMs`／`__attGiveUpMs` 縮短 |
+| C4 | `att-resolve-reason-chip-0/1/2` | 補登原因快選（忘記簽退／手機沒電／外出公務），點了填入原因欄（可再改），不動下班時間 |
+| C4 | `att-resolve-long-warning` | 本班超過 13 小時的軟警告（不擋送出；太短不警告）。送出有欄位錯誤時捲到並聚焦該欄 |

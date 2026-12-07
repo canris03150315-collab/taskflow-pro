@@ -801,3 +801,25 @@ describe('UX：B1b 送出逾時階段', () => {
     expect(M.submitStage(1500, 1000, 3000)).toBe('slow');
   });
 });
+
+describe('UX：C4 補登面板提醒與快選', () => {
+  test('快選三個原因', () => {
+    expect(Array.from(M.RESOLVE_REASON_CHIPS)).toEqual(['忘記簽退', '手機沒電', '外出公務']);
+  });
+  test('超過 13 小時才軟警告；剛好 13 小時、太短、無效都不警告', () => {
+    const W = (p) => M.resolveLongShiftWarning(p);
+    expect(W({ kind: 'ok', minutes: 13 * 60 + 1 })).toBe(
+      '這一班超過 13 小時，請確認上午／下午有沒有選對'
+    );
+    expect(W({ kind: 'ok', minutes: 13 * 60 })).toBeNull();
+    expect(W({ kind: 'ok', minutes: 5 })).toBeNull();
+    expect(W({ kind: 'invalid' })).toBeNull();
+    expect(W({ kind: 'empty' })).toBeNull();
+  });
+  test('previewResolve 的 ok 結果可直接餵警告判斷', () => {
+    const p = M.previewResolve('2026-12-05T09:00:00', '2026-12-05', '23:30', false);
+    expect(M.resolveLongShiftWarning(p)).not.toBeNull();
+    const q = M.previewResolve('2026-12-05T09:00:00', '2026-12-05', '18:00', false);
+    expect(M.resolveLongShiftWarning(q)).toBeNull();
+  });
+});

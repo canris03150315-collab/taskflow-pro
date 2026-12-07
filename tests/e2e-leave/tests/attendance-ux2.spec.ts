@@ -10,6 +10,7 @@ import {
   twToday,
   twDayOffset,
   twIso,
+  openFixBanner,
 } from './helpers';
 
 /**
@@ -123,4 +124,62 @@ test('X4. A5 遲到滿 60 分顯示「X 小時 Y 分」（今日總覽與明細�
   await expect(page.getByTestId(`att-day-late-${b.id}-${past}`)).toHaveText('遲到 2 小時 30 分');
   await expect(page.getByTestId(`att-day-late-${c.id}-${past}`)).toHaveText('遲到 20 分');
   await expect(page.getByTestId(`att-day-minutes-${b.id}-${past}`)).toHaveText('9h 0m');
+});
+
+test('X5. C4 補登面板：原因快選、超過 13 小時軟警告（不擋）、送出錯誤時捲到並聚焦該欄', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  const sup = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管' });
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  const date = twDayOffset(-2);
+  const recId = insertAttendance({
+    user_id: emp.id,
+    date,
+    clock_in: twIso(date, '09:00'),
+    clock_out: twIso(date, '09:00'),
+    clockout_missing: 1,
+  });
+  await uiLogin(page, sup);
+  await openDataCenter(page);
+  await openFixBanner(page);
+  await page.getByTestId(`att-resolve-btn-${recId}`).click();
+  await expect(page.getByTestId('att-resolve-sheet')).toBeVisible();
+
+  // 什麼都沒填就送出：焦點在下班時間欄
+  await page.getByTestId('att-resolve-submit').click();
+  await expect(page.getByTestId('att-resolve-out-error')).toBeVisible();
+  await expect(page.getByTestId('att-resolve-out-time')).toBeFocused();
+
+  // 快選填入原因，可再編輯，不動下班時間
+  await page.getByTestId('att-resolve-out-time').fill('23:30');
+  await page.getByTestId('att-resolve-reason-chip-1').click();
+  await expect(page.getByTestId('att-resolve-reason')).toHaveValue('手機沒電');
+  await page.getByTestId('att-resolve-reason').fill('手機沒電，已和本人確認');
+  await page.getByTestId('att-resolve-reason-chip-0').click();
+  await expect(page.getByTestId('att-resolve-reason')).toHaveValue('忘記簽退');
+  await expect(page.getByTestId('att-resolve-out-time')).toHaveValue('23:30');
+
+  // 14.5 小時：軟警告，但仍可送出
+  await expect(page.getByTestId('att-resolve-long-warning')).toHaveText(
+    '這一班超過 13 小時，請確認上午／下午有沒有選對'
+  );
+  await expect(page.getByTestId('att-resolve-submit')).toBeEnabled();
+  // 改成 18:00 警告消失；很短（09:05）也沒有「太短」警告
+  await page.getByTestId('att-resolve-out-time').fill('18:00');
+  await expect(page.getByTestId('att-resolve-long-warning')).toHaveCount(0);
+  await page.getByTestId('att-resolve-out-time').fill('09:05');
+  await expect(page.getByTestId('att-resolve-long-warning')).toHaveCount(0);
+
+  // 原因清空後送出：焦點在原因欄
+  await page.getByTestId('att-resolve-reason').fill('');
+  await page.getByTestId('att-resolve-submit').click();
+  await expect(page.getByTestId('att-resolve-reason-error')).toBeVisible();
+  await expect(page.getByTestId('att-resolve-reason')).toBeFocused();
+
+  // 填好後照常送出成功（警告只是提醒）
+  await page.getByTestId('att-resolve-out-time').fill('23:30');
+  await page.getByTestId('att-resolve-reason-chip-2').click();
+  await page.getByTestId('att-resolve-submit').click();
+  await expect(page.getByTestId('att-resolve-sheet')).toHaveCount(0);
 });

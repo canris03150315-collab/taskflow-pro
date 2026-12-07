@@ -552,6 +552,23 @@ export type ResolvePreview =
  * 面板即時預覽「本班 X 小時 Y 分」。只顯示，不當驗證：真正的檢查（16 小時、不可晚於現在…）在後端。
  * clockIn：該筆的上班時間字串；date：該筆的 date；nextDay：勾了「隔天」。
  */
+/** C4：補登原因快選 */
+export const RESOLVE_REASON_CHIPS = ['忘記簽退', '手機沒電', '外出公務'] as const;
+
+/** C4：這一班超過 13 小時才提醒（只提醒、不擋；太短不警告） */
+export const RESOLVE_LONG_SHIFT_MINUTES = 13 * 60;
+export const RESOLVE_LONG_SHIFT_MESSAGE = '這一班超過 13 小時，請確認上午／下午有沒有選對';
+
+export function resolveLongShiftWarning(preview: {
+  kind: string;
+  minutes?: number;
+}): string | null {
+  if (preview.kind === 'ok' && (preview.minutes || 0) > RESOLVE_LONG_SHIFT_MINUTES) {
+    return RESOLVE_LONG_SHIFT_MESSAGE;
+  }
+  return null;
+}
+
 export function previewResolve(
   clockIn: string | null | undefined,
   date: string,
