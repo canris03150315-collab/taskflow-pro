@@ -32,6 +32,8 @@ import {
   formatScheduleMonth,
   buildResubmitForm,
   toDateString,
+  isActiveUser,
+  isOffOnDate,
 } from './leaveModel';
 import { MyLeaveTab } from './MyLeaveTab';
 import { ReviewInboxTab } from './ReviewInboxTab';
@@ -770,43 +772,29 @@ export function LeavePage({
     loadScheduleRules(canApprove ? selectedDepartment : currentUser.department);
   }, [selectedDepartment]);
 
-  // Get approved schedules for a given year/month
-  const getApprovedSchedules = (year: number, month: number) => {
-    return schedules.filter(
-      (s) =>
-        s.status === 'APPROVED' &&
-        s.year === year &&
-        s.month === month &&
-        (canApprove
-          ? s.department_id === selectedDepartment
-          : s.user_id === currentUser.id || s.department_id === currentUser.department)
-    );
-  };
+  // 班表月曆看得到的排休（審核者看所選部門；其他人看自己與自己部門的）
+  const calendarSchedules = schedules.filter((s) =>
+    canApprove
+      ? s.department_id === selectedDepartment
+      : s.user_id === currentUser.id || s.department_id === currentUser.department
+  );
 
   // 各部門待審排休數（部門下拉選項顯示用）
   const pendingByDept = (deptId: string) => countPendingSchedules(schedules, currentUser, deptId);
 
   // Memoized department users
   const deptUsers = useMemo(() => {
-    return users.filter((u) => u.department === selectedDepartment);
+    return users.filter((u) => u.department === selectedDepartment && isActiveUser(u));
   }, [users, selectedDepartment]);
 
-  const isOffOn = (user: User, year: number, month: number, day: number) => {
-    const targetDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const userSchedule = getApprovedSchedules(year, month).find((s) => s.user_id === user.id);
-    if (userSchedule) {
-      const offDays = JSON.parse(userSchedule.selected_days || '[]');
-      if (offDays.includes(day)) return true; // 在排休日
-    }
-    // 有批准的請假
-    return leaves.some(
-      (leave) =>
-        leave.user_id === user.id &&
-        leave.status === 'APPROVED' &&
-        leave.start_date <= targetDate &&
-        leave.end_date >= targetDate
+  // 人力算法只有 leaveModel 一份（isOffOnDate），這裡只負責組日期字串
+  const isOffOn = (user: User, year: number, month: number, day: number) =>
+    isOffOnDate(
+      user.id,
+      `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+      leaves,
+      calendarSchedules
     );
-  };
 
   const getUsersOnDuty = (year: number, month: number, day: number) =>
     deptUsers.filter((user) => !isOffOn(user, year, month, day));

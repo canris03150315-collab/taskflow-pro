@@ -495,3 +495,135 @@ export const getNextMonth = (now: Date = new Date()): { year: number; month: num
   const d = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   return { year: d.getFullYear(), month: d.getMonth() + 1 };
 };
+
+// ---------------------------------------------------------------------------
+// B：人力計算（前端唯一一份；班表月曆與審核卡片「批准後人力」共用）
+// 後端 PUT /api/schedules/:id 的 has_conflict（schedules.js）是另一份、且不含請假，待 B 期統一
+// ---------------------------------------------------------------------------
+
+/** 停用者：is_active 為 false 或 0；缺值（舊資料）視為在職 */
+export const isActiveUser = (u: { is_active?: boolean | number | null }): boolean =>
+  u.is_active !== false && u.is_active !== 0;
+
+const ymdOf = (y: number, m: number, d: number): string =>
+  `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+/** 該日該人是否休：有已批准排休含該日，或已批准請假區間含該日（日期一律 YYYY-MM-DD 字串逐日比） */
+export const isOffOnDate = (
+  userId: string,
+  dateStr: string,
+  leaves: Pick<LeaveRequest, 'user_id' | 'status' | 'start_date' | 'end_date'>[],
+  schedules: Pick<ScheduleRequest, 'user_id' | 'status' | 'year' | 'month' | 'selected_days'>[]
+): boolean => {
+  const year = Number(dateStr.slice(0, 4));
+  const month = Number(dateStr.slice(5, 7));
+  const day = Number(dateStr.slice(8, 10));
+  const onSchedule = schedules.some(
+    (s) =>
+      s.user_id === userId &&
+      s.status === 'APPROVED' &&
+      s.year === year &&
+      s.month === month &&
+      parseSelectedDays(s.selected_days).includes(day)
+  );
+  if (onSchedule) return true;
+  return leaves.some(
+    (l) =>
+      l.user_id === userId &&
+      l.status === 'APPROVED' &&
+      l.start_date <= dateStr &&
+      l.end_date >= dateStr
+  );
+};
+
+/** 請假區間展開成逐日字串；起訖不合法或超過上限（預設 92 天）回 null */
+export const expandDateRange = (start: string, end: string, maxDays = 92): string[] | null => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) {
+    return null;
+  }
+  const out: string[] = [];
+  const [y, m, d] = start.split('-').map(Number);
+  for (let i = 0; i <= maxDays; i++) {
+    const cur = new Date(Date.UTC(y, m - 1, d + i)).toISOString().slice(0, 10);
+    if (cur > end) return out;
+    out.push(cur);
+  }
+  return null; // 超過 maxDays 天
+};
+
+/** 排休單的逐日字串 */
+export const scheduleDateList = (
+  s: Pick<ScheduleRequest, 'year' | 'month' | 'selected_days'>
+): string[] => parseSelectedDays(s.selected_days).map((d) => ymdOf(s.year, s.month, d));
+
+export type StaffingState = 'ok' | 'short' | 'unmeasurable' | 'unknown';
+
+export interface StaffingResult {
+  state: StaffingState;
+  /** 部門在職成員數（算不出來時為 0） */
+  headcount: number;
+  /** 規則要求的最少在職人數（沒有為 0） */
+  required: number;
+  days: { date: string; onDuty: number; short: boolean }[];
+}
+
+export interface EvaluateApprovalInput {
+  /** 申請人所屬部門的成員（停用者函式內會再排除）；部門為空／名單拿不到就傳空陣列 → unknown */
+  members: (User & { is_active?: boolean })[];
+  /** 規則的最少在職人數；null／undefined＝規則未載入 → unknown */
+  minOnDuty: number | null | undefined;
+  leaves: Pick<LeaveRequest, 'user_id' | 'status' | 'start_date' | 'end_date'>[];
+  schedules: Pick<ScheduleRequest, 'user_id' | 'status' | 'year' | 'month' | 'selected_days'>[];
+  requesterId: string;
+  /** 這張單要休的日子（YYYY-MM-DD） */
+  dates: string[];
+  /** 批次累計試算：視為已休的人與日子（例如本輪已收的其他單） */
+  extraOff?: { userId: string; dates: string[] }[];
+}
+
+/**
+ * 「批准後」人力＝在職成員數 − |已休 ∪ {申請人（僅當他是在職成員）}|。
+ * 只算已批准的排休／請假＋這張＋extraOff；別人的待審不算。
+ */
+export const evaluateApproval = (input: EvaluateApprovalInput): StaffingResult => {
+  const { minOnDuty, leaves, schedules, requesterId, dates, extraOff = [] } = input;
+  const members = input.members.filter(isActiveUser);
+  const headcount = members.length;
+  const unknown: StaffingResult = {
+    state: 'unknown',
+    headcount,
+    required: typeof minOnDuty === 'number' ? minOnDuty : 0,
+    days: [],
+  };
+  if (
+    members.length === 0 ||
+    typeof minOnDuty !== 'number' ||
+    !Number.isFinite(minOnDuty) ||
+    dates.length === 0 ||
+    dates.length > 92
+  ) {
+    return unknown;
+  }
+  if (headcount - minOnDuty <= 0) {
+    return { state: 'unmeasurable', headcount, required: minOnDuty, days: [] };
+  }
+  const requesterIsMember = members.some((u) => u.id === requesterId);
+  const days = dates.map((date) => {
+    const off = new Set<string>();
+    for (const u of members) {
+      if (isOffOnDate(u.id, date, leaves, schedules)) off.add(u.id);
+    }
+    for (const x of extraOff) {
+      if (x.dates.includes(date) && members.some((u) => u.id === x.userId)) off.add(x.userId);
+    }
+    if (requesterIsMember) off.add(requesterId);
+    const onDuty = headcount - off.size;
+    return { date, onDuty, short: onDuty < minOnDuty };
+  });
+  return {
+    state: days.some((d) => d.short) ? 'short' : 'ok',
+    headcount,
+    required: minOnDuty,
+    days,
+  };
+};

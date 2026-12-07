@@ -320,3 +320,210 @@ describe('C：buildResubmitForm（被駁回請假改期重送）', () => {
     expect(M.buildResubmitForm({ ...base, reason: null }, '2026-12-10').reason).toBe('');
   });
 });
+
+describe('B：人力計算 isOffOnDate / evaluateApproval', () => {
+  const mk = (id, extra = {}) => ({ id, department: 'D', ...extra });
+  const A = mk('a');
+  const Bm = mk('b');
+  const C = mk('c');
+  const Dm = mk('d');
+  const E = mk('e');
+  const members = [A, Bm, C, Dm, E];
+  const sch = (userId, year, month, days, status = 'APPROVED') => ({
+    user_id: userId,
+    status,
+    year,
+    month,
+    selected_days: JSON.stringify(days),
+  });
+  const lv = (userId, start, end, status = 'APPROVED') => ({
+    user_id: userId,
+    status,
+    start_date: start,
+    end_date: end,
+  });
+  const base = { members, minOnDuty: 3, leaves: [], schedules: [], requesterId: 'a' };
+
+  it('isActiveUser：false／0 為停用，缺值與 true／1 為在職', () => {
+    expect(M.isActiveUser({ is_active: false })).toBe(false);
+    expect(M.isActiveUser({ is_active: 0 })).toBe(false);
+    expect(M.isActiveUser({})).toBe(true);
+    expect(M.isActiveUser({ is_active: true })).toBe(true);
+    expect(M.isActiveUser({ is_active: 1 })).toBe(true);
+  });
+
+  it('isOffOnDate 與重構前的月曆邏輯在各種組合下結果一致', () => {
+    // 重構前：先找該人該月的已批准排休（含部門範圍），再看已批准請假
+    const old = (userId, y, m, d, leaves, schedules) => {
+      const t = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const us = schedules
+        .filter((s) => s.status === 'APPROVED' && s.year === y && s.month === m)
+        .find((s) => s.user_id === userId);
+      if (us && JSON.parse(us.selected_days || '[]').includes(d)) return true;
+      return leaves.some(
+        (l) =>
+          l.user_id === userId && l.status === 'APPROVED' && l.start_date <= t && l.end_date >= t
+      );
+    };
+    const schedules = [
+      sch('a', 2026, 12, [3, 10]),
+      sch('b', 2026, 12, [3], 'PENDING'),
+      sch('c', 2026, 11, [30]),
+      sch('d', 2027, 1, [1, 2]),
+    ];
+    const leaves = [
+      lv('a', '2026-12-09', '2026-12-11'),
+      lv('b', '2026-11-28', '2027-01-02'),
+      lv('c', '2026-12-05', '2026-12-05', 'PENDING'),
+      lv('e', '2026-12-31', '2027-01-01'),
+    ];
+    const dates = [];
+    for (let d = 1; d <= 31; d++) dates.push([2026, 12, d]);
+    for (let d = 1; d <= 3; d++) dates.push([2027, 1, d]);
+    dates.push([2026, 11, 30]);
+    for (const u of ['a', 'b', 'c', 'd', 'e']) {
+      for (const [y, m, d] of dates) {
+        const s = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        expect(M.isOffOnDate(u, s, leaves, schedules)).toBe(old(u, y, m, d, leaves, schedules));
+      }
+    }
+  });
+
+  it('無人休 → ok，人力為成員數減申請人', () => {
+    const r = M.evaluateApproval({ ...base, dates: ['2026-12-10'] });
+    expect(r.state).toBe('ok');
+    expect(r.headcount).toBe(5);
+    expect(r.required).toBe(3);
+    expect(r.days).toEqual([{ date: '2026-12-10', onDuty: 4, short: false }]);
+  });
+
+  it('同日已有人批准 → short（5 人、b 已休、a 再休 → 剩 3 還夠；再多一人才不足）', () => {
+    const one = M.evaluateApproval({
+      ...base,
+      schedules: [sch('b', 2026, 12, [10])],
+      dates: ['2026-12-10'],
+    });
+    expect(one.state).toBe('ok');
+    const two = M.evaluateApproval({
+      ...base,
+      schedules: [sch('b', 2026, 12, [10]), sch('c', 2026, 12, [10])],
+      dates: ['2026-12-10', '2026-12-11'],
+    });
+    expect(two.state).toBe('short');
+    expect(two.days).toEqual([
+      { date: '2026-12-10', onDuty: 2, short: true },
+      { date: '2026-12-11', onDuty: 4, short: false },
+    ]);
+  });
+
+  it('跨月請假只影響區間內的日子', () => {
+    const r = M.evaluateApproval({
+      ...base,
+      leaves: [lv('b', '2026-12-30', '2027-01-02'), lv('c', '2026-12-30', '2027-01-02')],
+      dates: ['2026-12-29', '2026-12-31', '2027-01-03'],
+    });
+    expect(r.days.map((d) => d.onDuty)).toEqual([4, 2, 4]);
+  });
+
+  it('同人同日排休＋請假只算一次', () => {
+    const r = M.evaluateApproval({
+      ...base,
+      schedules: [sch('b', 2026, 12, [10])],
+      leaves: [lv('b', '2026-12-10', '2026-12-10')],
+      dates: ['2026-12-10'],
+    });
+    expect(r.days[0].onDuty).toBe(3);
+  });
+
+  it('停用者不計入成員，也不算在休的人', () => {
+    const r = M.evaluateApproval({
+      ...base,
+      members: [...members, mk('x', { is_active: false })],
+      dates: ['2026-12-10'],
+    });
+    expect(r.headcount).toBe(5);
+    expect(r.days[0].onDuty).toBe(4);
+  });
+
+  it('申請人非成員（例如不在名單）不多扣', () => {
+    const r = M.evaluateApproval({ ...base, requesterId: 'outsider', dates: ['2026-12-10'] });
+    expect(r.days[0].onDuty).toBe(5);
+  });
+
+  it('申請人當日已休不重複扣', () => {
+    const r = M.evaluateApproval({
+      ...base,
+      schedules: [sch('a', 2026, 12, [10])],
+      dates: ['2026-12-10'],
+    });
+    expect(r.days[0].onDuty).toBe(4);
+  });
+
+  it('成員數 − 最少在職 ≤ 0 → unmeasurable', () => {
+    expect(M.evaluateApproval({ ...base, members: [A, Bm, C], dates: ['2026-12-10'] }).state).toBe(
+      'unmeasurable'
+    );
+    expect(M.evaluateApproval({ ...base, members: [A, Bm], dates: ['2026-12-10'] }).state).toBe(
+      'unmeasurable'
+    );
+    const r = M.evaluateApproval({ ...base, members: [A, Bm, C], dates: ['2026-12-10'] });
+    expect(r.headcount).toBe(3);
+    expect(r.required).toBe(3);
+  });
+
+  it('他人待審的排休與請假不計', () => {
+    const r = M.evaluateApproval({
+      ...base,
+      schedules: [sch('b', 2026, 12, [10], 'PENDING')],
+      leaves: [lv('c', '2026-12-10', '2026-12-10', 'PENDING')],
+      dates: ['2026-12-10'],
+    });
+    expect(r.days[0].onDuty).toBe(4);
+  });
+
+  it('超過 92 天、名單為空、規則未載入、沒有日期 → unknown', () => {
+    const many = M.expandDateRange('2026-01-01', '2026-12-31');
+    expect(many).toBeNull();
+    const ninety = M.expandDateRange('2026-12-01', '2027-02-10'); // 72 天
+    expect(ninety.length).toBe(72);
+    const long = Array.from({ length: 93 }, (_, i) => `d${i}`);
+    expect(M.evaluateApproval({ ...base, dates: long }).state).toBe('unknown');
+    expect(M.evaluateApproval({ ...base, members: [], dates: ['2026-12-10'] }).state).toBe(
+      'unknown'
+    );
+    expect(M.evaluateApproval({ ...base, minOnDuty: undefined, dates: ['2026-12-10'] }).state).toBe(
+      'unknown'
+    );
+    expect(M.evaluateApproval({ ...base, minOnDuty: null, dates: ['2026-12-10'] }).state).toBe(
+      'unknown'
+    );
+    expect(M.evaluateApproval({ ...base, dates: [] }).state).toBe('unknown');
+  });
+
+  it('extraOff：本輪已收的單視為已休；非成員的 extraOff 不計', () => {
+    const r = M.evaluateApproval({
+      ...base,
+      requesterId: 'a',
+      extraOff: [
+        { userId: 'b', dates: ['2026-12-10'] },
+        { userId: 'zzz', dates: ['2026-12-10'] },
+      ],
+      dates: ['2026-12-10'],
+    });
+    expect(r.days[0].onDuty).toBe(3);
+  });
+
+  it('expandDateRange：逐日展開、跨月、起訖顛倒回 null', () => {
+    expect(M.expandDateRange('2026-12-30', '2027-01-02')).toEqual([
+      '2026-12-30',
+      '2026-12-31',
+      '2027-01-01',
+      '2027-01-02',
+    ]);
+    expect(M.expandDateRange('2026-12-05', '2026-12-04')).toBeNull();
+    expect(M.scheduleDateList({ year: 2026, month: 12, selected_days: '[3,10]' })).toEqual([
+      '2026-12-03',
+      '2026-12-10',
+    ]);
+  });
+});
