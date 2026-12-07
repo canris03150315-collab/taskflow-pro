@@ -14,6 +14,7 @@ import {
   NETWORK_ERROR_MESSAGE,
   clockedInMessage,
   clockedOutMessage,
+  forgotPrevConfirmText,
 } from './attendance/attendanceModel';
 
 interface AttendanceWidgetProps {
@@ -423,10 +424,10 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     const prevId = record && !record.clockOut ? record.id : undefined;
     let ok = false;
     try {
-      ok = await showConfirm(
-        '上一班的下班時間會交給主管補登，這段不計工時。確定要把上一班標成「忘了打下班」，並開始新的一班嗎？',
-        { title: '上一班忘了打下班？', confirmText: '確定，開始新的一班' }
-      );
+      ok = await showConfirm(forgotPrevConfirmText(record?.clockIn, record?.date), {
+        title: '上一班忘了打下班？',
+        confirmText: '確定，開始新的一班',
+      });
     } finally {
       confirmingRef.current = false;
     }
@@ -699,7 +700,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
             data-testid="att-forgot-prev-link"
             onClick={handleForgotPrevious}
             disabled={isSubmitting}
-            className="mt-2 min-h-[44px] px-3 text-sm font-bold text-slate-600 underline underline-offset-2 hover:text-slate-800 disabled:opacity-50"
+            className="mt-5 min-h-[44px] px-3 text-sm font-bold text-slate-600 underline underline-offset-2 hover:text-slate-800 disabled:opacity-50"
           >
             上一班忘了打下班？
           </button>

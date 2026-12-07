@@ -216,3 +216,26 @@ test('W7. B4 補充：上班鈕（尚未打卡）維持主要樣式，只有「�
   await expect(page.getByTestId('att-clock-in-btn')).toContainText('再次上班');
   await expect(page.getByTestId('att-clock-in-btn')).toHaveClass(/border-green-600/);
 });
+
+test('W8. B5 「上一班忘了打下班？」確認框講明哪一班與後果；連結離下班鈕至少 16px、高度至少 44px', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  expect((await clockInApi(emp)).status).toBe(200);
+  await uiLogin(page, emp);
+  await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'working');
+  const link = page.getByTestId('att-forgot-prev-link');
+  await expect(link).toHaveText('上一班忘了打下班？');
+  const out = (await page.getByTestId('att-clock-out-btn').boundingBox())!;
+  const lk = (await link.boundingBox())!;
+  expect(lk.y - (out.y + out.height)).toBeGreaterThanOrEqual(16);
+  expect(lk.height).toBeGreaterThanOrEqual(44);
+
+  await link.click();
+  const dlg = page.getByTestId('confirm-dialog');
+  await expect(dlg).toContainText(/今天 \d{2}:\d{2} 開始的這一班/);
+  await expect(dlg).toContainText('下班時間會交給主管補登，這段不計工時，並立刻開始新的一班');
+  await page.getByRole('button', { name: '取消' }).click();
+  await expect(dlg).toHaveCount(0);
+});

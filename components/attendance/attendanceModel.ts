@@ -664,6 +664,24 @@ export function sameBoardData(a: unknown, b: unknown): boolean {
   return strip(a) === strip(b);
 }
 
+/** B5：「上一班忘了打下班？」確認框內文。講明是哪一班（今天開始的／哪天哪時開始的）與後果 */
+export function forgotPrevConfirmText(
+  clockIn: string | null | undefined,
+  date: string | null | undefined,
+  nowMs: number = Date.now()
+): string {
+  const ms = parseStored(clockIn, date);
+  const day = bizDate(ms);
+  let which = '上一班';
+  if (ms !== null && day) {
+    which =
+      day === bizToday(nowMs)
+        ? `今天 ${fmtHm(clockIn, date)} 開始的這一班`
+        : `${day.slice(5, 7)}/${day.slice(8, 10)} ${fmtHm(clockIn, date)} 開始的那一班`;
+  }
+  return `${which}，下班時間會交給主管補登，這段不計工時，並立刻開始新的一班。`;
+}
+
 /** 現在時間（24 小時制 HH:mm:ss，營業日 UTC+8） */
 export function fmtClock24(ms: number): string {
   const d = new Date(ms + TW_OFFSET_MS);

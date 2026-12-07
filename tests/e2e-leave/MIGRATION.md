@@ -452,3 +452,4 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | A6 | 今日總覽每 60 秒靜默更新 | 背景分頁、有 `role="dialog"` 開著、10 秒內操作過都略過；內容不變不換資料；失敗沿用 `att-today-stale-error`。e2e 用 `window.__attRefreshMs` 縮短間隔（預設 60000）。「更新於」顯示最近一次檢查的時間 |
 | A5 | `att-late-<id>`／`att-day-late-<key>` 文字 | 遲到滿 60 分顯示「遲到 X 小時 Y 分」（整點省略分）；匯出與 `fmtDuration` 不變 |
 | A5 | `att-day-minutes-<key>` | 正在上班且還沒有已完成工時顯示「上班中」，不再是「0h 0m」 |
+| B5 | `att-forgot-prev-link`／`confirm-dialog` | 連結文字不變、與下班鈕間距 20px（mt-5）、高 ≥44px；確認框內文改為「今天 HH:mm 開始的這一班／MM/DD HH:mm 開始的那一班，下班時間會交給主管補登，這段不計工時，並立刻開始新的一班。」（`forgotPrevConfirmText`） |

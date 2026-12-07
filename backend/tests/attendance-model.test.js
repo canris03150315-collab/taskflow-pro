@@ -772,3 +772,19 @@ describe('UX：A5 遲到與工時文字', () => {
     expect(M.fmtDuration(0)).toBe('0h 0m');
   });
 });
+
+describe('UX：B5 忘了打下班確認文字', () => {
+  const now = Date.parse('2026-12-07T10:00:00+08:00');
+  test('今天開始的班：今天 HH:mm 開始的這一班', () => {
+    const t = M.forgotPrevConfirmText('2026-12-07T00:30:00.000Z', '2026-12-07', now);
+    expect(t).toContain('今天 08:30 開始的這一班');
+    expect(t).toContain('下班時間會交給主管補登，這段不計工時，並立刻開始新的一班');
+  });
+  test('昨天以前開始的班：MM/DD HH:mm 開始的那一班', () => {
+    const t = M.forgotPrevConfirmText('2026-12-06T12:00:00.000Z', '2026-12-06', now);
+    expect(t).toContain('12/06 20:00 開始的那一班');
+  });
+  test('讀不到時間：退回「上一班」', () => {
+    expect(M.forgotPrevConfirmText(null, null, now)).toMatch(/^上一班，/);
+  });
+});
