@@ -468,6 +468,18 @@ export function allRulesUnset(rows: Array<{ hasRule: boolean }>): boolean {
   return rows.length > 0 && rows.every((r) => r.hasRule === false);
 }
 
+/**
+ * D1：主管首頁「今日出勤」小卡。範圍內沒有任何一列設定了上班時間（hasRule===true）時，
+ * 沒到／遲到不能顯示 0（會誤導成「都準時」），改顯示「尚未設定上班時間」。
+ */
+export function dashCardInfo(
+  rows: Array<{ hasRule: boolean }>,
+  summary: { overdue: number; late: number; missing: number }
+): { unset: boolean; overdue: number; late: number; missing: number } {
+  const unset = !rows.some((r) => r.hasRule === true);
+  return { unset, overdue: summary.overdue, late: summary.late, missing: summary.missing };
+}
+
 /** A2：「目前沒有人沒到或遲到」只在每一列都 hasRule===true 且沒到與遲到都是 0 時顯示 */
 export function showAllClear(
   rows: Array<{ hasRule: boolean }>,

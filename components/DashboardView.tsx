@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { User, Task, Announcement, Report, TaskStatus, Role, DepartmentDef } from '../types';
 import { DailyRoutineWidget } from './DailyRoutineWidget';
 import { AttendanceWidget } from './AttendanceWidget';
+import { TodayDashCard } from './attendance/TodayDashCard';
 import { DailyTaskChecklist } from './DailyTaskChecklist';
 import { Badge } from './Badge';
 import { api } from '../services/api';
@@ -290,6 +291,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {!isWide && <AttendanceWidget currentUser={currentUser} />}
+
+      {(isBoss || currentUser.role === Role.SUPERVISOR) && (
+        <TodayDashCard onOpen={() => onChangePage('data_center')} />
+      )}
 
       {/* Main Content - 移動端優化間距 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 md:gap-4 lg:gap-8">

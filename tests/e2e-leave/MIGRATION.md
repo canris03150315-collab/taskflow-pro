@@ -460,3 +460,4 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | C5 | `att-manual-user` 選項 | 跟著目前選的部門（`att-dept-filter`）；選「全部」才列全部（`manualCandidates`） |
 | C3b | `att-sum-pending`／`att-sum-late` | 明細統計卡改成按鈕：點了篩名單（`aria-pressed`），再點取消；數量為 0 時 `aria-disabled` 不可點。其他統計卡不變 |
 | C3b | `att-filter-problem` 的標籤 | 「只看有問題（N）」，N＝目前員工範圍內有問題的天數 |
+| D1 | `att-dash-card`（`att-dash-overdue`／`-late`／`-missing`／`att-dash-unset`） | 主管（BOSS／MANAGER／SUPERVISOR）首頁「今日出勤」小卡，載入時抓一次、不輪詢；範圍內沒有任何一列 `hasRule===true` 時沒到／遲到顯示「—」並出現「尚未設定上班時間」；點卡片進部門資料（今日總覽）；員工看不到 |

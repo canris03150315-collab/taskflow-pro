@@ -860,3 +860,15 @@ describe('UX：C3b 明細統計卡篩選與問題數', () => {
     expect(M.problemDayCount([])).toBe(0);
   });
 });
+
+describe('UX：D1 首頁今日出勤小卡', () => {
+  const S = { overdue: 2, late: 1, missing: 3 };
+  test('範圍內沒有任何一列設定上班時間：標示未設定', () => {
+    expect(M.dashCardInfo([{ hasRule: false }, { hasRule: false }], S).unset).toBe(true);
+    expect(M.dashCardInfo([], S).unset).toBe(true);
+  });
+  test('只要有一列設定了就不算未設定，數字照後端', () => {
+    const i = M.dashCardInfo([{ hasRule: false }, { hasRule: true }], S);
+    expect(i).toEqual({ unset: false, overdue: 2, late: 1, missing: 3 });
+  });
+});

@@ -288,3 +288,40 @@ test('X7. C3b 明細統計卡：待補登與遲到可點成篩選（再點取消
   await page.getByTestId('att-sum-late').click();
   await expect(rows).toHaveCount(3);
 });
+
+test('X8. D1 主管首頁「今日出勤」小卡：沒設定上班時間顯示「尚未設定上班時間」；設定後有數字；點了進今日總覽', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  const sup = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管' });
+  await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工甲' });
+
+  await uiLogin(page, sup);
+  const card = page.getByTestId('att-dash-card');
+  await expect(card).toBeVisible();
+  await expect(page.getByTestId('att-dash-unset')).toHaveText('尚未設定上班時間');
+  await expect(page.getByTestId('att-dash-overdue')).toHaveText('—');
+  await expect(page.getByTestId('att-dash-late')).toHaveText('—');
+  await expect(page.getByTestId('att-dash-missing')).toHaveText('0');
+
+  // 設定上班時間 00:00 後重新載入：沒到 2（主管與員工甲都還沒打卡）
+  await setShiftRuleApi(dept.id, '00:00', 0);
+  await page.reload();
+  await expect(page.getByTestId('att-dash-card')).toBeVisible();
+  await expect(page.getByTestId('att-dash-unset')).toHaveCount(0);
+  await expect(page.getByTestId('att-dash-overdue')).toHaveText('2');
+  await expect(page.getByTestId('att-dash-late')).toHaveText('0');
+
+  // 點卡片：進部門資料的今日總覽
+  await page.getByTestId('att-dash-card').click();
+  await expect(page.getByTestId('att-tab')).toBeVisible();
+  await expect(page.getByTestId('att-today-title')).toBeVisible();
+});
+
+test('X9. D1 員工首頁沒有「今日出勤」小卡', async ({ page }) => {
+  const dept = await createDept();
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  await uiLogin(page, emp);
+  await expect(page.getByTestId('att-widget')).toBeVisible();
+  await expect(page.getByTestId('att-dash-card')).toHaveCount(0);
+});
