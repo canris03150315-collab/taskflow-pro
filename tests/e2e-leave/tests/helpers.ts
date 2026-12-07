@@ -325,3 +325,86 @@ export function insertSchedule(row: {
   }
   return id;
 }
+
+// ---- 出勤（attendance-*.spec.ts 用）----
+const TW_MS = 8 * 3600 * 1000;
+/** 營業日（UTC+8）YYYY-MM-DD；與瀏覽器／容器時區無關。 */
+export const twDate = (ms: number = Date.now()) => new Date(ms + TW_MS).toISOString().slice(0, 10);
+export const twToday = () => twDate();
+/** 距今 n 天的營業日。 */
+export const twDayOffset = (n: number) => twDate(Date.now() + n * 86400000);
+/** 營業日＋'HH:mm'（+8）→ UTC ISO，與後端新寫入格式相同。 */
+export const twIso = (date: string, hm: string) => new Date(`${date}T${hm}:00+08:00`).toISOString();
+
+/**
+ * 直接寫測試副本的打卡紀錄：API 建不出「待補登」「過去日期」「同日兩班」。
+ * 只寫新資料，不改、不刪任何既有列。
+ */
+export function insertAttendance(row: {
+  user_id: string;
+  date: string;
+  clock_in: string;
+  clock_out?: string | null;
+  duration_minutes?: number;
+  clockout_missing?: number;
+  is_manual?: number;
+  manual_reason?: string | null;
+}): string {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { timeout: 10_000 });
+  const id = `att-e2e-${uid()}`;
+  try {
+    db.prepare(
+      `INSERT INTO attendance_records (id, user_id, date, clock_in, clock_out, duration_minutes, status,
+        is_manual, manual_reason, clockout_missing)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      id,
+      row.user_id,
+      row.date,
+      row.clock_in,
+      row.clock_out ?? null,
+      row.duration_minutes ?? 0,
+      row.clock_out ? 'OFFLINE' : 'ONLINE',
+      row.is_manual ?? 0,
+      row.manual_reason ?? null,
+      row.clockout_missing ?? 0
+    );
+  } finally {
+    db.close();
+  }
+  return id;
+}
+
+/** 老闆設定／取消部門上班時間（startTime=null＝取消）。 */
+export async function setShiftRuleApi(deptId: string, startTime: string | null, grace = 0) {
+  const r = await call('PUT', `/attendance/shift-rules/${deptId}`, bossToken(), {
+    startTime,
+    graceMinutes: grace,
+  });
+  if (r.status >= 300) throw new Error(`設定上班時間失敗 ${r.status} ${JSON.stringify(r.json)}`);
+}
+
+export const clockInApi = (u: TestUser, body: Record<string, unknown> = {}) =>
+  call('POST', '/attendance/clock-in', u.token, body);
+export const clockOutApi = (u: TestUser) => call('POST', '/attendance/clock-out', u.token, {});
+
+/** 某人的全部打卡紀錄（直接讀測試副本，snake_case）。 */
+export function attendanceOf(u: { id: string }): any[] {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { readonly: true, timeout: 10_000 });
+  try {
+    return db
+      .prepare('SELECT * FROM attendance_records WHERE user_id = ? ORDER BY clock_in')
+      .all(u.id);
+  } finally {
+    db.close();
+  }
+}
+
+/** 進「部門數據中心」（出勤分頁是預設分頁）。 */
+export async function openDataCenter(page: Page, mobile = false) {
+  if (mobile) await page.getByRole('button', { name: '📥 數據', exact: true }).click();
+  else await page.getByRole('button', { name: '部門數據中心' }).click();
+  await expect(page.getByTestId('att-tab')).toBeVisible();
+}

@@ -395,4 +395,18 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 整天補登（`ManualAttendanceModal`，用於整天沒打卡的新增）：`att-manual-modal`、`att-manual-close`、`att-manual-user`、`att-manual-date`、`att-manual-in`／`att-manual-out`（**預設空白、必填**；該員工當天已有未簽退或待補登的那筆時，上班欄自動帶入並停用）、`att-manual-reason`、`att-manual-error`（面板內錯誤）、`att-manual-submit`、`att-manual-cancel`。
 
 ### 舊測試是否受影響
-沒有現有 e2e 案例碰出勤。`上班打卡`／`下班簽退` 的文字還在，但按鈕多了圖示（lucide，不是 emoji）；舊的「再次上班」文字仍保留給已有紀錄的人。
+（出勤 e2e 為第 10 步新增，見上節。）既有假表 e2e 不碰出勤。`上班打卡`／`下班簽退` 的文字還在，但按鈕多了圖示（lucide，不是 emoji）；舊的「再次上班」文字仍保留給已有紀錄的人。
+
+### 出勤 e2e（`tests/attendance-*.spec.ts`，21 個）
+- `attendance-widget`（A1–A7）：員工打卡小工具（連點、第二台裝置提示、下班時數、忘了打下班確認、跨午夜、待補登）。
+- `attendance-board`（B1–B4）：今日總覽計數卡與名單、上班時間設定、員工看不到總覽。
+- `attendance-resolve`（R1–R4）：待補登橫幅→補登下班面板、隔天跨日、主管權限邊界、補登打卡面板。
+- `attendance-detail`（D1–D3）：紀錄明細一人一天一列、展開、篩選、匯出（攔截 `window.XLSX`）、老闆編輯待補登。
+- `attendance-mobile`（M1–M3）：390px 手機版（無水平捲動、按鈕高度至少 44px）。
+
+技巧與慣例：
+- 遲到／沒到隨「現在幾點」變，所以上班時間規則用 `00:00`（寬限 0：今天打卡的一律遲到、沒打卡的一律沒到）與 `23:59`（一律還沒到上班時間）兩個極端值，測試不受執行時間影響。
+- API 無法指定過去的打卡時間，所以 `insertAttendance()`（helpers.ts）直接寫測試資料庫 `attendance` 表（id 為 `att-e2e-…`）；`attendanceOf(user)` 直接讀回。這兩個函式只動 `C:/tmp/taskflow-test-data`。
+- 後端刻意拒絕的請求（400／403）會在 console 留錯誤，這類測試要用 `guard.expectError(...)` 白名單。
+- 手機進後台用底部導覽「📥 數據」（`openDataCenter(page, true)`）；桌機用側欄「部門數據中心」。
+- 出勤部門數據頁手機寬度下，打卡小工具會移到儀表板最上方（寬螢幕在右欄）。
