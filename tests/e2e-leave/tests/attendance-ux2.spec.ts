@@ -1,5 +1,16 @@
 import { test, expect } from './fixtures';
-import { createDept, createUser, uiLogin, clockInApi, openDataCenter } from './helpers';
+import {
+  createDept,
+  createUser,
+  uiLogin,
+  clockInApi,
+  openDataCenter,
+  setShiftRuleApi,
+  insertAttendance,
+  twToday,
+  twDayOffset,
+  twIso,
+} from './helpers';
 
 /**
  * 打卡＋後台出勤 UI／UX 優化（第二梯）：A6 自動更新。
@@ -70,4 +81,46 @@ test('X3. A6 更新失敗：沿用原本的錯誤提示，名單不會被清掉'
   await page.route('**/attendance/today**', (route) => route.abort());
   await expect(page.getByTestId('att-today-stale-error')).toBeVisible({ timeout: 25000 });
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('尚未打卡');
+});
+
+test('X4. A5 遲到滿 60 分顯示「X 小時 Y 分」（今日總覽與明細）；上班中的工時顯示「上班中」', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  await setShiftRuleApi(dept.id, '00:00', 0);
+  const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
+  const a = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工甲' });
+  const b = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工乙' });
+  const c = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工丙' });
+  const today = twToday();
+  const past = twDayOffset(-2);
+  // 甲：現在才打卡，上班時間 00:00，所以遲到＝現在的時間（半夜 0 點到 1 點之間會是不滿 60 分）
+  expect((await clockInApi(a)).status).toBe(200);
+  // 乙：前天 02:30 打卡（遲到 150 分）；丙：前天 00:20 打卡（遲到 20 分）
+  for (const [u, hm, out] of [
+    [b, '02:30', '11:30'],
+    [c, '00:20', '09:20'],
+  ] as const) {
+    insertAttendance({
+      user_id: u.id,
+      date: past,
+      clock_in: twIso(past, hm),
+      clock_out: twIso(past, out),
+      duration_minutes: 540,
+    });
+  }
+
+  await uiLogin(page, mgr);
+  await openDataCenter(page);
+  await page.getByTestId('att-dept-filter').selectOption(dept.id);
+  const twHour = new Date(Date.now() + 8 * 3600_000).getUTCHours();
+  await expect(page.getByTestId(`att-late-${a.id}`)).toHaveText(
+    twHour >= 1 ? /^遲到 \d+ 小時( \d+ 分)?$/ : /^遲到 \d+ 分$/
+  );
+
+  await page.getByTestId('att-subtab-detail').click();
+  await expect(page.getByTestId(`att-day-minutes-${a.id}-${today}`)).toHaveText('上班中');
+  await expect(page.getByTestId(`att-day-late-${b.id}-${past}`)).toHaveText('遲到 2 小時 30 分');
+  await expect(page.getByTestId(`att-day-late-${c.id}-${past}`)).toHaveText('遲到 20 分');
+  await expect(page.getByTestId(`att-day-minutes-${b.id}-${past}`)).toHaveText('9h 0m');
 });

@@ -27,6 +27,7 @@ import {
   fmtDuration,
   fmtHm,
   lateText,
+  minutesCellText,
   rangeDays,
   canManageRow,
   displayName,
@@ -521,7 +522,7 @@ export function DayDetail({
                       <span>
                         <span className="text-xs text-slate-500 mr-1">工時</span>
                         <span data-testid={`att-day-minutes-${idKey}`} className="font-bold">
-                          {row.pending && row.minutes === 0 ? '—' : fmtDuration(row.minutes)}
+                          {minutesCellText(row)}
                         </span>
                       </span>
                     </div>
@@ -571,7 +572,11 @@ export function DayDetail({
                               <span>
                                 <span className="text-xs text-slate-500 mr-1">工時</span>
                                 <span className="font-bold">
-                                  {s.pending ? '—' : fmtDuration(s.minutes)}
+                                  {minutesCellText({
+                                    pending: s.pending,
+                                    working: s.open,
+                                    minutes: s.pending ? 0 : s.minutes,
+                                  })}
                                 </span>
                               </span>
                               {s.pending && (

@@ -450,3 +450,5 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | 修正 | `att-first-in-<id>` | 只在該列有實際打卡時間時才出現（沒到的列改只顯示「應到 HH:mm」） |
 | C2 | 狀態 chip 顏色 | 一律 `bg-X-100 text-X-800`；補登 chip 白底描邊；異常 chip（工時與時間不符／時間異常）`bg-red-50 text-red-700 border-red-300` |
 | A6 | 今日總覽每 60 秒靜默更新 | 背景分頁、有 `role="dialog"` 開著、10 秒內操作過都略過；內容不變不換資料；失敗沿用 `att-today-stale-error`。e2e 用 `window.__attRefreshMs` 縮短間隔（預設 60000）。「更新於」顯示最近一次檢查的時間 |
+| A5 | `att-late-<id>`／`att-day-late-<key>` 文字 | 遲到滿 60 分顯示「遲到 X 小時 Y 分」（整點省略分）；匯出與 `fmtDuration` 不變 |
+| A5 | `att-day-minutes-<key>` | 正在上班且還沒有已完成工時顯示「上班中」，不再是「0h 0m」 |

@@ -753,3 +753,22 @@ describe('UX：A6 自動更新判斷', () => {
     expect(M.sameBoardData(null, a)).toBe(false);
   });
 });
+
+describe('UX：A5 遲到與工時文字', () => {
+  const L = (m) => M.lateText({ late: true, lateMinutes: m });
+  test('未滿 60 分維持「遲到 N 分」，滿 60 分改成小時', () => {
+    expect(L(1)).toBe('遲到 1 分');
+    expect(L(59)).toBe('遲到 59 分');
+    expect(L(60)).toBe('遲到 1 小時');
+    expect(L(61)).toBe('遲到 1 小時 1 分');
+    expect(L(150)).toBe('遲到 2 小時 30 分');
+    expect(M.lateText({ late: false, lateMinutes: 90 })).toBeNull();
+  });
+  test('工時欄：待補登「—」、上班中「上班中」、其餘照舊；全域 fmtDuration 不變', () => {
+    expect(M.minutesCellText({ pending: true, working: false, minutes: 0 })).toBe('—');
+    expect(M.minutesCellText({ pending: false, working: true, minutes: 0 })).toBe('上班中');
+    expect(M.minutesCellText({ pending: false, working: true, minutes: 240 })).toBe('4h 0m');
+    expect(M.minutesCellText({ pending: false, working: false, minutes: 552 })).toBe('9h 12m');
+    expect(M.fmtDuration(0)).toBe('0h 0m');
+  });
+});

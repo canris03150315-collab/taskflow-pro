@@ -431,7 +431,22 @@ export function matchesCount(row: TodayRow, key: CountKey): boolean {
 /** 遲到籤文字；不判遲到（late !== true）回 null */
 export function lateText(row: { late: boolean | null; lateMinutes: number }): string | null {
   if (row.late !== true) return null;
-  return `遲到 ${Math.max(1, Math.round(row.lateMinutes))} 分`;
+  const n = Math.max(1, Math.round(row.lateMinutes));
+  if (n < 60) return `遲到 ${n} 分`;
+  const h = Math.floor(n / 60);
+  const m = n % 60;
+  return m === 0 ? `遲到 ${h} 小時` : `遲到 ${h} 小時 ${m} 分`;
+}
+
+/** A5：明細的工時欄。待補登顯示「—」；正在上班且還沒有已完成工時顯示「上班中」，不再寫 0h 0m */
+export function minutesCellText(c: {
+  pending: boolean;
+  working: boolean;
+  minutes: number;
+}): string {
+  if (c.pending && c.minutes === 0) return '—';
+  if (c.working && c.minutes === 0) return '上班中';
+  return fmtDuration(c.minutes);
 }
 
 // ---------------------------------------------------------------------------
