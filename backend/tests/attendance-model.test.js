@@ -730,3 +730,26 @@ describe('UX：員工小工具的顯示與網路錯誤判斷（B1a、B3）', () 
     );
   });
 });
+
+describe('UX：A6 自動更新判斷', () => {
+  const base = { visible: true, dialogOpen: false, lastInteractionMs: null, nowMs: 100000 };
+  test('預設間隔 60 秒、靜止門檻 10 秒', () => {
+    expect(M.AUTO_REFRESH_MS).toBe(60000);
+    expect(M.AUTO_REFRESH_QUIET_MS).toBe(10000);
+  });
+  test('背景分頁或有視窗開著：略過', () => {
+    expect(M.autoRefreshDecision({ ...base, visible: false })).toBe('skip');
+    expect(M.autoRefreshDecision({ ...base, dialogOpen: true })).toBe('skip');
+  });
+  test('10 秒內操作過：延後；剛好 10 秒或沒操作過：更新', () => {
+    expect(M.autoRefreshDecision({ ...base, lastInteractionMs: 95000 })).toBe('defer');
+    expect(M.autoRefreshDecision({ ...base, lastInteractionMs: 90000 })).toBe('refresh');
+    expect(M.autoRefreshDecision(base)).toBe('refresh');
+  });
+  test('內容相同判斷忽略 nowIso', () => {
+    const a = { nowIso: 'x', rows: [{ id: 1 }], summary: { n: 1 } };
+    expect(M.sameBoardData(a, { ...a, nowIso: 'y' })).toBe(true);
+    expect(M.sameBoardData(a, { ...a, rows: [{ id: 2 }] })).toBe(false);
+    expect(M.sameBoardData(null, a)).toBe(false);
+  });
+});

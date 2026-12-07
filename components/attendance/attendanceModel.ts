@@ -620,6 +620,35 @@ export function datePresetRange(
 // 員工打卡小工具
 // ---------------------------------------------------------------------------
 
+export const AUTO_REFRESH_MS = 60000;
+export const AUTO_REFRESH_QUIET_MS = 10000;
+
+export interface AutoRefreshInput {
+  visible: boolean;
+  dialogOpen: boolean;
+  lastInteractionMs: number | null;
+  nowMs: number;
+}
+
+/** A6：到點時該做什麼。refresh 更新／defer 延到下一輪（剛操作過）／skip 略過（背景分頁或有視窗開著） */
+export function autoRefreshDecision(i: AutoRefreshInput): 'refresh' | 'defer' | 'skip' {
+  if (!i.visible || i.dialogOpen) return 'skip';
+  if (i.lastInteractionMs !== null && i.nowMs - i.lastInteractionMs < AUTO_REFRESH_QUIET_MS) {
+    return 'defer';
+  }
+  return 'refresh';
+}
+
+/** A6：兩次回傳的內容是否相同（忽略每次都會變的 nowIso） */
+export function sameBoardData(a: unknown, b: unknown): boolean {
+  if (!a || !b) return false;
+  const strip = (x: any) => {
+    const { nowIso: _ignored, ...rest } = x;
+    return JSON.stringify(rest);
+  };
+  return strip(a) === strip(b);
+}
+
 /** 現在時間（24 小時制 HH:mm:ss，營業日 UTC+8） */
 export function fmtClock24(ms: number): string {
   const d = new Date(ms + TW_OFFSET_MS);

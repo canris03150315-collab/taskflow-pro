@@ -37,6 +37,9 @@ import {
   canManageRow,
   displayName,
   unsetDeptCount,
+  AUTO_REFRESH_MS,
+  autoRefreshDecision,
+  sameBoardData,
 } from './attendanceModel';
 
 interface TodayBoardProps {
@@ -82,6 +85,9 @@ export function TodayBoard({
   const [scrollTick, setScrollTick] = useState(0);
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [checkedIso, setCheckedIso] = useState<string | null>(null);
+  const dataRef = useRef<TodayResponse | null>(null);
+  const lastInteraction = useRef<number | null>(null);
   const seq = useRef(0);
   const bannerRef = useRef<HTMLElement | null>(null);
 
@@ -92,7 +98,12 @@ export function TodayBoard({
       try {
         const res = await api.attendance.getToday(filterDept);
         if (mine !== seq.current) return;
-        setData(res);
+        setCheckedIso(res.nowIso);
+        // A6：靜默更新時內容沒變就不換資料，畫面不會重畫
+        if (!(silent && sameBoardData(dataRef.current, res))) {
+          dataRef.current = res;
+          setData(res);
+        }
         setError(null);
       } catch (e: any) {
         if (mine !== seq.current) return;
@@ -118,6 +129,29 @@ export function TodayBoard({
     return () => {
       document.removeEventListener('visibilitychange', onBack);
       window.removeEventListener('focus', onBack);
+    };
+  }, [load]);
+
+  // A6：每 60 秒靜默更新（間隔可由 window.__attRefreshMs 縮短，供 e2e 使用）
+  useEffect(() => {
+    const mark = () => {
+      lastInteraction.current = Date.now();
+    };
+    const evts = ['pointerdown', 'touchstart', 'wheel', 'scroll', 'keydown'];
+    evts.forEach((e) => window.addEventListener(e, mark, { passive: true, capture: true }));
+    const ms = Number((window as any).__attRefreshMs) || AUTO_REFRESH_MS;
+    const timer = window.setInterval(() => {
+      const d = autoRefreshDecision({
+        visible: document.visibilityState === 'visible',
+        dialogOpen: !!document.querySelector('[role="dialog"]'),
+        lastInteractionMs: lastInteraction.current,
+        nowMs: Date.now(),
+      });
+      if (d === 'refresh') void load(true);
+    }, ms);
+    return () => {
+      evts.forEach((e) => window.removeEventListener(e, mark, { capture: true }));
+      window.clearInterval(timer);
     };
   }, [load]);
 
@@ -353,7 +387,7 @@ export function TodayBoard({
             今天 {fmtDayLabel(data.date)}
           </h3>
           <span data-testid="att-updated-at" className="text-xs text-slate-500">
-            更新於 {fmtHm(data.nowIso)}
+            更新於 {fmtHm(checkedIso || data.nowIso)}
           </span>
         </div>
         <div className="flex gap-2 shrink-0">
