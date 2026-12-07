@@ -315,3 +315,84 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 - 規則載入有上限（`leaveModel.ts` 的 `pickRuleDeptsToLoad`／`loadRulesLimited`）：同時最多 2 個請求、每次進頁最多 15 個部門（待審單由舊到新第一次出現的部門），超過的部門 `staffing-hint` 維持 `unknown`、不納入批次；任何一次失敗（含 429）停止後續佇列。`leave-rules-cap.spec.ts`：老闆進待我審核，`/api/schedules/rules/` 請求 ≤ 20 次（含班表分頁自己約 4 次）、沒有 429。
 - 批次的「略過」現在也涵蓋排休已非待審的 400（「只能審核待審的排班」）；確認按下後會再重抓重算一次，被剔除的算進「略過」，總結文案為「略過 N 張（已被處理或人力已變）」。新案例 `leave-batch.spec.ts` bt5（排休版）。
 - `LEAVE_*` 推播的重抓加 500ms 尾端去抖（本人動作後的直接重抓不經去抖）。
+
+## 出勤（attendance-upgrade 第 8、9 步新增；全部 `att-` 前綴）
+
+依據：`docs/superpowers/plans/2026-12-07-attendance-upgrade.md` 4.7、4.9；後端 API 見 `2026-12-07-attendance-api.md`。這一段只列 testid 與行為，e2e 案例下一輪（commit 10）才寫。
+
+共用：底部面板沿用假表的 `BottomSheet`，所以面板開著時 `sheet-backdrop`、`sheet-close` 這兩個 testid 與假表相同；每個出勤面板另有自己的 `data-testid`（dialog 本體）。確認視窗沿用 `confirm-dialog`／`confirm-ok`。一般提示用 toast（沒有 testid），錯誤一律在元件／面板內（`role="alert"`）。
+
+### 員工打卡小工具（`components/AttendanceWidget.tsx`，儀表板）
+
+| testid | 說明 |
+|---|---|
+| `att-widget` | 外框；`data-state` ＝ `idle`（沒有紀錄）／`working`（上班中）／`done`（已下班）／`pending`（待補登） |
+| `att-widget-loading` | 載入骨架 |
+| `att-widget-status` | 狀態籤文字（上班中…／已下班，本班 X 小時 Y 分／待補登…） |
+| `att-widget-times` | 底部「上班 HH:mm　下班 HH:mm」 |
+| `att-clock-in-btn` | 上班打卡（沒在上班時才有；已有紀錄時文字為「再次上班」） |
+| `att-clock-out-btn` | 下班簽退（上班中才有） |
+| `att-forgot-prev-link` | 「上一班忘了打下班？」（上班中才有，永遠在下班鈕下方）；點了出 `confirm-dialog`，確認後送 `forgotPrevious:true` |
+| `att-widget-notice` | 一般提示（`role="status"`）：「你已在 HH:mm 上班」「你已在 HH:mm 下班」「打卡狀態剛剛已經變更…」 |
+| `att-widget-error` | 打卡失敗的原因（`role="alert"`，顯示後端 `error`） |
+| `att-widget-load-error` | 取不到狀態時的警示＋「重新載入」 |
+| `att-widget-permission-guide` | 位置權限被封鎖時的說明（不擋打卡） |
+
+行為：按下後先送出、成功立刻切換（toast「已上班打卡 HH:mm」「已下班，本班 X 小時 Y 分」），位置在背景用 `PATCH /:id/location` 補；連點由 ref 同步鎖擋；頁面回到前景（`visibilitychange`／`focus`）重抓 `/status`。
+
+### 後台出勤（`components/DepartmentDataView.tsx` 的「出勤打卡」分頁）
+
+頁面層（只在出勤分頁掛 testid）：`att-tab`（分頁鈕）、`att-manual-open`（補登打卡）、`att-export`（匯出 Excel；只匯出「紀錄明細」，在今日總覽按會出 toast 提示）、`att-date-from`／`att-date-to`（日期範圍，只在「紀錄明細」顯示）、`att-dept-filter`（部門，BOSS／MANAGER 才有）。
+
+| testid | 說明 |
+|---|---|
+| `att-subtab-today`／`att-subtab-detail` | 子分頁（`role="tab"`，`aria-selected`）；EMPLOYEE 沒有子分頁列、只有明細 |
+
+今日總覽（預設子分頁）：
+
+| testid | 說明 |
+|---|---|
+| `att-board` | 今日總覽容器 |
+| `att-today-title` | 「今天 12/07（一）」 |
+| `att-today-refresh` | 重新整理 |
+| `att-shift-btn` | 上班時間設定（只有 BOSS／MANAGER） |
+| `att-count-overdue`／`late`／`working`／`done`／`missing`／`leave` | 計數卡（`aria-pressed`；點了篩選名單，再點取消）；數字在 `att-count-<key>-value`。沒到＝`overdue`、休假＝休假＋排休。**待補登卡的數字是近 30 天筆數（橫幅）**，名單只篩今天的待補登 |
+| `att-filter-note`／`att-filter-clear` | 篩選提示與「顯示全部」 |
+| `att-fix-banner`／`att-fix-banner-title` | 待補登橫幅（近 30 天，有才顯示）；標題文字「有 N 筆忘記簽退待補登」 |
+| `att-fix-<recordId>` | 橫幅裡的一筆 |
+| `att-resolve-btn-<recordId>` | 橫幅（與紀錄明細的待補登列）上的「補登下班」 |
+| `att-fix-more` | 橫幅超過 5 筆時的展開／收合 |
+| `att-roster` | 名單（非休假）；`att-leave-toggle`（休假／排休折疊鈕，`aria-expanded`）、`att-leave-list`（展開後的名單） |
+| `att-row-<userId>` | 名單一列；`data-state`＝後端 state（`WORKING`／`DONE`／`MISSING`／`ON_LEAVE`／`OFF_DUTY`／`NOT_YET`）、`data-group`＝`overdue`／`missing`／`late`／`notyet`／`working`／`done`／`leave` |
+| `att-state-<userId>` | 狀態籤文字：沒到／待補登／尚未打卡／還沒到上班時間／上班中／已下班／休假／排休 |
+| `att-late-<userId>` | 遲到籤「遲到 N 分」（只有後端判 late===true 才有） |
+| `att-half-<userId>`／`att-prevday-<userId>`／`att-leave-type-<userId>` | 半天假籤／跨日班籤／假別文字 |
+| `att-first-in-<userId>` | 第一次打卡 HH:mm（沒有顯示「—」） |
+| `att-row-resolve-<userId>` | 名單列上的「補登下班」（只有今天待補登的人） |
+| `att-today-loading`／`att-today-empty`／`att-today-filter-empty`／`att-today-error`＋`att-today-retry`／`att-today-stale-error` | 載入骨架／沒有人／篩選後沒有人／載入失敗＋重試／更新失敗（保留舊資料） |
+
+補登下班面板（`att-resolve-sheet`）：`att-resolve-user`／`att-resolve-date`／`att-resolve-in`（唯讀）、`att-resolve-out-time`（**預設空白**）、`att-resolve-next-day`（下班在隔天）、`att-resolve-reason`、`att-resolve-preview`（`data-kind`＝`empty`／`ok`／`invalid`；文字「本班 X 小時 Y 分」）、`att-resolve-out-error`／`att-resolve-reason-error`（欄位錯誤）、`att-resolve-error`（後端回的錯誤，例如「下班要晚於上班（跨日請勾「隔天」）」「這筆已被處理，請重新整理」）、`att-resolve-submit`、`att-resolve-cancel`。
+
+上班時間設定面板（`att-shift-sheet`）：`att-shift-hint`（含「跨午夜的夜班部門請不要設定」）、`att-shift-loading`、`att-shift-load-error`、`att-shift-empty`、`att-shift-row-<deptId>`、`att-shift-start-<deptId>`、`att-shift-grace-<deptId>`（沒填上班時間就停用）、`att-shift-error-<deptId>`（該部門的錯誤）、`att-shift-error`（整體錯誤）、`att-shift-save`、`att-shift-cancel`。
+
+紀錄明細：
+
+| testid | 說明 |
+|---|---|
+| `att-detail` | 容器；`att-detail-user`（員工下拉，只列有紀錄的人）、`att-filter-problem`（只看有問題的：待補登、遲到、工時不符、時間異常） |
+| `att-sum-days`／`total`／`avg`／`pending`／`manual`／`late` | 統計卡（數字在 `att-sum-<id>-value`）：出勤天數／總工時／平均工時／待補登 N 筆／補登 N 筆／遲到 N 次。**已沒有「線上打卡／離線打卡」** |
+| `att-day-list` | 一人一天列表 |
+| `att-day-row-<userId>-<date>` | 一列；`data-pending`＝`1`／`0`。date 是 `YYYY-MM-DD` |
+| `att-day-toggle-<userId>-<date>` | 展開／收合（`aria-expanded`） |
+| `att-day-state-…`／`att-day-late-…`／`att-day-manual-…`／`att-day-mismatch-…`／`att-day-timeerror-…` | 狀態籤（待補登／上班中／已下班）／遲到籤／補登籤／「工時與時間不符」籤／「時間異常」籤（後綴同 `<userId>-<date>`） |
+| `att-day-in-…`／`att-day-out-…`／`att-day-minutes-…` | 上班 HH:mm／下班（HH:mm、「待補登」、「未簽退」）／工時（`9h 12m`） |
+| `att-day-shifts-<userId>-<date>` | 展開後的各筆清單；每筆 `att-day-shift-<recordId>`、地圖連結 `att-day-shift-map-<recordId>`（有座標才有）、該筆的「補登下班」`att-day-shift-resolve-<recordId>`、`att-edit-btn-<recordId>`（編輯，只有 BOSS）、`att-delete-btn-<recordId>`（刪除，BOSS／MANAGER／SUPERVISOR；刪除前出 `confirm-dialog`） |
+| `att-detail-more` | 超過 100 列時「顯示更多」 |
+| `att-detail-loading`／`att-detail-empty`／`att-detail-filter-empty`／`att-detail-load-error`＋`att-detail-retry`／`att-detail-stale-error`／`att-detail-range-error`／`att-detail-action-error` | 載入骨架／沒有紀錄／篩選後沒有／載入失敗＋重試／更新失敗／日期範圍錯誤（>93 天等；不發請求）／刪除失敗 |
+
+編輯面板（`att-edit-sheet`，BOSS）：`att-edit-date`（唯讀；日期不能改）、`att-edit-in`、`att-edit-out`（**待補登的紀錄一律空白**）、`att-edit-out-date`（填了下班時間才出現）、`att-edit-note`、`att-edit-pending-hint`（待補登紀錄的說明）、`att-edit-ignored`（後端回 `clockOutIgnored` 時顯示「下班時間沒有被儲存，請用「補登下班」」，面板不自動關）、`att-edit-error`、`att-edit-submit`、`att-edit-cancel`。
+
+整天補登（`ManualAttendanceModal`，用於整天沒打卡的新增）：`att-manual-modal`、`att-manual-close`、`att-manual-user`、`att-manual-date`、`att-manual-in`／`att-manual-out`（**預設空白、必填**；該員工當天已有未簽退或待補登的那筆時，上班欄自動帶入並停用）、`att-manual-reason`、`att-manual-error`（面板內錯誤）、`att-manual-submit`、`att-manual-cancel`。
+
+### 舊測試是否受影響
+沒有現有 e2e 案例碰出勤。`上班打卡`／`下班簽退` 的文字還在，但按鈕多了圖示（lucide，不是 emoji）；舊的「再次上班」文字仍保留給已有紀錄的人。

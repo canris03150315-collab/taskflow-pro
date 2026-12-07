@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   User,
   Task,
   Report,
   FinanceRecord,
-  AttendanceRecord,
   PerformanceReview,
   DepartmentDef,
   Role,
@@ -13,7 +12,7 @@ import { api } from '../services/api';
 import { useToast } from './Toast';
 import { flattenDepartments, getDepartmentFullPath } from '../utils/departmentUtils';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
-import { showConfirm } from '../utils/dialogService';
+import { AttendanceSection, AttendanceSubTab } from './attendance/AttendanceSection';
 
 declare global {
   interface Window {
@@ -59,49 +58,32 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
   });
 
   // Data State
-  const [attendanceData, setAttendanceData] = useState<AttendanceRecord[]>([]);
   const [performanceData, setPerformanceData] = useState<PerformanceReview[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isManualAttendanceModalOpen, setIsManualAttendanceModalOpen] = useState(false);
-  const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
-  const [editDate, setEditDate] = useState('');
-  const [editClockIn, setEditClockIn] = useState('');
-  const [editClockOut, setEditClockOut] = useState('');
-  const [editClockOutDate, setEditClockOutDate] = useState('');
-  const [editReason, setEditReason] = useState('');
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [summaryUserId, setSummaryUserId] = useState<string>('ALL');
-  const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  // 出勤分頁：子分頁（員工只有明細）、補登新增後通知子元件重抓、匯出列的取得函式（由明細元件登記）
+  const [attSubTab, setAttSubTab] = useState<AttendanceSubTab>(
+    currentUser.role === Role.EMPLOYEE ? 'detail' : 'today'
+  );
+  const [attReloadKey, setAttReloadKey] = useState(0);
+  const attExportRef = useRef<(() => Record<string, string | number>[]) | null>(null);
 
   const isBoss = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
+  const hideDates = activeTab === 'ATTENDANCE' && attSubTab === 'today';
   const canManualAttendance =
     currentUser.role === Role.BOSS ||
     currentUser.role === Role.MANAGER ||
     currentUser.role === Role.SUPERVISOR;
-  const canEditAttendance = currentUser.role === Role.BOSS; // 只有老闆可以編輯打卡記錄
-
-  // ESC to close edit attendance modal
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsEditModalOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, []);
 
   // Initialize Data
   useEffect(() => {
     const fetchAsyncData = async () => {
       setIsLoading(true);
       try {
-        const att = await api.attendance.getHistory();
-        console.log('出勤資料載入:', att.length, '筆記錄');
-        console.log('出勤資料範例:', att[0]);
-        setAttendanceData(att);
         const reviews = await api.performance.getReviews(startDate.slice(0, 7)); // Initial load for current month
         setPerformanceData(reviews);
       } catch (e) {
-        console.error('載入出勤資料錯誤:', e);
+        console.error('載入績效資料錯誤:', e);
       } finally {
         setIsLoading(false);
       }
@@ -109,88 +91,9 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
     fetchAsyncData();
   }, [startDate]); // Refetch if month changes for performance reviews (simplified logic)
 
-  // Handle manual attendance success
-  const handleManualAttendanceSuccess = async () => {
-    try {
-      const att = await api.attendance.getHistory();
-      setAttendanceData(att);
-      toast.success('出勤記錄已更新');
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  // Handle edit manual attendance
-  const handleEditClick = (record: AttendanceRecord) => {
-    setEditingRecord(record);
-    setEditDate(record.date);
-
-    // 處理上班時間
-    const clockInDate = new Date(record.clockIn);
-    setEditClockIn(clockInDate.toTimeString().slice(0, 5));
-
-    // 處理下班時間（可能跨日）
-    if (record.clockOut) {
-      const clockOutDate = new Date(record.clockOut);
-      setEditClockOut(clockOutDate.toTimeString().slice(0, 5));
-      // 設置下班日期（可能與上班日期不同）
-      setEditClockOutDate(clockOutDate.toISOString().split('T')[0]);
-    } else {
-      setEditClockOut('');
-      setEditClockOutDate(record.date);
-    }
-
-    setEditReason((record as any).manualReason || '');
-    setIsEditModalOpen(true);
-  };
-
-  const handleEditSubmit = async () => {
-    if (!editingRecord) return;
-
-    // 驗證必填欄位
-    if (!editDate || !editClockIn) {
-      toast.error('請填寫日期和上班時間');
-      return;
-    }
-
-    try {
-      // 構建完整的日期時間字符串（使用本地時間）
-      const clockInDateTime = `${editDate}T${editClockIn}:00`;
-      let clockOutDateTime = undefined;
-
-      if (editClockOut) {
-        // 使用下班日期（可能跨日）
-        const outDate = editClockOutDate || editDate;
-        clockOutDateTime = `${outDate}T${editClockOut}:00`;
-      }
-
-      await api.attendance.update(editingRecord.id, {
-        clock_in: clockInDateTime,
-        clock_out: clockOutDateTime,
-        notes: editReason || undefined,
-      });
-
-      const att = await api.attendance.getHistory();
-      setAttendanceData(att);
-      setIsEditModalOpen(false);
-      setEditingRecord(null);
-      toast.success('打卡記錄已更新');
-    } catch (e: any) {
-      toast.error(e.message || '更新失敗');
-    }
-  };
-
-  // Handle delete attendance record
-  const handleDeleteAttendance = async (id: string) => {
-    if (!(await showConfirm('確定要刪除此打卡記錄嗎？此操作無法復原。'))) return;
-    try {
-      await api.attendance.delete(id);
-      const att = await api.attendance.getHistory();
-      setAttendanceData(att);
-      toast.success('打卡記錄已刪除');
-    } catch (e: any) {
-      toast.error(e.message || '刪除失敗');
-    }
+  // 整天補登新增成功：通知今日總覽／明細重抓
+  const handleManualAttendanceSuccess = () => {
+    setAttReloadKey((k) => k + 1);
   };
 
   // --- Helpers ---
@@ -214,72 +117,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
     const d = dateStr.split('T')[0];
     return d >= startDate && d <= endDate;
   };
-
-  // 1. Attendance Data
-  const displayAttendance = useMemo(() => {
-    const filtered = attendanceData
-      .filter((r) => {
-        const inDateRange = filterByDate(r.date);
-        const matchesDept = filterDept === 'ALL' || getUserDept(r.userId) === filterDept;
-        const matchesStatus = filterStatus === 'ALL' || r.status === filterStatus;
-        return inDateRange && matchesDept && matchesStatus;
-      })
-      .sort((a, b) => b.date.localeCompare(a.date));
-
-    // 調試：顯示過濾結果
-    console.log('出勤資料過濾結果:', {
-      原始數據: attendanceData.length,
-      過濾後: filtered.length,
-      部門過濾: filterDept,
-      日期範圍: `${startDate} ~ ${endDate}`,
-      狀態過濾: filterStatus,
-    });
-
-    // 調試：如果有數據但過濾後為空，顯示第一筆數據的過濾條件
-    if (attendanceData.length > 0 && filtered.length === 0 && attendanceData[0]) {
-      const r = attendanceData[0];
-      console.log('過濾條件檢查（第一筆數據）:', {
-        date: r.date,
-        inDateRange: filterByDate(r.date),
-        filterDept,
-        userDept: getUserDept(r.userId),
-        matchesDept: filterDept === 'ALL' || getUserDept(r.userId) === filterDept,
-        filterStatus,
-        status: r.status,
-        matchesStatus: filterStatus === 'ALL' || r.status === filterStatus,
-        startDate,
-        endDate,
-      });
-    }
-
-    return filtered;
-  }, [attendanceData, filterDept, startDate, endDate, filterStatus]);
-
-  // Attendance Summary Statistics (filtered by selected user)
-  const summaryAttendance = useMemo(() => {
-    if (summaryUserId === 'ALL') return displayAttendance;
-    return displayAttendance.filter((r) => r.userId === summaryUserId);
-  }, [displayAttendance, summaryUserId]);
-
-  const attendanceSummary = useMemo(() => {
-    const totalMinutes = summaryAttendance.reduce((sum, r) => sum + (r.durationMinutes || 0), 0);
-    const totalDays = summaryAttendance.length;
-    const manualCount = summaryAttendance.filter((r) => r.isManual).length;
-    const avgMinutes = totalDays > 0 ? Math.round(totalMinutes / totalDays) : 0;
-    const onlineCount = summaryAttendance.filter((r) => r.status === 'ONLINE').length;
-    const offlineCount = summaryAttendance.filter((r) => r.status === 'OFFLINE').length;
-
-    return {
-      totalHours: Math.floor(totalMinutes / 60),
-      totalMins: totalMinutes % 60,
-      totalDays,
-      avgHours: Math.floor(avgMinutes / 60),
-      avgMins: avgMinutes % 60,
-      manualCount,
-      onlineCount,
-      offlineCount,
-    };
-  }, [summaryAttendance]);
 
   // 2. Reports Data
   const displayReports = reports
@@ -323,15 +160,12 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
 
     switch (activeTab) {
       case 'ATTENDANCE':
-        data = displayAttendance.map((r) => ({
-          日期: r.date,
-          姓名: getUserName(r.userId),
-          部門: getDeptName(getUserDept(r.userId)),
-          上班時間: new Date(r.clockIn).toLocaleTimeString(),
-          下班時間: r.clockOut ? new Date(r.clockOut).toLocaleTimeString() : '未簽退',
-          工時分鐘: r.durationMinutes || 0,
-          狀態: r.status,
-        }));
+        if (attSubTab === 'today' && currentUser.role !== Role.EMPLOYEE) {
+          toast.info('匯出的是「紀錄明細」，請先切到「紀錄明細」分頁');
+          return;
+        }
+        // 匯出「紀錄明細」目前畫面上的列（一人一天一列、含篩選）
+        data = attExportRef.current ? attExportRef.current() : [];
         break;
       case 'REPORTS':
         data = displayReports.map((r) => ({
@@ -416,6 +250,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
         <div className="flex gap-3">
           {canManualAttendance && (
             <button
+              data-testid="att-manual-open"
               onClick={() => setIsManualAttendanceModalOpen(true)}
               className="w-full md:w-auto bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg font-bold shadow-lg shadow-blue-200 transition transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
             >
@@ -431,6 +266,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             </button>
           )}
           <button
+            data-testid={activeTab === 'ATTENDANCE' ? 'att-export' : undefined}
             onClick={handleExport}
             className="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-lg font-bold shadow-lg shadow-emerald-200 transition transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
           >
@@ -449,7 +285,9 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
 
       {/* Filters - Stack on mobile, Row on Desktop */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center gap-4">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 w-full md:w-auto">
+        <div
+          className={`flex flex-col sm:flex-row items-start sm:items-center gap-2 w-full md:w-auto ${hideDates ? 'hidden' : ''}`}
+        >
           <span className="text-xs font-bold text-slate-400 uppercase whitespace-nowrap">
             日期範圍
           </span>
@@ -457,6 +295,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             <input
               type="date"
               value={startDate}
+              data-testid={activeTab === 'ATTENDANCE' ? 'att-date-from' : undefined}
               onChange={(e) => setStartDate(e.target.value)}
               className="flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none"
             />
@@ -464,19 +303,23 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             <input
               type="date"
               value={endDate}
+              data-testid={activeTab === 'ATTENDANCE' ? 'att-date-to' : undefined}
               onChange={(e) => setEndDate(e.target.value)}
               className="flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none"
             />
           </div>
         </div>
 
-        <div className="w-full h-px bg-slate-200 md:w-px md:h-6"></div>
+        <div
+          className={`w-full h-px bg-slate-200 md:w-px md:h-6 ${hideDates ? 'hidden' : ''}`}
+        ></div>
 
         <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 w-full md:w-auto">
           <span className="text-xs font-bold text-slate-400 uppercase whitespace-nowrap">部門</span>
           {isBoss ? (
             <select
               value={filterDept}
+              data-testid={activeTab === 'ATTENDANCE' ? 'att-dept-filter' : undefined}
               onChange={(e) => setFilterDept(e.target.value)}
               className="w-full sm:w-auto px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
             >
@@ -493,26 +336,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             </div>
           )}
         </div>
-
-        {activeTab === 'ATTENDANCE' && (
-          <>
-            <div className="w-full h-px bg-slate-200 md:w-px md:h-6"></div>
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 w-full md:w-auto">
-              <span className="text-xs font-bold text-slate-400 uppercase whitespace-nowrap">
-                狀態
-              </span>
-              <select
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
-                className="w-full sm:w-auto px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="ALL">全部</option>
-                <option value="ONLINE">🟢 上班中</option>
-                <option value="OFFLINE">⚫ 已下班</option>
-              </select>
-            </div>
-          </>
-        )}
       </div>
 
       {/* Tabs - Scrollable on mobile */}
@@ -527,6 +350,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
         ].map((tab) => (
           <button
             key={tab.id}
+            data-testid={tab.id === 'ATTENDANCE' ? 'att-tab' : undefined}
             onClick={() => setActiveTab(tab.id as any)}
             className={`flex-shrink-0 px-6 py-3 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap border-b-2 ${activeTab === tab.id ? 'border-blue-600 text-blue-600 bg-blue-50/50' : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
           >
@@ -537,100 +361,30 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
 
       {/* Content Area */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm min-h-[400px]">
-        {isLoading && <div className="p-10 text-center text-slate-400">數據載入中...</div>}
+        {activeTab === 'ATTENDANCE' && (
+          <AttendanceSection
+            currentUser={currentUser}
+            departments={departments}
+            subTab={attSubTab}
+            onSubTabChange={setAttSubTab}
+            filterDept={filterDept}
+            startDate={startDate}
+            endDate={endDate}
+            reloadKey={attReloadKey}
+            getDeptName={getDeptName}
+            exportRef={attExportRef}
+          />
+        )}
+        {isLoading && activeTab !== 'ATTENDANCE' && (
+          <div className="p-10 text-center text-slate-400">數據載入中...</div>
+        )}
 
-        {!isLoading && (
+        {!isLoading && activeTab !== 'ATTENDANCE' && (
           <>
-            {/* Attendance Summary */}
-            {activeTab === 'ATTENDANCE' && displayAttendance.length > 0 && (
-              <div className="p-4 border-b border-slate-200 bg-gradient-to-r from-blue-50 to-indigo-50">
-                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg">📊</span>
-                    <h3 className="font-bold text-slate-700">出勤統計總覽</h3>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-sm text-slate-600">選擇員工：</label>
-                    <select
-                      value={summaryUserId}
-                      onChange={(e) => setSummaryUserId(e.target.value)}
-                      className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 bg-white"
-                    >
-                      <option value="ALL">全部員工</option>
-                      {filteredUsers.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </select>
-                    {summaryUserId !== 'ALL' && (
-                      <span className="text-xs text-blue-600 font-medium">
-                        {getUserName(summaryUserId)} 的統計
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                  <div className="bg-white rounded-lg p-3 shadow-sm border border-slate-100">
-                    <div className="text-xs text-slate-500 mb-1">出勤天數</div>
-                    <div className="text-xl font-bold text-blue-600">
-                      {attendanceSummary.totalDays} <span className="text-sm font-normal">天</span>
-                    </div>
-                  </div>
-                  <div className="bg-white rounded-lg p-3 shadow-sm border border-slate-100">
-                    <div className="text-xs text-slate-500 mb-1">總工時</div>
-                    <div className="text-xl font-bold text-emerald-600">
-                      {attendanceSummary.totalHours}h {attendanceSummary.totalMins}m
-                    </div>
-                  </div>
-                  <div className="bg-white rounded-lg p-3 shadow-sm border border-slate-100">
-                    <div className="text-xs text-slate-500 mb-1">平均工時</div>
-                    <div className="text-xl font-bold text-indigo-600">
-                      {attendanceSummary.avgHours}h {attendanceSummary.avgMins}m
-                    </div>
-                  </div>
-                  <div className="bg-white rounded-lg p-3 shadow-sm border border-slate-100">
-                    <div className="text-xs text-slate-500 mb-1">線上打卡</div>
-                    <div className="text-xl font-bold text-emerald-500">
-                      {attendanceSummary.onlineCount}{' '}
-                      <span className="text-sm font-normal">次</span>
-                    </div>
-                  </div>
-                  <div className="bg-white rounded-lg p-3 shadow-sm border border-slate-100">
-                    <div className="text-xs text-slate-500 mb-1">離線打卡</div>
-                    <div className="text-xl font-bold text-slate-500">
-                      {attendanceSummary.offlineCount}{' '}
-                      <span className="text-sm font-normal">次</span>
-                    </div>
-                  </div>
-                  <div className="bg-white rounded-lg p-3 shadow-sm border border-slate-100">
-                    <div className="text-xs text-slate-500 mb-1">補登次數</div>
-                    <div className="text-xl font-bold text-orange-500">
-                      {attendanceSummary.manualCount}{' '}
-                      <span className="text-sm font-normal">次</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* Desktop View: Table */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500 uppercase whitespace-nowrap">
-                  {activeTab === 'ATTENDANCE' && (
-                    <tr>
-                      <th className="p-4">日期</th>
-                      <th className="p-4">姓名</th>
-                      <th className="p-4">部門</th>
-                      <th className="p-4">上班</th>
-                      <th className="p-4">下班</th>
-                      <th className="p-4">工時</th>
-                      <th className="p-4">位置</th>
-                      <th className="p-4">狀態</th>
-                      <th className="p-4">備註</th>
-                    </tr>
-                  )}
                   {activeTab === 'REPORTS' && (
                     <tr>
                       <th className="p-4">日期</th>
@@ -674,88 +428,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                   )}
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {activeTab === 'ATTENDANCE' &&
-                    displayAttendance.map((r) => (
-                      <tr key={r.id} className="hover:bg-slate-50">
-                        <td className="p-4 text-slate-500">{r.date}</td>
-                        <td className="p-4 font-bold text-slate-700">{getUserName(r.userId)}</td>
-                        <td className="p-4 text-xs text-slate-400">
-                          {getDeptName(getUserDept(r.userId))}
-                        </td>
-                        <td className="p-4 font-mono">
-                          {new Date(r.clockIn).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </td>
-                        <td className="p-4 font-mono">
-                          {r.clockoutMissing ? (
-                            <span className="inline-block px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-700 whitespace-nowrap font-sans">
-                              ⚠️ 可能未打卡
-                            </span>
-                          ) : r.clockOut ? (
-                            new Date(r.clockOut).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
-                          ) : (
-                            '-'
-                          )}
-                        </td>
-                        <td className="p-4">
-                          {r.clockoutMissing
-                            ? '待補登'
-                            : r.durationMinutes
-                              ? `${Math.floor(r.durationMinutes / 60)}h ${r.durationMinutes % 60}m`
-                              : '0h'}
-                        </td>
-                        <td className="p-4">
-                          {r.locationLat != null && r.locationLng != null ? (
-                            <a
-                              href={`https://www.google.com/maps?q=${r.locationLat},${r.locationLng}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-700 hover:bg-blue-50 px-2 py-1 rounded"
-                              title={`${r.locationLat.toFixed(5)}, ${r.locationLng.toFixed(5)}`}
-                            >
-                              📍 查看
-                            </a>
-                          ) : (
-                            <span className="text-xs text-slate-300">—</span>
-                          )}
-                        </td>
-                        <td className="p-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-xs font-bold ${r.status === 'ONLINE' ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-100 text-slate-500'}`}
-                          >
-                            {r.status}
-                          </span>
-                        </td>
-                        <td className="p-4 flex gap-1 items-center">
-                          {r.isManual && (
-                            <span className="px-2 py-0.5 rounded text-xs font-bold bg-orange-100 text-orange-600">
-                              補登
-                            </span>
-                          )}
-                          {canEditAttendance && (
-                            <button
-                              onClick={() => handleEditClick(r)}
-                              className="px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-600 hover:bg-blue-200"
-                            >
-                              編輯
-                            </button>
-                          )}
-                          {canManualAttendance && (
-                            <button
-                              onClick={() => handleDeleteAttendance(r.id)}
-                              className="px-2 py-0.5 rounded text-xs font-bold bg-red-100 text-red-600 hover:bg-red-200"
-                            >
-                              刪除
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
                   {activeTab === 'REPORTS' &&
                     displayReports.map((r) => (
                       <tr key={r.id} className="hover:bg-slate-50">
@@ -840,61 +512,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
 
             {/* Mobile View: Card List (New Implementation) */}
             <div className="md:hidden p-4 space-y-4">
-              {activeTab === 'ATTENDANCE' &&
-                displayAttendance.map((r) => (
-                  <div key={r.id} className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-                    <div className="flex justify-between items-center mb-2">
-                      <span className="text-slate-500 text-sm font-mono">{r.date}</span>
-                      <div className="flex gap-1">
-                        {r.isManual && (
-                          <span className="px-2 py-0.5 rounded text-xs font-bold bg-orange-100 text-orange-600">
-                            補登
-                          </span>
-                        )}
-                        <span
-                          className={`px-2 py-0.5 rounded text-xs font-bold ${r.status === 'ONLINE' ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-100 text-slate-500'}`}
-                        >
-                          {r.status}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="font-bold text-slate-800 text-lg mb-1">
-                      {getUserName(r.userId)}
-                    </div>
-                    <div className="text-xs text-slate-400 mb-3">
-                      {getDeptName(getUserDept(r.userId))}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-sm bg-white p-2 rounded border border-slate-100">
-                      <div>
-                        <span className="text-slate-400 text-xs block">上班</span>{' '}
-                        {new Date(r.clockIn).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </div>
-                      <div>
-                        <span className="text-slate-400 text-xs block">下班</span>{' '}
-                        {r.clockOut
-                          ? new Date(r.clockOut).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
-                          : '-'}
-                      </div>
-                    </div>
-                    {r.locationLat != null && r.locationLng != null && (
-                      <a
-                        href={`https://www.google.com/maps?q=${r.locationLat},${r.locationLng}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:bg-blue-50 active:bg-blue-100 px-3 py-1.5 rounded-lg border border-blue-100"
-                      >
-                        📍 查看打卡地點
-                      </a>
-                    )}
-                  </div>
-                ))}
-
               {activeTab === 'REPORTS' &&
                 displayReports.map((r) => (
                   <div key={r.id} className="bg-slate-50 p-4 rounded-lg border border-slate-200">
@@ -994,9 +611,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             </div>
 
             {/* Empty States */}
-            {activeTab === 'ATTENDANCE' && displayAttendance.length === 0 && (
-              <div className="p-8 text-center text-slate-400">無出勤資料</div>
-            )}
             {activeTab === 'REPORTS' && displayReports.length === 0 && (
               <div className="p-8 text-center text-slate-400">無報表資料</div>
             )}
@@ -1021,109 +635,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
         currentUser={currentUser}
         onSuccess={handleManualAttendanceSuccess}
       />
-
-      {/* Edit Manual Attendance Modal */}
-      {isEditModalOpen && editingRecord && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in"
-          onClick={() => setIsEditModalOpen(false)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-lg font-bold text-slate-800 mb-4">編輯打卡記錄</h3>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-600 mb-1">員工</label>
-                <input
-                  type="text"
-                  value={getUserName(editingRecord.userId)}
-                  disabled
-                  className="w-full px-3 py-2 border rounded-lg bg-slate-100 text-slate-500"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-600 mb-1">
-                  上班日期 <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="date"
-                  value={editDate}
-                  onChange={(e) => {
-                    setEditDate(e.target.value);
-                    // 如果下班日期未設置，自動設為同一天
-                    if (!editClockOutDate) {
-                      setEditClockOutDate(e.target.value);
-                    }
-                  }}
-                  className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-1">
-                    上班時間 <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="time"
-                    value={editClockIn}
-                    onChange={(e) => setEditClockIn(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-1">下班時間</label>
-                  <input
-                    type="time"
-                    value={editClockOut}
-                    onChange={(e) => setEditClockOut(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-              {editClockOut && (
-                <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-1">
-                    下班日期 <span className="text-xs text-slate-400">(跨日時修改)</span>
-                  </label>
-                  <input
-                    type="date"
-                    value={editClockOutDate}
-                    onChange={(e) => setEditClockOutDate(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              )}
-              <div>
-                <label className="block text-sm font-medium text-slate-600 mb-1">備註</label>
-                <textarea
-                  value={editReason}
-                  onChange={(e) => setEditReason(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-                  rows={2}
-                />
-              </div>
-            </div>
-            <div className="flex gap-3 mt-6">
-              <button
-                onClick={() => setIsEditModalOpen(false)}
-                className="flex-1 px-4 py-2 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-50"
-              >
-                取消
-              </button>
-              <button
-                onClick={handleEditSubmit}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
-              >
-                儲存
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

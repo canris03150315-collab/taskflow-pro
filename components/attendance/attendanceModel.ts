@@ -475,3 +475,29 @@ export function clockedInMessage(clockInIso: string | null | undefined): string 
 export function clockedOutMessage(minutes: number | null | undefined): string {
   return `已下班，本班 ${fmtDurationZh(Math.max(0, Number(minutes) || 0))}`;
 }
+
+// ---------------------------------------------------------------------------
+// 匯出
+// ---------------------------------------------------------------------------
+
+/** 匯出 Excel 的一列：時間用 HH:mm、狀態中文，加「待補登」「遲到」欄（旗標全由後端給） */
+export function dayExportRow(row: DayRow, deptName: string): Record<string, string | number> {
+  const status = dayStatus(row);
+  const abnormal: string[] = [];
+  if (row.mismatch) abnormal.push('工時與時間不符');
+  if (row.timeError) abnormal.push('時間異常');
+  return {
+    日期: row.date,
+    姓名: row.name,
+    部門: deptName,
+    上班時間: fmtHm(row.firstClockIn, row.date),
+    下班時間: row.pending ? '待補登' : row.working ? '未簽退' : fmtHm(row.lastClockOut, row.date),
+    工時分鐘: row.pending ? 0 : row.minutes || 0,
+    狀態: status.label,
+    待補登: row.pending ? '是' : '否',
+    遲到: row.late === true ? '是' : '否',
+    遲到分鐘: row.late === true ? row.lateMinutes : 0,
+    補登: row.hasManual ? `是（${row.manualCount} 筆）` : '否',
+    異常: abnormal.join('、'),
+  };
+}

@@ -390,3 +390,76 @@ describe('紀錄明細', () => {
     expect(M.dayStatus(day({ done: true })).label).toBe('已下班');
   });
 });
+
+describe('匯出列', () => {
+  const base = {
+    userId: 'u',
+    name: '王小明',
+    department: 'A',
+    date: '2026-12-07',
+    firstClockIn: '2026-12-07T00:30:00.000Z',
+    lastClockOut: '2026-12-07T10:00:00.000Z',
+    minutes: 570,
+    working: false,
+    done: true,
+    pending: false,
+    pendingCount: 0,
+    manualCount: 0,
+    hasManual: false,
+    mismatch: false,
+    timeError: false,
+    late: false,
+    lateMinutes: 0,
+    halfLeave: false,
+    shifts: [],
+  };
+
+  test('正常日：時間 HH:mm、狀態中文、待補登與遲到欄為「否」', () => {
+    expect(M.dayExportRow(base, '營運部')).toEqual({
+      日期: '2026-12-07',
+      姓名: '王小明',
+      部門: '營運部',
+      上班時間: '08:30',
+      下班時間: '18:00',
+      工時分鐘: 570,
+      狀態: '已下班',
+      待補登: '否',
+      遲到: '否',
+      遲到分鐘: 0,
+      補登: '否',
+      異常: '',
+    });
+  });
+
+  test('待補登日：下班寫「待補登」、工時 0、待補登欄「是」；遲到與補登與異常照旗標', () => {
+    const r = M.dayExportRow(
+      {
+        ...base,
+        pending: true,
+        done: false,
+        minutes: 0,
+        late: true,
+        lateMinutes: 12,
+        hasManual: true,
+        manualCount: 1,
+        mismatch: true,
+        timeError: true,
+      },
+      '營運部'
+    );
+    expect(r['下班時間']).toBe('待補登');
+    expect(r['工時分鐘']).toBe(0);
+    expect(r['狀態']).toBe('待補登');
+    expect(r['待補登']).toBe('是');
+    expect(r['遲到']).toBe('是');
+    expect(r['遲到分鐘']).toBe(12);
+    expect(r['補登']).toBe('是（1 筆）');
+    expect(r['異常']).toBe('工時與時間不符、時間異常');
+  });
+
+  test('上班中：下班寫「未簽退」', () => {
+    const r = M.dayExportRow({ ...base, working: true, done: false, lastClockOut: null }, 'x');
+    expect(r['下班時間']).toBe('未簽退');
+    expect(r['狀態']).toBe('上班中');
+  });
+});
