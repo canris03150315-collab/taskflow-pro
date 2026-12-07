@@ -39,6 +39,10 @@ import {
   requesterDept,
   StaffingResult,
   StaffingItem,
+  pickBatchApprovable,
+  expandDateRange,
+  LEAVE_TYPES,
+  normalizeLeaveType,
 } from './leaveModel';
 import { MyLeaveTab } from './MyLeaveTab';
 import { ReviewInboxTab } from './ReviewInboxTab';
@@ -353,6 +357,153 @@ export function LeavePage({
     for (const it of pendingItems) out[it.key] = evaluateStaffingItem(it, ctx);
     return out;
   }, [pendingItems, staffingUsers, rulesByDept, leaves, schedules]);
+
+  // ---- D 批次批准 ----
+  const [batchBusy, setBatchBusy] = useState(false);
+  const batchBusyRef = useRef(false);
+  /** 批次進行中收到排休推播：延到批次結束後再重抓一次 */
+  const pendingSignalRef = useRef(false);
+  const batchPickKeys = useMemo(
+    () =>
+      new Set(
+        pickBatchApprovable(
+          pendingItems,
+          { users: staffingUsers, minByDept: rulesByDept, leaves, schedules },
+          { currentUserId: currentUser.id, canReviewItem }
+        ).map((it) => it.key)
+      ),
+    [pendingItems, staffingUsers, rulesByDept, leaves, schedules, currentUser.id, canReviewItem]
+  );
+
+  const batchLine = (it: StaffingItem): string => {
+    const name = getUserName(it.ownerId);
+    if (it.kind === 'leave' && it.leave) {
+      const type = LEAVE_TYPES.find((t) => t.value === normalizeLeaveType(it.leave!.leave_type));
+      return `${name} ${formatMdRange(it.leave.start_date, it.leave.end_date)} ${type?.label || it.leave.leave_type || '請假'}`;
+    }
+    const s = it.schedule!;
+    return `${name} ${formatScheduleMonth(s.year, s.month)} ${parseSelectedDays(s.selected_days).join('、')} 日 排休`;
+  };
+
+  /** 批准「人力足夠」的待審單。allowedKeys＝畫面上目前可見的候選單；實際名單以最新資料重算，只會少不會多 */
+  const handleBatchApprove = async (allowedKeys: string[]) => {
+    if (batchBusyRef.current) return;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    let approved = 0;
+    let skipped = 0;
+    let failedAt: { line: string; reason: string } | null = null;
+    let untouched = 0;
+    try {
+      // ① 先重抓排休與請假，用最新資料重算
+      let freshLeaves: LeaveRequest[];
+      let freshSchedules: ScheduleRequest[];
+      try {
+        const [l, s] = await Promise.all([api.leaves.getAll(), api.schedules.getAll()]);
+        freshLeaves = Array.isArray(l) ? l : [];
+        freshSchedules = Array.isArray(s) ? s : [];
+      } catch (error: any) {
+        toast.error(error?.message || '重新載入資料失敗，未批准任何單');
+        return;
+      }
+      const allowed = new Set(allowedKeys);
+      const items: StaffingItem[] = [];
+      for (const l of freshLeaves) {
+        if (!isPendingLeave(l.status) || !canReviewItem(l.user_id)) continue;
+        items.push({
+          key: `leave:${l.id}`,
+          kind: 'leave',
+          ownerId: l.user_id,
+          deptId: l.department_id,
+          leave: l,
+        });
+      }
+      for (const s of freshSchedules) {
+        if (s.status !== 'PENDING' || !canReviewItem(s.user_id)) continue;
+        items.push({
+          key: `schedule:${s.id}`,
+          kind: 'schedule',
+          ownerId: s.user_id,
+          deptId: s.department_id,
+          schedule: s,
+        });
+      }
+      const picked = pickBatchApprovable(
+        items.filter((it) => allowed.has(it.key)),
+        {
+          users: staffingUsers,
+          minByDept: rulesByDept,
+          leaves: freshLeaves,
+          schedules: freshSchedules,
+        },
+        { currentUserId: currentUser.id, canReviewItem }
+      );
+      if (picked.length === 0) {
+        toast.info('目前沒有人力足夠、可批次批准的單');
+        return;
+      }
+
+      // ② 確認視窗：逐行列出（最多 10 筆）
+      const lines = picked.slice(0, 10).map(batchLine);
+      const more = picked.length > 10 ? '\n…等 ' + (picked.length - 10) + ' 張' : '';
+      const ok = await showConfirm(
+        `以下 ${picked.length} 張單批准後人力都足夠，確定一次批准？\n\n${lines.join('\n')}${more}`,
+        { title: '批次批准', confirmText: `批准 ${picked.length} 張` }
+      );
+      if (!ok) return;
+
+      // ③ 依序批准；不逐張 toast、不逐張重抓
+      for (let i = 0; i < picked.length; i++) {
+        const it = picked[i];
+        try {
+          if (it.kind === 'leave') {
+            await api.leaves.approve(it.leave!.id, {
+              approval_notes: '',
+              conflict_override: false,
+            });
+          } else {
+            await api.schedules.approve(it.schedule!.id, {});
+          }
+          approved++;
+          markHandled(it.key);
+        } catch (error: any) {
+          // 409／404＝已被別人處理或已撤回；請假單已非待審時後端回 400「無法再次操作」，同樣算已處理
+          const alreadyHandled =
+            error?.status === 409 ||
+            error?.status === 404 ||
+            (error?.status === 400 && /無法再次操作/.test(String(error?.message || '')));
+          if (alreadyHandled) {
+            skipped++;
+            continue;
+          }
+          failedAt = { line: batchLine(it), reason: error?.message || '未知錯誤' };
+          untouched = picked.length - i - 1;
+          break; // 網路、403、500：立即停止，不回滾、不重試
+        }
+      }
+    } finally {
+      // ④ 結束後重抓一次＋一個總結 toast
+      batchBusyRef.current = false;
+      setBatchBusy(false);
+      const reloaded = approved + skipped > 0 || !!failedAt;
+      if (reloaded) {
+        onRefresh();
+        loadSchedules();
+        const failed = failedAt ? 1 + untouched : 0;
+        let msg = `已批准 ${approved} 張，略過 ${skipped} 張（已被處理），未成功 ${failed} 張`;
+        if (failedAt) {
+          msg += `。停在「${(failedAt as { line: string }).line}」（${(failedAt as { reason: string }).reason}），其後 ${untouched} 張未處理`;
+        }
+        if (failed > 0) toast.error(msg);
+        else toast.success(msg);
+      }
+      // 批次進行中收到的推播訊號：上面已重抓過就不再抓，否則補抓一次
+      if (pendingSignalRef.current) {
+        pendingSignalRef.current = false;
+        if (!reloaded) loadSchedules();
+      }
+    }
+  };
 
   // 駁回小視窗（請假與排休共用）
   const openRejectModal = (kind: 'leave' | 'schedule', id: string) => {
@@ -829,6 +980,10 @@ export function LeavePage({
   useEffect(() => {
     if (lastSignalRef.current === scheduleSignal) return;
     lastSignalRef.current = scheduleSignal;
+    if (batchBusyRef.current) {
+      pendingSignalRef.current = true; // 批次進行中：等批次結束再重抓
+      return;
+    }
     loadSchedules();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scheduleSignal]);
@@ -1013,6 +1168,9 @@ export function LeavePage({
             onDeleteSchedule={handleDeleteSchedule}
             onCancelApprovedLeave={(l) => handleCancelLeave(l, true)}
             staffingByKey={staffingByKey}
+            batchPickKeys={batchPickKeys}
+            batchBusy={batchBusy}
+            onBatchApprove={handleBatchApprove}
           />
         )}
 

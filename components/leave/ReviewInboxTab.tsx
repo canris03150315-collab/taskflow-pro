@@ -58,6 +58,11 @@ interface ReviewInboxTabProps {
   onCancelApprovedLeave: (leave: LeaveRequest) => void;
   /** 待審單的「批准後人力」（鍵為 'leave:<id>'／'schedule:<id>'）；LeavePage 算好傳入 */
   staffingByKey: Record<string, StaffingResult>;
+  /** 目前人力足夠、可批次批准的單（pickBatchApprovable 的結果） */
+  batchPickKeys: Set<string>;
+  /** 批次批准進行中：鎖住批次鈕與所有單張批准／駁回鈕 */
+  batchBusy: boolean;
+  onBatchApprove: (keys: string[]) => void;
 }
 
 const btn =
@@ -167,6 +172,17 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
   }, [items, kind, leaveType, dept, q, statusView, handledKeys, reviewScope]);
 
   const shown = statusView === 'done' ? visible.slice(0, doneLimit) : visible;
+  // 批次候選：只算畫面上看得到（符合目前篩選）且仍待審的單
+  const batchKeys = useMemo(
+    () =>
+      statusView === 'pending'
+        ? visible
+            .filter((it) => isPendingItem(it) && props.batchPickKeys.has(it.key))
+            .map((it) => it.key)
+        : [],
+
+    [visible, statusView, props.batchPickKeys]
+  );
 
   // 分組：DEPT 範圍依申請人；ALL 範圍依部門
   const groups = useMemo(() => {
@@ -204,6 +220,22 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
           >
             已處理
           </button>
+          {batchKeys.length > 0 && (
+            <button
+              type="button"
+              data-testid="batch-approve"
+              disabled={props.batchBusy}
+              onClick={() => props.onBatchApprove(batchKeys)}
+              className={`${btn} ml-auto bg-white text-blue-700 border border-blue-300 hover:bg-blue-50 disabled:text-slate-400 disabled:border-slate-200`}
+            >
+              {props.batchBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Check className="w-4 h-4" aria-hidden="true" />
+              )}
+              批准人力足夠的 {batchKeys.length} 張
+            </button>
+          )}
         </div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="類型">
           {(
@@ -313,6 +345,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
                     onReject={props.onReject}
                     onCancelApproved={props.onCancelApprovedLeave}
                     staffing={props.staffingByKey[it.key]}
+                    locked={props.batchBusy}
                   />
                 </Fragment>
               ) : (
@@ -333,6 +366,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
                     onEdit={props.onEditSchedule}
                     onDelete={props.onDeleteSchedule}
                     staffing={props.staffingByKey[it.key]}
+                    locked={props.batchBusy}
                   />
                 </Fragment>
               )
@@ -447,6 +481,7 @@ function LeaveReviewCard({
   onReject,
   onCancelApproved,
   staffing,
+  locked,
 }: {
   leave: LeaveRequest;
   userName: string;
@@ -456,8 +491,10 @@ function LeaveReviewCard({
   onReject: (kind: 'leave' | 'schedule', id: string) => void;
   onCancelApproved: (l: LeaveRequest) => void;
   staffing?: StaffingResult;
+  locked: boolean;
 }) {
-  const [busy, runApprove] = useBusyAction(leave.status);
+  const [busyOwn, runApprove] = useBusyAction(leave.status);
+  const busy = busyOwn || locked;
   const type = LEAVE_TYPES.find((t) => t.value === normalizeLeaveType(leave.leave_type));
   const canApproveThis = reviewable && isPendingLeave(leave.status);
   const canCancelApproved = reviewable && leave.status === 'APPROVED';
@@ -568,6 +605,7 @@ function ScheduleReviewCard({
   onEdit,
   onDelete,
   staffing,
+  locked,
 }: {
   schedule: ScheduleRequest;
   userName: string;
@@ -579,8 +617,10 @@ function ScheduleReviewCard({
   onEdit: (s: ScheduleRequest) => void;
   onDelete: (s: ScheduleRequest) => void;
   staffing?: StaffingResult;
+  locked: boolean;
 }) {
-  const [busy, runApprove] = useBusyAction(schedule.status);
+  const [busyOwn, runApprove] = useBusyAction(schedule.status);
+  const busy = busyOwn || locked;
   const days = parseSelectedDays(schedule.selected_days);
   const canReview = reviewable && schedule.status === 'PENDING';
   const canManageApproved = reviewable && schedule.status === 'APPROVED';

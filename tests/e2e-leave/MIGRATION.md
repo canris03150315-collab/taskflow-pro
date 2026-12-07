@@ -302,3 +302,10 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 - 新 testid：`staffing-hint`（待審的請假卡與排休卡，日期行下一行；`data-state` 為 `ok`／`short`／`unmeasurable`／`unknown`；已處理的卡與已處理檢視沒有）。
 - 拿不到 `/api/users` 的審核者（只有 APPROVE_LEAVES 權限的一般員工）一律 `unknown`。
 - `leave-staffing.spec.ts`：st1 2 人部門→unmeasurable、批准鈕仍可點（排休卡同）；st2 5 人部門最少 4→同日已有人批准為 short（文字含日期與「只剩 3 人（需 4 人）」）、其他日子為 ok、批准後提示消失；st3 APPROVE_LEAVES 員工→unknown。
+
+### H5. D 批次批准
+
+- 新 testid：`batch-approve`（待審檢視工具列一顆，文字「批准人力足夠的 N 張」，N=0 不顯示；只算目前篩選下看得到的單）。確認視窗沿用 `confirm-dialog`／`confirm-ok`。
+- 批次進行中（`batchBusy`）鎖住批次鈕與所有單張批准／駁回鈕；進行中收到的排休推播延到批次結束後再重抓。
+- 後端對「已非待審」的請假批准回 **400**（「無法再次操作」），不是 409；批次把 409／404／這個 400 都算「略過」，其他錯誤（網路、403、500）立即停止。
+- `leave-batch.spec.ts`：bt1 三張其中一張人力不足→鈕顯示 2→視窗只列兩人→兩張 APPROVED、一張 PENDING；bt2 對話框開著時另一人先批准一張→略過 1、不報錯；bt3 其中一張回 500→前面已批准、該張與後面未處理、總結寫明；bt4 拿不到名單的審核者→沒有批次鈕。
