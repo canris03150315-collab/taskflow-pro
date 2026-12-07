@@ -296,3 +296,9 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 
 - 新 testid：`leave-resubmit`（我的假，已駁回請假列的「改期重送」鈕；CANCELLED／CONFLICT／待審／已批准列沒有）、`leave-resubmit-notice`（請假面板頂端的「上次被駁回：…」提示）。
 - `leave-resubmit.spec.ts`：rs1 駁回→面板帶入假別／原因／駁回原因／原日期→改期送出→新列 PENDING、舊列仍 REJECTED；rs2 原開始日已過→日期為空、送出鈕停用；rs3 待審與已批准列沒有此鈕。
+
+### H4. B 批准後人力
+
+- 新 testid：`staffing-hint`（待審的請假卡與排休卡，日期行下一行；`data-state` 為 `ok`／`short`／`unmeasurable`／`unknown`；已處理的卡與已處理檢視沒有）。
+- 拿不到 `/api/users` 的審核者（只有 APPROVE_LEAVES 權限的一般員工）一律 `unknown`。
+- `leave-staffing.spec.ts`：st1 2 人部門→unmeasurable、批准鈕仍可點（排休卡同）；st2 5 人部門最少 4→同日已有人批准為 short（文字含日期與「只剩 3 人（需 4 人）」）、其他日子為 ok、批准後提示消失；st3 APPROVE_LEAVES 員工→unknown。

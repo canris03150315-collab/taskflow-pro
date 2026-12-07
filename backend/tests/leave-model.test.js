@@ -527,3 +527,75 @@ describe('B：人力計算 isOffOnDate / evaluateApproval', () => {
     ]);
   });
 });
+
+describe('B：審核卡片文字與逐張評估', () => {
+  const mkUser = (id, dept = 'D', extra = {}) => ({ id, department: dept, ...extra });
+  const users = ['a', 'b', 'c', 'd', 'e'].map((id) => mkUser(id));
+  const leaveOf = (id, owner, start, end, status = 'PENDING') => ({
+    id,
+    user_id: owner,
+    department_id: 'D',
+    status,
+    start_date: start,
+    end_date: end,
+  });
+
+  it('formatStaffingHint 四種狀態的文字', () => {
+    expect(M.formatStaffingHint({ state: 'ok', headcount: 5, required: 3, days: [] })).toBe(
+      '批准後人力足夠'
+    );
+    expect(M.formatStaffingHint({ state: 'unknown', headcount: 0, required: 0, days: [] })).toBe(
+      '無法計算人力'
+    );
+    expect(
+      M.formatStaffingHint({ state: 'unmeasurable', headcount: 2, required: 3, days: [] })
+    ).toBe('本部門 2 人、規則要求最少 3 人，無法計算名額');
+    const day = (date, onDuty) => ({ date, onDuty, short: true });
+    expect(
+      M.formatStaffingHint({
+        state: 'short',
+        headcount: 5,
+        required: 3,
+        days: [day('2026-12-05', 2), day('2026-12-12', 2)],
+      })
+    ).toBe('批准後 12/5、12/12 只剩 2 人（需 3 人）');
+    expect(
+      M.formatStaffingHint({
+        state: 'short',
+        headcount: 5,
+        required: 3,
+        days: [
+          day('2026-12-05', 2),
+          day('2026-12-06', 2),
+          day('2026-12-07', 1),
+          day('2026-12-08', 2),
+          day('2026-12-09', 2),
+        ],
+      })
+    ).toBe('批准後 12/5、12/6、12/7 等 5 天 只剩 1 人（需 3 人）');
+  });
+
+  it('evaluateStaffingItem：用申請人現況部門；名單為空或規則未載入 → unknown；超過 92 天 → unknown', () => {
+    const item = {
+      key: 'leave:1',
+      kind: 'leave',
+      ownerId: 'a',
+      deptId: 'D',
+      leave: leaveOf('1', 'a', '2026-12-10', '2026-12-10'),
+    };
+    const ctx = { users, minByDept: { D: 3 }, leaves: [], schedules: [] };
+    expect(M.evaluateStaffingItem(item, ctx).state).toBe('ok');
+    expect(M.evaluateStaffingItem(item, { ...ctx, users: [] }).state).toBe('unknown');
+    expect(M.evaluateStaffingItem(item, { ...ctx, minByDept: {} }).state).toBe('unknown');
+    expect(M.evaluateStaffingItem(item, { ...ctx, minByDept: { D: null } }).state).toBe('unknown');
+    const long = { ...item, leave: leaveOf('1', 'a', '2026-01-01', '2026-12-31') };
+    expect(M.evaluateStaffingItem(long, ctx).state).toBe('unknown');
+    // 申請人現況部門為 E，單上部門 D：以現況為準（E 沒規則 → unknown）
+    const moved = users.map((u) => (u.id === 'a' ? { ...u, department: 'E' } : u));
+    expect(M.evaluateStaffingItem(item, { ...ctx, users: moved }).state).toBe('unknown');
+    // 申請人不在名單、單上部門為空 → unknown
+    expect(M.evaluateStaffingItem({ ...item, ownerId: 'zz', deptId: '' }, ctx).state).toBe(
+      'unknown'
+    );
+  });
+});

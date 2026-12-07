@@ -33,7 +33,12 @@ import {
   buildResubmitForm,
   toDateString,
   isActiveUser,
+  isPendingLeave,
   isOffOnDate,
+  evaluateStaffingItem,
+  requesterDept,
+  StaffingResult,
+  StaffingItem,
 } from './leaveModel';
 import { MyLeaveTab } from './MyLeaveTab';
 import { ReviewInboxTab } from './ReviewInboxTab';
@@ -289,6 +294,65 @@ export function LeavePage({
       return false;
     }
   };
+
+  // ---- 批准後人力（審核卡片的 staffing-hint）----
+  // 只有 BOSS／MANAGER／SUPERVISOR 拿得到 /api/users；拿不到名單的審核者一律「無法計算人力」
+  const canListUsers = ['BOSS', 'MANAGER', 'SUPERVISOR'].includes(currentUser.role);
+  // 各部門最少在職人數：對待審單出現的部門各抓一次；失敗或未載入視為未知
+  const [rulesByDept, setRulesByDept] = useState<Record<string, number | null>>({});
+  const rulesRequestedRef = useRef<Set<string>>(new Set());
+  const pendingItems = useMemo<StaffingItem[]>(() => {
+    const out: StaffingItem[] = [];
+    for (const l of leaves) {
+      if (!isPendingLeave(l.status) || !canReviewItem(l.user_id)) continue;
+      out.push({
+        key: `leave:${l.id}`,
+        kind: 'leave',
+        ownerId: l.user_id,
+        deptId: l.department_id,
+        leave: l,
+      });
+    }
+    for (const s of schedules) {
+      if (s.status !== 'PENDING' || !canReviewItem(s.user_id)) continue;
+      out.push({
+        key: `schedule:${s.id}`,
+        kind: 'schedule',
+        ownerId: s.user_id,
+        deptId: s.department_id,
+        schedule: s,
+      });
+    }
+    return out;
+  }, [leaves, schedules, canReviewItem]);
+  const staffingUsers = useMemo(() => (canListUsers ? users : []), [canListUsers, users]);
+  useEffect(() => {
+    if (!canApprove || !canListUsers) return;
+    const depts = new Set<string>();
+    for (const it of pendingItems) {
+      const d = requesterDept(it.ownerId, it.deptId, staffingUsers);
+      if (d) depts.add(d);
+    }
+    depts.forEach((d) => {
+      if (rulesRequestedRef.current.has(d)) return;
+      rulesRequestedRef.current.add(d);
+      api.schedules
+        .getRules(d)
+        .then((r) =>
+          setRulesByDept((prev) => ({
+            ...prev,
+            [d]: typeof r?.min_on_duty_staff === 'number' ? r.min_on_duty_staff : null,
+          }))
+        )
+        .catch(() => setRulesByDept((prev) => ({ ...prev, [d]: null })));
+    });
+  }, [pendingItems, staffingUsers, canApprove, canListUsers]);
+  const staffingByKey = useMemo(() => {
+    const out: Record<string, StaffingResult> = {};
+    const ctx = { users: staffingUsers, minByDept: rulesByDept, leaves, schedules };
+    for (const it of pendingItems) out[it.key] = evaluateStaffingItem(it, ctx);
+    return out;
+  }, [pendingItems, staffingUsers, rulesByDept, leaves, schedules]);
 
   // 駁回小視窗（請假與排休共用）
   const openRejectModal = (kind: 'leave' | 'schedule', id: string) => {
@@ -670,6 +734,8 @@ export function LeavePage({
       // 只有 BOSS／MANAGER 可選部門；其他人一律存自己部門（後端權限同此）
       await api.schedules.updateRules(ruleTargetDept, rulesDraft);
       setRulesForm(rulesDraft);
+      rulesRequestedRef.current.delete(ruleTargetDept);
+      setRulesByDept((prev) => ({ ...prev, [ruleTargetDept]: rulesDraft.min_on_duty_staff }));
       if (ruleTargetDept === currentUser.department) setOwnDeadline(rulesDraft.submission_deadline);
       toast.success('規則設定已保存');
       setShowRulesModal(false);
@@ -946,6 +1012,7 @@ export function LeavePage({
             onEditSchedule={handleEditSchedule}
             onDeleteSchedule={handleDeleteSchedule}
             onCancelApprovedLeave={(l) => handleCancelLeave(l, true)}
+            staffingByKey={staffingByKey}
           />
         )}
 

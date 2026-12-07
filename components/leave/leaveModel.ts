@@ -627,3 +627,74 @@ export const evaluateApproval = (input: EvaluateApprovalInput): StaffingResult =
     days,
   };
 };
+
+/** 收件匣的一張待審單（請假或排休）；D 的批次與 B 的人力提示共用 */
+export interface StaffingItem {
+  key: string; // 'leave:<id>' | 'schedule:<id>'
+  kind: 'leave' | 'schedule';
+  ownerId: string;
+  /** 單上記錄的部門（取不到申請人現況部門時才用） */
+  deptId: string;
+  leave?: LeaveRequest;
+  schedule?: ScheduleRequest;
+}
+
+export interface StaffingContext {
+  /** 名單；拿不到名單的人（沒有 /api/users 權限）傳空陣列 → 一律 unknown */
+  users: (User & { is_active?: boolean })[];
+  /** 各部門的最少在職人數；沒載入／載入失敗＝沒有這個鍵或 null */
+  minByDept: Record<string, number | null | undefined>;
+  leaves: LeaveRequest[];
+  schedules: ScheduleRequest[];
+}
+
+/** 申請人部門：優先用 users 現況，取不到再用單上的 department_id；都空回 '' */
+export const requesterDept = (
+  ownerId: string,
+  fallbackDept: string,
+  users: { id: string; department: string }[]
+): string => users.find((u) => u.id === ownerId)?.department || fallbackDept || '';
+
+export const evaluateStaffingItem = (
+  item: StaffingItem,
+  ctx: StaffingContext,
+  extraOff: { userId: string; dates: string[] }[] = []
+): StaffingResult => {
+  const dept = requesterDept(item.ownerId, item.deptId, ctx.users);
+  let dates: string[] | null = null;
+  if (item.kind === 'leave' && item.leave) {
+    dates = expandDateRange(item.leave.start_date, item.leave.end_date);
+  } else if (item.kind === 'schedule' && item.schedule) {
+    dates = scheduleDateList(item.schedule);
+  }
+  return evaluateApproval({
+    members: dept ? ctx.users.filter((u) => u.department === dept) : [],
+    minOnDuty: dept ? ctx.minByDept[dept] : undefined,
+    leaves: ctx.leaves,
+    schedules: ctx.schedules,
+    requesterId: item.ownerId,
+    dates: dates || [],
+    extraOff,
+  });
+};
+
+/** 審核卡片「批准後人力」那一行的文字（不能只靠顏色表達） */
+export const formatStaffingHint = (r: StaffingResult): string => {
+  if (r.state === 'ok') return '批准後人力足夠';
+  if (r.state === 'unmeasurable') {
+    return `本部門 ${r.headcount} 人、規則要求最少 ${r.required} 人，無法計算名額`;
+  }
+  if (r.state === 'short') {
+    const shortDays = r.days.filter((d) => d.short);
+    const least = Math.min(...shortDays.map((d) => d.onDuty));
+    const when =
+      shortDays.length > 3
+        ? `${shortDays
+            .slice(0, 3)
+            .map((d) => formatMd(d.date))
+            .join('、')} 等 ${shortDays.length} 天`
+        : shortDays.map((d) => formatMd(d.date)).join('、');
+    return `批准後 ${when} 只剩 ${least} 人（需 ${r.required} 人）`;
+  }
+  return '無法計算人力';
+};

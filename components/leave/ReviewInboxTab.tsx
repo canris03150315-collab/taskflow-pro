@@ -14,6 +14,8 @@ import {
   formatScheduleMonth,
   formatDayList,
   yearMonthKey,
+  StaffingResult,
+  formatStaffingHint,
 } from './leaveModel';
 import { StatusChip } from './parts/StatusChip';
 import { CardMenu, MenuItem } from './parts/CardMenu';
@@ -54,6 +56,8 @@ interface ReviewInboxTabProps {
   onEditSchedule: (schedule: ScheduleRequest) => void;
   onDeleteSchedule: (schedule: ScheduleRequest) => void;
   onCancelApprovedLeave: (leave: LeaveRequest) => void;
+  /** 待審單的「批准後人力」（鍵為 'leave:<id>'／'schedule:<id>'）；LeavePage 算好傳入 */
+  staffingByKey: Record<string, StaffingResult>;
 }
 
 const btn =
@@ -308,6 +312,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
                     onApprove={props.onApproveLeave}
                     onReject={props.onReject}
                     onCancelApproved={props.onCancelApprovedLeave}
+                    staffing={props.staffingByKey[it.key]}
                   />
                 </Fragment>
               ) : (
@@ -327,6 +332,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
                     onReject={props.onReject}
                     onEdit={props.onEditSchedule}
                     onDelete={props.onDeleteSchedule}
+                    staffing={props.staffingByKey[it.key]}
                   />
                 </Fragment>
               )
@@ -372,6 +378,21 @@ function useBusyAction(status: string): [boolean, (run: () => Promise<boolean | 
 }
 
 /** ≥640px 才顯示、純顯示的迷你月曆條：整個月每天一格，排休日塗色（無文字、不可點） */
+/** 批准後人力提示：要有文字，不能只靠顏色 */
+function StaffingHint({ result }: { result: StaffingResult }) {
+  const tone =
+    result.state === 'ok'
+      ? 'text-green-700'
+      : result.state === 'short'
+        ? 'text-orange-700 font-bold'
+        : 'text-slate-500';
+  return (
+    <p data-testid="staffing-hint" data-state={result.state} className={`text-xs ${tone}`}>
+      {formatStaffingHint(result)}
+    </p>
+  );
+}
+
 function MiniMonthStrip({ year, month, days }: { year: number; month: number; days: number[] }) {
   const n = getDaysInMonth(year, month);
   return (
@@ -425,6 +446,7 @@ function LeaveReviewCard({
   onApprove,
   onReject,
   onCancelApproved,
+  staffing,
 }: {
   leave: LeaveRequest;
   userName: string;
@@ -433,6 +455,7 @@ function LeaveReviewCard({
   onApprove: (l: LeaveRequest) => Promise<boolean | void>;
   onReject: (kind: 'leave' | 'schedule', id: string) => void;
   onCancelApproved: (l: LeaveRequest) => void;
+  staffing?: StaffingResult;
 }) {
   const [busy, runApprove] = useBusyAction(leave.status);
   const type = LEAVE_TYPES.find((t) => t.value === normalizeLeaveType(leave.leave_type));
@@ -477,6 +500,7 @@ function LeaveReviewCard({
         <span className="whitespace-nowrap">{leave.days} 天</span>
         {leave.reason && <span className="text-slate-500 ml-3">{leave.reason}</span>}
       </p>
+      {canApproveThis && staffing && <StaffingHint result={staffing} />}
       {conflict && (
         <div className="p-3 bg-orange-50 border border-orange-200 rounded-lg text-sm text-orange-800">
           <p className="font-bold">與本人另一張假單重疊</p>
@@ -543,6 +567,7 @@ function ScheduleReviewCard({
   onReject,
   onEdit,
   onDelete,
+  staffing,
 }: {
   schedule: ScheduleRequest;
   userName: string;
@@ -553,6 +578,7 @@ function ScheduleReviewCard({
   onReject: (kind: 'leave' | 'schedule', id: string) => void;
   onEdit: (s: ScheduleRequest) => void;
   onDelete: (s: ScheduleRequest) => void;
+  staffing?: StaffingResult;
 }) {
   const [busy, runApprove] = useBusyAction(schedule.status);
   const days = parseSelectedDays(schedule.selected_days);
@@ -600,6 +626,7 @@ function ScheduleReviewCard({
           </span>
         )}
       </p>
+      {canReview && staffing && <StaffingHint result={staffing} />}
       <MiniMonthStrip year={schedule.year} month={schedule.month} days={days} />
       {schedule.has_conflict === 1 && schedule.conflict_details && (
         <div className="p-3 bg-orange-50 border border-orange-200 rounded-lg">
