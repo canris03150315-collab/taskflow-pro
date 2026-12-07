@@ -604,6 +604,22 @@ export function LeavePage({
     }
   };
 
+  // 摘要卡的「建議每月 N 號前提交」用本人部門的規則，不跟著班表分頁的部門選單走
+  const [ownDeadline, setOwnDeadline] = useState(25);
+  useEffect(() => {
+    if (!currentUser.department) return;
+    let alive = true;
+    api.schedules
+      .getRules(currentUser.department)
+      .then((r: any) => {
+        if (alive && r?.submission_deadline) setOwnDeadline(r.submission_deadline);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [currentUser.id, currentUser.department]);
+
   // Load schedule rules
   const loadScheduleRules = async (deptId?: string) => {
     const targetDept = deptId || selectedDepartment || currentUser.department;
@@ -631,6 +647,7 @@ export function LeavePage({
       // 只有 BOSS／MANAGER 可選部門；其他人一律存自己部門（後端權限同此）
       await api.schedules.updateRules(ruleTargetDept, rulesDraft);
       setRulesForm(rulesDraft);
+      if (ruleTargetDept === currentUser.department) setOwnDeadline(rulesDraft.submission_deadline);
       toast.success('規則設定已保存');
       setShowRulesModal(false);
     } catch (error: any) {
@@ -878,7 +895,7 @@ export function LeavePage({
             canApprove={canApprove}
             canReviewItem={canReviewItem}
             scheduleMonth={getNextMonth()}
-            submissionDeadline={rulesForm.submission_deadline}
+            submissionDeadline={ownDeadline}
             newResultKeys={newResultKeys}
             onOpenApply={openApply}
             onOpenSchedule={openSubmitPicker}
