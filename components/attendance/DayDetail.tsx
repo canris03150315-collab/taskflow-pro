@@ -41,6 +41,8 @@ interface DayDetailProps {
   canManual: boolean;
   /** 只有 BOSS：編輯 */
   canEdit: boolean;
+  /** 主管不能處理自己的紀錄：不顯示補登與刪除（後端也會擋） */
+  blockedUserId?: string;
   /** 外層「匯出 Excel」按下時取目前畫面上（含篩選）的匯出列 */
   exportRef: MutableRefObject<(() => Record<string, string | number>[]) | null>;
 }
@@ -85,6 +87,7 @@ export function DayDetail({
   getDeptName,
   canManual,
   canEdit,
+  blockedUserId,
   exportRef,
 }: DayDetailProps) {
   const toast = useToast();
@@ -518,7 +521,7 @@ export function DayDetail({
                       </span>
                     </div>
 
-                    {row.pending && firstPending && canManual && (
+                    {row.pending && firstPending && canManual && row.userId !== blockedUserId && (
                       <button
                         type="button"
                         data-testid={`att-resolve-btn-${firstPending.id}`}
@@ -594,7 +597,7 @@ export function DayDetail({
                               </span>
                             )}
                             <div className="flex gap-2">
-                              {s.pending && canManual && (
+                              {s.pending && canManual && row.userId !== blockedUserId && (
                                 <button
                                   type="button"
                                   data-testid={`att-day-shift-resolve-${s.id}`}
@@ -614,7 +617,7 @@ export function DayDetail({
                                   編輯
                                 </button>
                               )}
-                              {canManual && (
+                              {canManual && row.userId !== blockedUserId && (
                                 <button
                                   type="button"
                                   data-testid={`att-delete-btn-${s.id}`}

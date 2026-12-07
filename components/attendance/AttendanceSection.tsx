@@ -40,6 +40,7 @@ export function AttendanceSection({
   const canSetRules = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
   const canManual = !isEmployee;
   const canEdit = currentUser.role === Role.BOSS;
+  const blockedUserId = currentUser.role === Role.SUPERVISOR ? currentUser.id : undefined;
   const active: AttendanceSubTab = isEmployee ? 'detail' : subTab;
 
   const tabs: { key: AttendanceSubTab; label: string }[] = [
@@ -84,6 +85,7 @@ export function AttendanceSection({
             reloadKey={reloadKey}
             getDeptName={getDeptName}
             canResolve={canManual}
+            blockedUserId={blockedUserId}
             canSetRules={canSetRules}
           />
         ) : (
@@ -95,6 +97,7 @@ export function AttendanceSection({
             getDeptName={getDeptName}
             canManual={canManual}
             canEdit={canEdit}
+            blockedUserId={blockedUserId}
             exportRef={exportRef}
           />
         )}

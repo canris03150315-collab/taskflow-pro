@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { User, Task, Announcement, Report, TaskStatus, Role, DepartmentDef } from '../types';
 import { DailyRoutineWidget } from './DailyRoutineWidget';
 import { AttendanceWidget } from './AttendanceWidget';
@@ -32,6 +32,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const toast = useToast();
   const [isAccepting, setIsAccepting] = useState<string | null>(null);
+  // 打卡是員工每天最常按的鈕：手機（單欄）時放在最上面，桌面（三欄）維持在右欄。只掛載一份，避免重複請求與重複 testid。
+  const [isWide, setIsWide] = useState(
+    () => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setIsWide(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [isMarkingRead, setIsMarkingRead] = useState<string | null>(null);
 
   const isBoss = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
@@ -279,6 +289,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </div>
 
+      {!isWide && <AttendanceWidget currentUser={currentUser} />}
+
       {/* Main Content - 移動端優化間距 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 md:gap-4 lg:gap-8">
         {/* Left Column: Routine & Tasks (2/3 width) */}
@@ -430,7 +442,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Right Column: Attendance & Alerts & Activity (1/3 width) */}
         <div className="space-y-4 md:space-y-8">
           {/* 0. Attendance Clock */}
-          <AttendanceWidget currentUser={currentUser} />
+          {isWide && <AttendanceWidget currentUser={currentUser} />}
 
           {/* 1. Announcements */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">

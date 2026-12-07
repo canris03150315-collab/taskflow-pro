@@ -30,6 +30,8 @@ interface TodayBoardProps {
   getDeptName: (deptId: string) => string;
   /** BOSS／MANAGER／SUPERVISOR 才有補登下班鈕 */
   canResolve: boolean;
+  /** 主管不能處理自己的紀錄：不顯示補登入口（後端也會擋） */
+  blockedUserId?: string;
   /** 只有 BOSS／MANAGER 能設定上班時間 */
   canSetRules: boolean;
 }
@@ -49,6 +51,7 @@ export function TodayBoard({
   reloadKey,
   getDeptName,
   canResolve,
+  blockedUserId,
   canSetRules,
 }: TodayBoardProps) {
   const [data, setData] = useState<TodayResponse | null>(null);
@@ -188,16 +191,19 @@ export function TodayBoard({
               {fmtHm(row.firstClockInAt, data?.date)}
             </span>
           </div>
-          {row.state === 'MISSING' && row.missingRecordId && canResolve && (
-            <button
-              type="button"
-              data-testid={`att-row-resolve-${row.userId}`}
-              onClick={() => openResolveForRow(row)}
-              className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600"
-            >
-              補登下班
-            </button>
-          )}
+          {row.state === 'MISSING' &&
+            row.missingRecordId &&
+            canResolve &&
+            row.userId !== blockedUserId && (
+              <button
+                type="button"
+                data-testid={`att-row-resolve-${row.userId}`}
+                onClick={() => openResolveForRow(row)}
+                className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600"
+              >
+                補登下班
+              </button>
+            )}
         </div>
       </li>
     );
@@ -362,7 +368,7 @@ export function TodayBoard({
                     上班
                   </span>
                 </span>
-                {canResolve && (
+                {canResolve && f.userId !== blockedUserId && (
                   <button
                     type="button"
                     data-testid={`att-resolve-btn-${f.recordId}`}
