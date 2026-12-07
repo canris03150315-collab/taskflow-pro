@@ -113,36 +113,84 @@ router.get('/', authenticateToken, async (req, res) => {
     }
 });
 
+// 目前「上班中」的紀錄：未簽退且不是待補登（待補登＝13 小時以上，不算上班中）
+const openRecordsOf = (raw, userId) =>
+    raw.prepare('SELECT * FROM attendance_records WHERE user_id = ? AND clock_out IS NULL ORDER BY clock_in DESC').all(userId)
+        .filter((r) => !calc.isPendingFix(r, Date.now()));
+
+// 員工自己把「上一班」標成忘了簽退時，在交易裡丟這個以整個放棄
+const SELF_FLAG_ABORT = { abort: true };
+
 router.post('/clock-in', authenticateToken, async (req, res) => {
     try {
         const db = req.db;
         const currentUser = req.user;
-        const { location_lat, location_lng, location_address, is_offline = false, client_timestamp } = req.body;
-        
+        const { location_lat, location_lng, location_address, is_offline = false, client_timestamp, forgotPrevious } = req.body;
+
         const today = getTaiwanToday();
         console.log(`[Attendance V37.3] Clock-in attempt by ${currentUser.name} (${currentUser.id}) for date ${today}`);
 
         // 先標記殘留（可能忘記簽退）紀錄，解開死鎖（見 flagStaleOpenRecords 註解）
         await flagStaleOpenRecords(db, currentUser.id);
 
-        const activeRecord = await dbCall(db, 'get',
-            'SELECT id FROM attendance_records WHERE user_id = ? AND clock_out IS NULL AND date = ? ORDER BY clock_in DESC LIMIT 1',
-            [currentUser.id, today]
-        );
-
-        if (activeRecord) {
-            console.log(`[Attendance V37.3] Already clocked in today for ${currentUser.name}`);
-            return res.status(400).json({ success: false, error: '今日已打卡，請先簽退' });
-        }
+        const raw = attendanceStore.getRawDb(db);
+        // 不限日期：只要有任何「上班中」的紀錄（含昨天開卡、未滿 13 小時的跨午夜班）
+        const opens = openRecordsOf(raw, currentUser.id);
 
         const id = 'att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
         const clockInTime = client_timestamp ? new Date(client_timestamp) : new Date();
-        
+        const insertSql = "INSERT INTO attendance_records (id, user_id, date, clock_in, status, location_lat, location_lng, location_address, is_offline) VALUES (?, ?, ?, ?, 'ONLINE', ?, ?, ?, ?)";
+        const insertParams = [id, currentUser.id, today, clockInTime.toISOString(), location_lat || null, location_lng || null, location_address || '', is_offline ? 1 : 0];
+
+        if (opens.length > 0 && forgotPrevious === true) {
+            // 「上一班忘了打下班」：同步交易 ①把上一筆（全部未簽退者）標成待補登 ②開新的一班。
+            // better-sqlite3 的交易只接受同步函式；任何一筆沒改到（changes≠1，例如別台裝置剛簽退）就整個放棄。
+            const flagStmt = raw.prepare(
+                "UPDATE attendance_records SET clock_out = clock_in, duration_minutes = 0, status = 'OFFLINE', clockout_missing = 1 WHERE id = ? AND clock_out IS NULL"
+            );
+            const insStmt = raw.prepare(insertSql);
+            let aborted = false;
+            try {
+                raw.transaction(() => {
+                    for (const o of opens) {
+                        if (flagStmt.run(o.id).changes !== 1) throw SELF_FLAG_ABORT;
+                    }
+                    insStmt.run(...insertParams);
+                })();
+            } catch (txErr) {
+                if (txErr !== SELF_FLAG_ABORT) throw txErr;
+                aborted = true;
+            }
+            if (aborted) {
+                const current = openRecordsOf(raw, currentUser.id)[0] || null;
+                return res.json({ success: true, message: '狀態已變更，請確認目前打卡狀態', forgotPreviousAborted: true, alreadyClockedIn: Boolean(current), record: current });
+            }
+            attendanceStore.audit(db, currentUser, 'ATTENDANCE_SELF_FLAG', {
+                userId: currentUser.id,
+                flaggedRecordIds: opens.map((o) => o.id),
+                before: opens.map((o) => attendanceStore.snapshot(o)),
+                newRecordId: id,
+                date: today,
+                reason: 'forgotPrevious',
+            });
+            return res.json({
+                success: true,
+                message: '打卡成功',
+                forgotPrevious: true,
+                flaggedRecordIds: opens.map((o) => o.id),
+                record: { id, user_id: currentUser.id, date: today, clock_in: clockInTime.toISOString(), status: 'ONLINE' }
+            });
+        }
+
+        if (opens.length > 0) {
+            // 冪等：已在上班中就回 200，不新增（舊版前端收到會照常顯示上班中）
+            console.log(`[Attendance V37.3] Already clocked in for ${currentUser.name}`);
+            return res.json({ success: true, alreadyClockedIn: true, message: '你已經上班打卡了', record: opens[0] });
+        }
+
         // 同步寫入（錯誤同步拋出，由下方 try/catch 回 500）
-        attendanceStore.getRawDb(db).prepare(
-            "INSERT INTO attendance_records (id, user_id, date, clock_in, status, location_lat, location_lng, location_address, is_offline) VALUES (?, ?, ?, ?, 'ONLINE', ?, ?, ?, ?)"
-        ).run(id, currentUser.id, today, clockInTime.toISOString(), location_lat || null, location_lng || null, location_address || '', is_offline ? 1 : 0);
-        
+        raw.prepare(insertSql).run(...insertParams);
+
         console.log(`[Attendance V37.3] Clock-in success for ${currentUser.name}`);
         res.json({
             success: true,
@@ -231,15 +279,20 @@ router.get('/status', authenticateToken, async (req, res) => {
         // 否則舊的未簽退紀錄會讓前端永遠顯示「工作中 已上 N 小時」且無法打卡
         await flagStaleOpenRecords(db, currentUser.id);
 
-        let record = await dbCall(db, 'get',
-            'SELECT * FROM attendance_records WHERE user_id = ? AND date = ? ORDER BY clock_in DESC LIMIT 1',
-            [currentUser.id, today]
-        );
-        
+        // 先找任何「上班中」的紀錄（含昨天開卡、尚未簽退的跨午夜班），再找今天最新一筆
+        const raw = attendanceStore.getRawDb(db);
+        let record = openRecordsOf(raw, currentUser.id)[0] || null;
+        if (!record) {
+            record = await dbCall(db, 'get',
+                'SELECT * FROM attendance_records WHERE user_id = ? AND date = ? ORDER BY clock_in DESC LIMIT 1',
+                [currentUser.id, today]
+            );
+        }
+
         let status = 'NOT_CLOCKED_IN';
         let canClockIn = true;
         let canClockOut = false;
-        
+
         if (record) {
             if (!record.clock_out) {
                 status = 'CLOCKED_IN';
@@ -250,19 +303,8 @@ router.get('/status', authenticateToken, async (req, res) => {
                 canClockIn = true;
                 canClockOut = false;
             }
-        } else {
-            const openRecord = await dbCall(db, 'get',
-                'SELECT * FROM attendance_records WHERE user_id = ? AND clock_out IS NULL ORDER BY clock_in DESC LIMIT 1',
-                [currentUser.id]
-            );
-            if (openRecord) {
-                record = openRecord;
-                status = 'CLOCKED_IN';
-                canClockIn = false;
-                canClockOut = true;
-            }
         }
-        
+
         // 週日起算（維持現行行為），以營業日計算、不受容器時區影響
         const weekStartStr = calc.weekStartSunday(today);
         
@@ -373,6 +415,220 @@ router.post('/:id/resolve', authenticateToken, (req, res) => {
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// GET /today - 今日出勤總覽（唯讀）。BOSS／MANAGER 全部（可帶 ?department=）；
+// SUPERVISOR 只回自己部門；EMPLOYEE 403。判定全在 attendance-calc.buildRoster。
+// ---------------------------------------------------------------------------
+router.get('/today', authenticateToken, (req, res) => {
+  try {
+    const currentUser = req.user;
+    if (currentUser.role !== 'BOSS' && currentUser.role !== 'MANAGER' && currentUser.role !== 'SUPERVISOR') {
+      return res.status(403).json({ success: false, error: '權限不足' });
+    }
+    const raw = attendanceStore.getRawDb(req.db);
+    const nowMs = Date.now();
+    const today = calc.bizToday(nowMs);
+
+    let dept = null; // null＝不限部門
+    if (currentUser.role === 'SUPERVISOR') dept = currentUser.department || '';
+    else if (typeof req.query.department === 'string' && req.query.department) dept = req.query.department;
+
+    const users = dept === null ? raw.prepare('SELECT * FROM users').all() : dept === '' ? [] : raw.prepare('SELECT * FROM users WHERE department = ?').all(dept);
+    const rosterUsers = users.map((u) => ({
+      id: u.id,
+      name: u.name,
+      department: u.department,
+      role: u.role,
+      is_active: u.is_active,
+      exclude_from_attendance: u.exclude_from_attendance,
+    }));
+
+    // 今天的紀錄，加上近 30 天內「待補登或未簽退」的候選（再由 isPendingFix 過濾，不依賴當事人有沒有再開 app）
+    const records = raw
+      .prepare('SELECT * FROM attendance_records WHERE date = ? OR ((clockout_missing = 1 OR clock_out IS NULL) AND date >= ?)')
+      .all(today, calc.addDaysStr(today, -30));
+    const leaves = raw
+      .prepare("SELECT * FROM leave_requests WHERE status = 'APPROVED' AND start_date <= ? AND end_date >= ?")
+      .all(today, today);
+    const schedules = raw
+      .prepare("SELECT * FROM schedules WHERE status = 'APPROVED' AND year = ? AND month = ?")
+      .all(Number(today.slice(0, 4)), Number(today.slice(5, 7)));
+
+    const allRules = attendanceStore.getShiftRules(raw);
+    const rules = {};
+    for (const r of allRules) {
+      if (dept === null || r.departmentId === dept) rules[r.departmentId] = { startTime: r.startTime, graceMinutes: r.graceMinutes };
+    }
+
+    const roster = calc.buildRoster({ users: rosterUsers, records, leaves, schedules, rules, nowMs });
+    const deptOf = new Map(rosterUsers.map((u) => [u.id, u.department || '']));
+    res.json({
+      success: true,
+      date: roster.date,
+      nowIso: new Date(nowMs).toISOString(),
+      summary: roster.summary,
+      rows: roster.rows,
+      pendingFixes: roster.pendingFixes.map((p) => ({
+        recordId: p.recordId,
+        userId: p.userId,
+        name: p.name,
+        department: deptOf.get(p.userId) || '',
+        date: p.date,
+        clockIn: p.clockIn,
+        clockInAt: p.clockInMs === null ? null : new Date(p.clockInMs).toISOString(),
+      })),
+      rules,
+    });
+  } catch (error) {
+    console.error('[Attendance] today error:', error.message);
+    res.status(500).json({ success: false, error: '取得今日出勤失敗' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /days?from&to&department&userId - 一人一天一列（唯讀）。
+// 權限與範圍同既有 GET /（EMPLOYEE 只看自己，其餘看全部）。預設近 30 天、最長 93 天。
+// ---------------------------------------------------------------------------
+router.get('/days', authenticateToken, (req, res) => {
+  try {
+    const currentUser = req.user;
+    const raw = attendanceStore.getRawDb(req.db);
+    const nowMs = Date.now();
+    const today = calc.bizToday(nowMs);
+    const to = typeof req.query.to === 'string' && req.query.to ? req.query.to : today;
+    const from = typeof req.query.from === 'string' && req.query.from ? req.query.from : calc.addDaysStr(to, -29);
+    if (!calc.isValidDateStr(from) || !calc.isValidDateStr(to)) {
+      return res.status(400).json({ success: false, error: '日期格式需為 YYYY-MM-DD' });
+    }
+    if (from > to) return res.status(400).json({ success: false, error: '起日不能晚於迄日' });
+    const span = Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000) + 1;
+    if (span > 93) return res.status(400).json({ success: false, error: '查詢區間最長 93 天' });
+
+    const userId = currentUser.role === 'EMPLOYEE' ? currentUser.id : (typeof req.query.userId === 'string' && req.query.userId ? req.query.userId : null);
+    const department = currentUser.role !== 'EMPLOYEE' && typeof req.query.department === 'string' && req.query.department ? req.query.department : null;
+
+    const users = new Map(raw.prepare('SELECT * FROM users').all().map((u) => [u.id, u]));
+    let records = userId
+      ? raw.prepare('SELECT * FROM attendance_records WHERE date >= ? AND date <= ? AND user_id = ?').all(from, to, userId)
+      : raw.prepare('SELECT * FROM attendance_records WHERE date >= ? AND date <= ?').all(from, to);
+    if (department) records = records.filter((r) => users.get(r.user_id) && users.get(r.user_id).department === department);
+
+    const rules = {};
+    for (const r of attendanceStore.getShiftRules(raw)) rules[r.departmentId] = r;
+    const leaves = raw
+      .prepare("SELECT * FROM leave_requests WHERE status = 'APPROVED' AND start_date <= ? AND end_date >= ?")
+      .all(to, from);
+    const isHalfLeave = (uid, date) =>
+      leaves.some(
+        (l) =>
+          l.user_id === uid &&
+          l.start_date <= date &&
+          date <= l.end_date &&
+          ((l.start_date === date && l.start_period && l.start_period !== 'FULL') ||
+            (l.end_date === date && l.end_period && l.end_period !== 'FULL'))
+      );
+
+    const groups = calc.groupUserDays(records, nowMs);
+    const rows = groups.map((g) => {
+      const u = users.get(g.userId);
+      const rule = u ? rules[u.department] : null;
+      const half = isHalfLeave(g.userId, g.date);
+      let late = null;
+      let lateMinutes = null;
+      if (rule && !half && g.firstInMs !== null && calc.bizDate(g.firstInMs) === g.date) {
+        late = calc.isLate(g.firstInMs, rule);
+        lateMinutes = late ? calc.lateMinutes(g.firstInMs, rule) : null;
+      }
+      return {
+        userId: g.userId,
+        name: u ? u.name : null,
+        department: u ? u.department || '' : '',
+        date: g.date,
+        firstClockIn: g.firstClockIn,
+        lastClockOut: g.lastClockOut,
+        minutes: g.minutes,
+        working: g.working,
+        done: g.done,
+        pending: g.pending,
+        pendingCount: g.pendingCount,
+        manualCount: g.manualCount,
+        hasManual: g.hasManual,
+        mismatch: g.mismatch,
+        timeError: g.timeError,
+        late,
+        lateMinutes,
+        halfLeave: half,
+        shifts: g.shifts.map((x) => ({
+          id: x.id,
+          clockIn: x.clockIn,
+          clockOut: x.clockOut,
+          minutes: x.minutes,
+          open: x.open,
+          pending: x.pending,
+          manual: x.manual,
+          mismatch: x.mismatch,
+          timeError: x.timeError,
+        })),
+      };
+    });
+    rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.userId < b.userId ? -1 : 1));
+
+    // 數字（計畫 4.5）：出勤天數＝依日期去重且至少一筆非待補登；總工時與平均工時排除待補登
+    const tally = (list) => {
+      const attended = list.filter((r) => r.done || r.working);
+      const doneDays = list.filter((r) => r.done);
+      const totalMinutes = list.reduce((n, r) => n + r.minutes, 0);
+      return {
+        attendanceDays: attended.length,
+        totalMinutes,
+        avgMinutes: doneDays.length ? Math.round(totalMinutes / doneDays.length) : 0,
+        pendingCount: list.reduce((n, r) => n + r.pendingCount, 0),
+        manualCount: list.reduce((n, r) => n + r.manualCount, 0),
+        lateCount: list.filter((r) => r.late === true).length,
+      };
+    };
+    const byUser = {};
+    for (const r of rows) (byUser[r.userId] = byUser[r.userId] || []).push(r);
+    const perUser = {};
+    for (const k of Object.keys(byUser)) perUser[k] = tally(byUser[k]);
+
+    res.json({ success: true, from, to, rows, summary: tally(rows), byUser: perUser });
+  } catch (error) {
+    console.error('[Attendance] days error:', error.message);
+    res.status(500).json({ success: false, error: '取得出勤明細失敗' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PATCH /:id/location - 員工打卡後在背景補上位置。只有紀錄本人、只限今天或昨天的紀錄、
+// 座標範圍檢查；只在該筆原本沒有座標時寫入，不覆蓋。
+// ---------------------------------------------------------------------------
+router.patch('/:id/location', authenticateToken, (req, res) => {
+  try {
+    const currentUser = req.user;
+    const raw = attendanceStore.getRawDb(req.db);
+    const rec = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(req.params.id);
+    if (!rec) return res.status(404).json({ success: false, error: '記錄不存在' });
+    if (rec.user_id !== currentUser.id) return res.status(403).json({ success: false, error: '只能更新自己的打卡位置' });
+    const today = getTaiwanToday();
+    if (rec.date !== today && rec.date !== calc.addDaysStr(today, -1)) {
+      return res.status(400).json({ success: false, error: '只能補今天或昨天的打卡位置' });
+    }
+    const { lat, lng, address } = req.body || {};
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({ success: false, error: '座標不正確' });
+    }
+    const addr = typeof address === 'string' ? address.slice(0, 200) : '';
+    const info = raw
+      .prepare('UPDATE attendance_records SET location_lat = ?, location_lng = ?, location_address = ? WHERE id = ? AND user_id = ? AND location_lat IS NULL')
+      .run(lat, lng, addr, rec.id, currentUser.id);
+    res.json({ success: true, updated: info.changes === 1 });
+  } catch (error) {
+    console.error('[Attendance] location error:', error.message);
+    res.status(500).json({ success: false, error: '更新位置失敗' });
+  }
+});
 
 // GET /shift-rules - 各部門上班時間設定（遲到判定用）
 // 非 EMPLOYEE 可讀；SUPERVISOR 只回自己的部門（部門為空則回空）。表不存在視為沒有規則。

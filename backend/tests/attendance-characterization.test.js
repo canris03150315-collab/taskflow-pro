@@ -115,11 +115,13 @@ describe('上班／簽退基本流程', () => {
     expect(rec(id).duration_minutes).toBe(126);
   });
 
-  test('已有今日未簽退紀錄再上班 → 400「今日已打卡，請先簽退」', async () => {
-    insertRecord(U.empA, { clock_in: agoIso(1 * H) });
+  test('第 7 步改變：已有今日未簽退紀錄再上班 → 200 alreadyClockedIn、不新增（原本 400「今日已打卡，請先簽退」）', async () => {
+    const id = insertRecord(U.empA, { clock_in: agoIso(1 * H) });
     const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
-    expect(r.status).toBe(400);
-    expect(r.body.error).toBe('今日已打卡，請先簽退');
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
+    expect(r.body.alreadyClockedIn).toBe(true);
+    expect(r.body.record.id).toBe(id);
     expect(recsOf(U.empA)).toHaveLength(1);
   });
 
@@ -250,24 +252,28 @@ describe('13 小時門檻（忘記簽退）', () => {
 });
 
 describe('跨日與同日多筆的現況缺陷', () => {
-  test('現況：昨天開卡、未滿 13 小時仍未簽退，今天再按上班會多開一筆（兩筆都未簽退）', async () => {
-    insertRecord(U.empA, { clock_in: agoIso(2 * H), date: addDays(T, -1) });
+  test('第 7 步改變：昨天開卡、未滿 13 小時仍未簽退，今天再按上班 → 冪等回 alreadyClockedIn、不多開（原本多開一筆）', async () => {
+    const id = insertRecord(U.empA, { clock_in: agoIso(2 * H), date: addDays(T, -1) });
     const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
-    expect(r.status).toBe(200); // 之後會改成 200 + alreadyClockedIn、不新增
+    expect(r.status).toBe(200);
+    expect(r.body.alreadyClockedIn).toBe(true);
+    expect(r.body.record.id).toBe(id);
     const open = recsOf(U.empA).filter((x) => x.clock_out === null);
-    expect(open).toHaveLength(2);
+    expect(open).toHaveLength(1);
   });
 
-  test('現況：status 只看今天日期的最新一筆；今天已簽退一筆時，昨天未簽退的那筆被蓋掉', async () => {
-    insertRecord(U.empA, { clock_in: agoIso(3 * H), date: addDays(T, -1) }); // 昨天開、未簽退
+  test('第 7 步改變：status 先找任何未簽退的；今天已簽退一筆時，昨天未簽退的那筆仍是目前這一班（原本被蓋掉）', async () => {
+    const open = insertRecord(U.empA, { clock_in: agoIso(3 * H), date: addDays(T, -1) }); // 昨天開、未簽退
     insertRecord(U.empA, {
       clock_in: agoIso(2 * H),
       clock_out: agoIso(1 * H),
       duration_minutes: 60,
     });
     const st = await t.api('GET', '/api/attendance/status', U.empA.token);
-    expect(st.body.today.status).toBe('CLOCKED_OUT');
-    expect(st.body.today.canClockIn).toBe(true);
+    expect(st.body.today.status).toBe('CLOCKED_IN');
+    expect(st.body.today.canClockIn).toBe(false);
+    expect(st.body.today.canClockOut).toBe(true);
+    expect(st.body.today.record.id).toBe(open);
   });
 
   test('status：今天沒有紀錄時，才去找任何未簽退的（跨日進行中的班）', async () => {
