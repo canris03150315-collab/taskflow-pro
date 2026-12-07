@@ -91,6 +91,24 @@ export const calculateDays = (start: string, end: string) => {
   return diffDays;
 };
 
+// 被駁回的請假「改期重送」：產生請假面板的初始表單
+// 假別經 normalizeLeaveType（認不得就退回特休）、原因帶入；原開始日還沒過 → 帶入原起訖日，已過 → 日期清空
+export const buildResubmitForm = (
+  leave: Pick<LeaveRequest, 'leave_type' | 'start_date' | 'end_date' | 'reason'>,
+  today: string
+): { leave_type: string; start_date: string; end_date: string; days: number; reason: string } => {
+  const keep = !!leave.start_date && leave.start_date >= today;
+  const start = keep ? leave.start_date : '';
+  const end = keep ? leave.end_date || leave.start_date : '';
+  return {
+    leave_type: normalizeLeaveType(leave.leave_type) || 'ANNUAL',
+    start_date: start,
+    end_date: end,
+    days: start && end ? calculateDays(start, end) : 1,
+    reason: leave.reason || '',
+  };
+};
+
 // Get days in month
 export const getDaysInMonth = (year: number, month: number) => {
   return new Date(year, month, 0).getDate();

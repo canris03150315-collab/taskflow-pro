@@ -27,9 +27,13 @@ interface ApplyLeaveSheetProps {
   submitting: boolean;
   onSubmit: () => void;
   onClose: () => void;
+  /** 面板頂端的提示（例如改期重送時顯示上次駁回原因） */
+  notice?: string;
+  /** 日期區塊的初始模式；帶入日期時要用 'custom'，否則日期欄看不到 */
+  initialMode?: DateMode;
 }
 
-type DateMode = 'none' | 'today' | 'tomorrow' | 'custom';
+export type DateMode = 'none' | 'today' | 'tomorrow' | 'custom';
 
 const QUICK_TYPES = ['ANNUAL', 'SICK', 'PERSONAL'];
 const OTHER_TYPES = LEAVE_TYPES.filter((t) => !QUICK_TYPES.includes(t.value));
@@ -45,8 +49,10 @@ export function ApplyLeaveSheet({
   submitting,
   onSubmit,
   onClose,
+  notice,
+  initialMode = 'none',
 }: ApplyLeaveSheetProps) {
-  const [mode, setMode] = useState<DateMode>('none');
+  const [mode, setMode] = useState<DateMode>(initialMode);
   const [dateError, setDateError] = useState('');
   const today = toDateString(new Date());
 
@@ -113,6 +119,14 @@ export function ApplyLeaveSheet({
       }
     >
       <div className="space-y-4">
+        {notice && (
+          <p
+            data-testid="leave-resubmit-notice"
+            className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 break-words"
+          >
+            {notice}
+          </p>
+        )}
         <div>
           <p className="block text-sm font-bold text-slate-700 mb-2">假別</p>
           <div className="flex flex-wrap gap-2">

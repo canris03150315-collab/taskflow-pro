@@ -30,11 +30,13 @@ import {
   parseSelectedDays,
   formatMdRange,
   formatScheduleMonth,
+  buildResubmitForm,
+  toDateString,
 } from './leaveModel';
 import { MyLeaveTab } from './MyLeaveTab';
 import { ReviewInboxTab } from './ReviewInboxTab';
 import { TeamCalendarTab } from './TeamCalendarTab';
-import { ApplyLeaveSheet } from './ApplyLeaveSheet';
+import { ApplyLeaveSheet, DateMode } from './ApplyLeaveSheet';
 import { RulesSheet } from './RulesSheet';
 import { DayPickerSheet, DayPickerMode } from './DayPickerSheet';
 import { RejectSheet } from './RejectSheet';
@@ -207,6 +209,9 @@ export function LeavePage({
   const [picker, setPicker] = useState<PickerState | null>(null);
   // 面板內的伺服器錯誤（請假面板）
   const [applyError, setApplyError] = useState<string | null>(null);
+  // 改期重送：面板頂端提示與日期區塊初始模式
+  const [applyNotice, setApplyNotice] = useState<string | undefined>(undefined);
+  const [applyInitialMode, setApplyInitialMode] = useState<DateMode>('none');
   const [selectedDepartment, setSelectedDepartment] = useState<string>(currentUser.department);
   const [selectedMonth, setSelectedMonth] = useState({
     year: new Date().getFullYear(),
@@ -360,11 +365,24 @@ export function LeavePage({
   const openApply = () => {
     setApplyForm({ leave_type: 'ANNUAL', start_date: '', end_date: '', days: 1, reason: '' });
     setApplyError(null);
+    setApplyNotice(undefined);
+    setApplyInitialMode('none');
+    setShowApplyModal(true);
+  };
+  /** 被駁回的請假「改期重送」：帶入假別／原因（日期未過則一併帶入），新增一張單，舊單保留 REJECTED */
+  const openResubmitLeave = (leave: LeaveRequest) => {
+    const form = buildResubmitForm(leave, toDateString(new Date()));
+    setApplyForm(form);
+    setApplyError(null);
+    setApplyNotice(`上次被駁回：${leave.approval_notes || '（未填原因）'}`);
+    setApplyInitialMode(form.start_date ? 'custom' : 'none');
     setShowApplyModal(true);
   };
   const closeApply = () => {
     setShowApplyModal(false);
     setApplyError(null);
+    setApplyNotice(undefined);
+    setApplyInitialMode('none');
   };
 
   const handleApplyLeave = async () => {
@@ -910,6 +928,7 @@ export function LeavePage({
             submissionDeadline={ownDeadline}
             newResultKeys={newResultKeys}
             onOpenApply={openApply}
+            onResubmitLeave={openResubmitLeave}
             onOpenSchedule={openSubmitPicker}
             onEditSchedule={(s) => openReplacePicker('edit', s)}
             onResubmitSchedule={(s) => openReplacePicker('resubmit', s)}
@@ -981,6 +1000,8 @@ export function LeavePage({
           submitting={submitting}
           onSubmit={handleApplyLeave}
           onClose={closeApply}
+          notice={applyNotice}
+          initialMode={applyInitialMode}
         />
       )}
 

@@ -270,3 +270,53 @@ describe('終審修正：parseSelectedDays、重送條件、待審 id 比對、�
     expect(M.getNextMonth(new Date(2027, 0, 1))).toEqual({ year: 2027, month: 2 });
   });
 });
+
+describe('C：buildResubmitForm（被駁回請假改期重送）', () => {
+  const base = {
+    leave_type: 'SICK',
+    start_date: '2026-12-20',
+    end_date: '2026-12-22',
+    reason: '感冒',
+  };
+
+  it('原開始日未過 → 帶入原起訖日與天數', () => {
+    expect(M.buildResubmitForm(base, '2026-12-10')).toEqual({
+      leave_type: 'SICK',
+      start_date: '2026-12-20',
+      end_date: '2026-12-22',
+      days: 3,
+      reason: '感冒',
+    });
+  });
+
+  it('原開始日就是今天 → 視為未過，保留日期', () => {
+    expect(M.buildResubmitForm(base, '2026-12-20').start_date).toBe('2026-12-20');
+  });
+
+  it('原開始日已過 → 日期清空、天數 1，假別與原因仍保留', () => {
+    expect(M.buildResubmitForm(base, '2026-12-21')).toEqual({
+      leave_type: 'SICK',
+      start_date: '',
+      end_date: '',
+      days: 1,
+      reason: '感冒',
+    });
+  });
+
+  it('假別正規化：中文與小寫都轉成代碼；認不得的退回特休', () => {
+    expect(M.buildResubmitForm({ ...base, leave_type: '事假' }, '2026-12-10').leave_type).toBe(
+      'PERSONAL'
+    );
+    expect(M.buildResubmitForm({ ...base, leave_type: 'sick' }, '2026-12-10').leave_type).toBe(
+      'SICK'
+    );
+    expect(M.buildResubmitForm({ ...base, leave_type: '不存在' }, '2026-12-10').leave_type).toBe(
+      'ANNUAL'
+    );
+  });
+
+  it('原因為空或缺值 → 空字串', () => {
+    expect(M.buildResubmitForm({ ...base, reason: '' }, '2026-12-10').reason).toBe('');
+    expect(M.buildResubmitForm({ ...base, reason: null }, '2026-12-10').reason).toBe('');
+  });
+});

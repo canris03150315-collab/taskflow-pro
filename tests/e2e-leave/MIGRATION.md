@@ -291,3 +291,8 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 ### H2. 新案例
 
 - `leave-ws.spec.ts`：ws1 員工送排休→審核者不重新整理、8 秒內待審數變 1；ws2 審核者批准→員工停在「我的假」、8 秒內該列變 APPROVED；ws3 員工撤回→審核者待審數歸零。等待上限遠小於 60 秒輪詢，證明是推播。
+
+### H3. C 改期重送
+
+- 新 testid：`leave-resubmit`（我的假，已駁回請假列的「改期重送」鈕；CANCELLED／CONFLICT／待審／已批准列沒有）、`leave-resubmit-notice`（請假面板頂端的「上次被駁回：…」提示）。
+- `leave-resubmit.spec.ts`：rs1 駁回→面板帶入假別／原因／駁回原因／原日期→改期送出→新列 PENDING、舊列仍 REJECTED；rs2 原開始日已過→日期為空、送出鈕停用；rs3 待審與已批准列沒有此鈕。

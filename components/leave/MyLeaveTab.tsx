@@ -34,6 +34,7 @@ interface MyLeaveTabProps {
   onOpenSchedule: () => void;
   onWithdrawLeave: (leave: LeaveRequest) => void;
   onCancelApprovedLeave: (leave: LeaveRequest) => void;
+  onResubmitLeave: (leave: LeaveRequest) => void;
   onWithdrawSchedule: (schedule: ScheduleRequest) => void;
   onEditSchedule: (schedule: ScheduleRequest) => void;
   onResubmitSchedule: (schedule: ScheduleRequest) => void;
@@ -55,6 +56,7 @@ export function MyLeaveTab({
   onOpenSchedule,
   onWithdrawLeave,
   onCancelApprovedLeave,
+  onResubmitLeave,
   onWithdrawSchedule,
   onEditSchedule,
   onResubmitSchedule,
@@ -114,6 +116,7 @@ export function MyLeaveTab({
           isNew={newResultKeys.includes(`leave:${rec.leave.id}`)}
           onWithdraw={onWithdrawLeave}
           onCancelApproved={onCancelApprovedLeave}
+          onResubmit={onResubmitLeave}
         />
       </Fragment>
     ) : (
@@ -259,6 +262,7 @@ function LeaveRow({
   isNew,
   onWithdraw,
   onCancelApproved,
+  onResubmit,
 }: {
   leave: LeaveRequest;
   needsUpperReview: boolean;
@@ -266,6 +270,7 @@ function LeaveRow({
   isNew: boolean;
   onWithdraw: (l: LeaveRequest) => void;
   onCancelApproved: (l: LeaveRequest) => void;
+  onResubmit: (l: LeaveRequest) => void;
 }) {
   const type = LEAVE_TYPES.find((t) => t.value === normalizeLeaveType(leave.leave_type));
   const canWithdraw = isPendingLeave(leave.status);
@@ -319,6 +324,16 @@ function LeaveRow({
           className={`${btnBase} bg-slate-600 text-white hover:bg-slate-700 shrink-0`}
         >
           取消這張假
+        </button>
+      )}
+      {leave.status === 'REJECTED' && (
+        <button
+          type="button"
+          data-testid="leave-resubmit"
+          onClick={() => onResubmit(leave)}
+          className={`${btnBase} bg-blue-600 text-white hover:bg-blue-700 shrink-0`}
+        >
+          改期重送
         </button>
       )}
     </div>
