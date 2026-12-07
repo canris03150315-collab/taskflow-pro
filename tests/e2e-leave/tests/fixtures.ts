@@ -1,5 +1,5 @@
 import { test as base, expect, BrowserContext, Page, Browser } from '@playwright/test';
-import { fakeIp } from './helpers';
+import { fakeIp, rotateApiIp, reqStats } from './helpers';
 
 /**
  * 每個案例自動：
@@ -34,6 +34,9 @@ export const test = base.extend<{
       const dialogs: string[] = [];
       const allowed: RegExp[] = [...NOISE];
       const hookPage = (p: Page) => {
+        p.on('request', (r) => {
+          if (r.url().includes('/api/')) reqStats.thisBrowser++;
+        });
         p.on('console', (m) => {
           if (m.type() === 'error') errors.push(`[console] ${m.text()} @${m.location().url}`);
         });
@@ -47,6 +50,9 @@ export const test = base.extend<{
         ctx.pages().forEach(hookPage);
         ctx.on('page', hookPage);
       };
+      rotateApiIp();
+      reqStats.thisHelper = 0;
+      reqStats.thisBrowser = 0;
       await context.setExtraHTTPHeaders({ 'x-forwarded-for': fakeIp() });
       hook(context);
       await use({
@@ -55,6 +61,10 @@ export const test = base.extend<{
         expectError: (re) => allowed.push(re),
         hook,
       });
+      // 請求量統計（只有設 E2E_COUNT_FILE 時才會寫出）：每個測試的來源位址各自一個桶子
+      reqStats.browser += reqStats.thisBrowser;
+      reqStats.maxHelperPerTest = Math.max(reqStats.maxHelperPerTest, reqStats.thisHelper);
+      reqStats.maxBrowserPerTest = Math.max(reqStats.maxBrowserPerTest, reqStats.thisBrowser);
       const unexpected = errors.filter((e) => !allowed.some((re) => re.test(e)));
       expect(unexpected, `非預期的 console／頁面錯誤:\n${unexpected.join('\n')}`).toEqual([]);
       expect(dialogs, `不應出現原生 dialog:\n${dialogs.join('\n')}`).toEqual([]);

@@ -7,7 +7,31 @@ export const API = 'http://localhost:3001/api';
 // 測試的 API 輔助呼叫與每個瀏覽器 context 各用一個假 IP，避免共用同一個桶子而被 429。
 export const fakeIp = () =>
   `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
-const API_IP = fakeIp();
+// 輔助呼叫的來源位址每個測試換一個（見 fixtures 的 rotateApiIp）：整個 worker 共用同一個位址時，
+// 整套（約 16 分鐘、數千次輔助呼叫）會被同一個桶子 429。
+let API_IP = fakeIp();
+export const rotateApiIp = () => {
+  API_IP = fakeIp();
+};
+// 只在要統計請求量時（E2E_COUNT_FILE）才計數
+export const reqStats = {
+  helper: 0,
+  browser: 0,
+  maxHelperPerTest: 0,
+  maxBrowserPerTest: 0,
+  thisHelper: 0,
+  thisBrowser: 0,
+};
+let apiCalls = 0;
+if (process.env.E2E_COUNT_FILE) {
+  process.on('exit', () => {
+    require('fs').appendFileSync(
+      process.env.E2E_COUNT_FILE as string,
+      `helperCalls=${reqStats.helper} browserApiRequests=${reqStats.browser} maxHelperPerTest=${reqStats.maxHelperPerTest} maxBrowserPerTest=${reqStats.maxBrowserPerTest}
+`
+    );
+  });
+}
 export const REPO =
   process.env.TASKFLOW_REPO || 'C:/Users/canri/Projects/Migrated_From_USB/公司內部';
 export const TEST_DB = process.env.TASKFLOW_TEST_DB || 'C:/tmp/taskflow-test-data/taskflow.db';
@@ -29,6 +53,9 @@ export function bossToken(): string {
 }
 
 export async function call(method: string, p: string, token: string, body?: unknown) {
+  apiCalls++;
+  reqStats.helper++;
+  reqStats.thisHelper++;
   const res = await fetch(API + p, {
     method,
     headers: {
