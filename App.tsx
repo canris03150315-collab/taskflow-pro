@@ -148,6 +148,8 @@ function AppContent() {
   // 排休推播訊號：收到 SCHEDULE_* 就 +1，假表頁據此無條件重抓
   const [scheduleSignal, setScheduleSignal] = useState(0);
   const scheduleSignalTimerRef = useRef<number | null>(null);
+  // 請假 WS 事件的重抓去抖（批次批准會連發很多 LEAVE_UPDATED）；本人動作後的直接重抓不經這裡
+  const leaveRefreshTimerRef = useRef<number | null>(null);
   const [backendVersion, setBackendVersion] = useState<string>('載入中...');
 
   // WebSocket Client
@@ -488,7 +490,12 @@ function AppContent() {
         msg.type === 'LEAVE_UPDATED' ||
         msg.type === 'LEAVE_DELETED'
       ) {
-        refreshLeaves(true);
+        if (leaveRefreshTimerRef.current !== null)
+          window.clearTimeout(leaveRefreshTimerRef.current);
+        leaveRefreshTimerRef.current = window.setTimeout(() => {
+          leaveRefreshTimerRef.current = null;
+          refreshLeaves(true);
+        }, 500);
       }
 
       // 排休事件：500ms 尾端去抖後，審核者重抓待審、所有人通知假表頁重抓
@@ -531,6 +538,10 @@ function AppContent() {
       if (scheduleSignalTimerRef.current !== null) {
         window.clearTimeout(scheduleSignalTimerRef.current);
         scheduleSignalTimerRef.current = null;
+      }
+      if (leaveRefreshTimerRef.current !== null) {
+        window.clearTimeout(leaveRefreshTimerRef.current);
+        leaveRefreshTimerRef.current = null;
       }
       if (wsClientRef.current) {
         wsClientRef.current.disconnect();

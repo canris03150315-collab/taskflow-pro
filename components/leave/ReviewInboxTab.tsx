@@ -411,7 +411,6 @@ function useBusyAction(status: string): [boolean, (run: () => Promise<boolean | 
   return [busy, run];
 }
 
-/** ≥640px 才顯示、純顯示的迷你月曆條：整個月每天一格，排休日塗色（無文字、不可點） */
 /** 批准後人力提示：要有文字，不能只靠顏色 */
 function StaffingHint({ result }: { result: StaffingResult }) {
   const tone =
@@ -427,6 +426,7 @@ function StaffingHint({ result }: { result: StaffingResult }) {
   );
 }
 
+/** ≥640px 才顯示、純顯示的迷你月曆條：整個月每天一格，排休日塗色（無文字、不可點） */
 function MiniMonthStrip({ year, month, days }: { year: number; month: number; days: number[] }) {
   const n = getDaysInMonth(year, month);
   return (
