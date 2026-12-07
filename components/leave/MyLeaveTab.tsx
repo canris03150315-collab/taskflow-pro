@@ -33,6 +33,8 @@ interface MyLeaveTabProps {
   onWithdrawLeave: (leave: LeaveRequest) => void;
   onCancelApprovedLeave: (leave: LeaveRequest) => void;
   onWithdrawSchedule: (schedule: ScheduleRequest) => void;
+  onEditSchedule: (schedule: ScheduleRequest) => void;
+  onResubmitSchedule: (schedule: ScheduleRequest) => void;
 }
 
 const btnBase =
@@ -52,6 +54,8 @@ export function MyLeaveTab({
   onWithdrawLeave,
   onCancelApprovedLeave,
   onWithdrawSchedule,
+  onEditSchedule,
+  onResubmitSchedule,
 }: MyLeaveTabProps) {
   const [showEarlier, setShowEarlier] = useState(false);
   const now = new Date();
@@ -118,6 +122,8 @@ export function MyLeaveTab({
           }
           isNew={newResultKeys.includes(`schedule:${rec.schedule.id}`)}
           onWithdraw={onWithdrawSchedule}
+          onEdit={onEditSchedule}
+          onResubmit={onResubmitSchedule}
         />
       </Fragment>
     );
@@ -323,11 +329,15 @@ function ScheduleRow({
   needsUpperReview,
   isNew,
   onWithdraw,
+  onEdit,
+  onResubmit,
 }: {
   schedule: ScheduleRequest;
   needsUpperReview: boolean;
   isNew: boolean;
   onWithdraw: (s: ScheduleRequest) => void;
+  onEdit: (s: ScheduleRequest) => void;
+  onResubmit: (s: ScheduleRequest) => void;
 }) {
   const days = parseSelectedDays(schedule.selected_days);
   return (
@@ -356,13 +366,33 @@ function ScheduleRow({
         )}
       </div>
       {schedule.status === 'PENDING' && (
+        <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="schedule-edit"
+            onClick={() => onEdit(schedule)}
+            className={`${btnBase} bg-blue-600 text-white hover:bg-blue-700`}
+          >
+            修改
+          </button>
+          <button
+            type="button"
+            data-testid="schedule-withdraw"
+            onClick={() => onWithdraw(schedule)}
+            className={`${btnBase} bg-slate-100 text-slate-700 hover:bg-slate-200`}
+          >
+            撤回
+          </button>
+        </div>
+      )}
+      {schedule.status === 'REJECTED' && (
         <button
           type="button"
-          data-testid="schedule-withdraw"
-          onClick={() => onWithdraw(schedule)}
-          className={`${btnBase} bg-slate-600 text-white hover:bg-slate-700 shrink-0`}
+          data-testid="schedule-resubmit"
+          onClick={() => onResubmit(schedule)}
+          className={`${btnBase} bg-blue-600 text-white hover:bg-blue-700 shrink-0`}
         >
-          撤回
+          修改後重送
         </button>
       )}
     </div>

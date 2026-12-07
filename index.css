@@ -24,3 +24,38 @@
   background-size: 200% 100%;
   animation: shimmer 1.5s ease-in-out infinite;
 }
+
+/* BottomSheet（假表面板）：手機自下滑出、桌面淡入；尊重減少動態 */
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes sheetFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.animate-sheet-backdrop {
+  animation: sheetFadeIn 0.15s ease-out;
+}
+.animate-sheet-panel {
+  animation: sheetSlideUp 0.22s ease-out;
+}
+@media (min-width: 640px) {
+  .animate-sheet-panel {
+    animation: sheetFadeIn 0.18s ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-sheet-backdrop,
+  .animate-sheet-panel {
+    animation: none;
+  }
+}

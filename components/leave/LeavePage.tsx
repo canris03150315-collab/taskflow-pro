@@ -18,19 +18,42 @@ import {
   buildSeenMap,
   SeenMap,
   MyItemStatus,
+  getLeaveDaysInMonth,
+  stripLeaveDays,
+  formatRemovedNotice,
+  getScheduleDatesInRange,
+  getMonthNavBounds,
+  parseSelectedDays,
   formatMdRange,
   formatScheduleMonth,
 } from './leaveModel';
 import { MyLeaveTab } from './MyLeaveTab';
 import { ReviewInboxTab } from './ReviewInboxTab';
 import { TeamCalendarTab } from './TeamCalendarTab';
-import { ApplyLeaveModal } from './modals/ApplyLeaveModal';
-import { RulesModal } from './modals/RulesModal';
-import { SubmitScheduleModal } from './modals/SubmitScheduleModal';
-import { EditScheduleModal } from './modals/EditScheduleModal';
-import { RejectModal } from './modals/RejectModal';
+import { ApplyLeaveSheet } from './ApplyLeaveSheet';
+import { RulesSheet } from './RulesSheet';
+import { DayPickerSheet, DayPickerMode } from './DayPickerSheet';
+import { RejectSheet } from './RejectSheet';
+import { ListSkeleton } from './parts/ListSkeleton';
 
 type TabKey = 'mine' | 'review' | 'team';
+
+interface PickerState {
+  mode: DayPickerMode;
+  year: number;
+  month: number;
+  selectedDays: number[];
+  /** 這張單的主人（本人，或被主管調整的人） */
+  ownerId: string;
+  ownerName?: string;
+  scheduleId?: string;
+  removedNotice?: string;
+  error?: string | null;
+  /** 原單已被處理：不能再送 */
+  locked?: boolean;
+  /** 「修改」時舊單已撤回（再按送出只送新單） */
+  oldWithdrawn?: boolean;
+}
 
 interface LeavePageProps {
   currentUser: User;
@@ -155,30 +178,15 @@ export function LeavePage({
     id: string;
   } | null>(null);
   const [rejectNotes, setRejectNotes] = useState('');
-  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  // 選日面板（新送／修改後重送／待審修改／主管調整共用）
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  // 面板內的伺服器錯誤（請假面板）
+  const [applyError, setApplyError] = useState<string | null>(null);
   const [selectedDepartment, setSelectedDepartment] = useState<string>(currentUser.department);
   const [selectedMonth, setSelectedMonth] = useState({
     year: new Date().getFullYear(),
     month: new Date().getMonth() + 1,
   });
-  const [showEditScheduleModal, setShowEditScheduleModal] = useState(false);
-  const [editingSchedule, setEditingSchedule] = useState<any>(null);
-  const [editSelectedDays, setEditSelectedDays] = useState<number[]>([]);
-
-  // ESC key handler — close any open modal
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (showApplyModal) setShowApplyModal(false);
-      if (showRulesModal) setShowRulesModal(false);
-      if (showScheduleModal) setShowScheduleModal(false);
-      if (showEditScheduleModal) setShowEditScheduleModal(false);
-      if (rejectTarget) closeRejectModal();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [showApplyModal, showRulesModal, showScheduleModal, showEditScheduleModal, rejectTarget]);
-
   // Apply form state
   const [applyForm, setApplyForm] = useState({
     leave_type: 'ANNUAL',
@@ -195,17 +203,6 @@ export function LeavePage({
     min_on_duty_staff: 3,
   });
 
-  // Schedule form state
-  const [scheduleForm, setScheduleForm] = useState(() => {
-    const today = new Date();
-    const nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, 1);
-    return {
-      month: nextMonth.getMonth() + 1,
-      year: nextMonth.getFullYear(),
-      selectedDays: [] as number[],
-      maxDays: 8, // 預設每月8天
-    };
-  });
   // 摘要卡帶的月份：永遠是「下個月」（選日面板內可再切月份）
   const nextMonthDefault = useMemo(() => {
     const t = new Date();
@@ -239,7 +236,7 @@ export function LeavePage({
   };
 
   // ---- 請假動作 ----
-  const handleApproveLeave = async (leave: LeaveRequest) => {
+  const handleApproveLeave = async (leave: LeaveRequest): Promise<boolean> => {
     const overrideConflict = leave.status === 'CONFLICT';
     try {
       await api.leaves.approve(leave.id, {
@@ -249,9 +246,11 @@ export function LeavePage({
       toast.success('假期已批准');
       markHandled(`leave:${leave.id}`);
       onRefresh();
+      return true;
     } catch (error: any) {
       console.error('批准失敗:', error);
       toast.error(error?.message || '批准失敗');
+      return false;
     }
   };
 
@@ -329,108 +328,188 @@ export function LeavePage({
     }
   };
 
-  // Handle apply leave
+  const openApply = () => {
+    setApplyForm({ leave_type: 'ANNUAL', start_date: '', end_date: '', days: 1, reason: '' });
+    setApplyError(null);
+    setShowApplyModal(true);
+  };
+  const closeApply = () => {
+    setShowApplyModal(false);
+    setApplyError(null);
+  };
+
   const handleApplyLeave = async () => {
     if (!applyForm.start_date || !applyForm.end_date) {
-      toast.error('請選擇開始和結束日期');
+      setApplyError('請選擇請假日期');
       return;
     }
     if (submitting) return;
 
     setSubmitting(true);
+    setApplyError(null);
     try {
       await api.leaves.create(applyForm);
       toast.success('假期申請已提交');
-      setShowApplyModal(false);
-      setApplyForm({
-        leave_type: 'ANNUAL',
-        start_date: '',
-        end_date: '',
-        days: 1,
-        reason: '',
-      });
+      closeApply();
       onRefresh();
     } catch (error: any) {
       console.error('申請失敗:', error);
-      toast.error(error?.message || '申請失敗');
+      const msg = error?.message || '申請失敗';
+      setApplyError(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Toggle schedule day
-  const toggleScheduleDay = (day: number) => {
-    const newSelectedDays = scheduleForm.selectedDays.includes(day)
-      ? scheduleForm.selectedDays.filter((d) => d !== day)
-      : [...scheduleForm.selectedDays, day];
+  const maxDays = rulesForm.max_days_per_month;
+  const leaveDaysFor = (userId: string, year: number, month: number) =>
+    getLeaveDaysInMonth(leaves, userId, year, month);
 
-    setScheduleForm({ ...scheduleForm, selectedDays: newSelectedDays });
-  };
+  /** 新送：預設下個月，面板內可切月份 */
+  const openSubmitPicker = () =>
+    setPicker({
+      mode: 'submit',
+      year: nextMonthDefault.year,
+      month: nextMonthDefault.month,
+      selectedDays: [],
+      ownerId: currentUser.id,
+    });
 
-  // Change schedule month
-  const changeScheduleMonth = (direction: 'prev' | 'next') => {
-    const today = new Date();
-    const currentMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-    const selectedMonthDate = new Date(scheduleForm.year, scheduleForm.month - 1, 1);
-
-    let newMonth: Date;
-    if (direction === 'prev') {
-      newMonth = new Date(selectedMonthDate.getFullYear(), selectedMonthDate.getMonth() - 1, 1);
-      // 不能選擇當月之前的月份
-      if (newMonth < currentMonth) {
-        toast.error('不能選擇當月之前的月份');
-        return;
-      }
-    } else {
-      newMonth = new Date(selectedMonthDate.getFullYear(), selectedMonthDate.getMonth() + 1, 1);
-      // 最多只能選擇未來 3 個月
-      const maxMonth = new Date(today.getFullYear(), today.getMonth() + 3, 1);
-      if (newMonth > maxMonth) {
-        toast.error('最多只能選擇未來 3 個月');
-        return;
-      }
-    }
-
-    setScheduleForm({
-      ...scheduleForm,
-      year: newMonth.getFullYear(),
-      month: newMonth.getMonth() + 1,
-      selectedDays: [], // 切換月份時清空已選日期
+  /** 修改（待審）與修改後重送（已駁回）：帶入原日子，剔除本人已請假的日子 */
+  const openReplacePicker = (mode: 'edit' | 'resubmit', schedule: ScheduleRequest) => {
+    const { kept, removed } = stripLeaveDays(
+      parseSelectedDays(schedule.selected_days),
+      leaveDaysFor(currentUser.id, schedule.year, schedule.month)
+    );
+    setPicker({
+      mode,
+      year: schedule.year,
+      month: schedule.month,
+      selectedDays: kept,
+      ownerId: currentUser.id,
+      scheduleId: schedule.id,
+      removedNotice: formatRemovedNotice(schedule.month, removed),
     });
   };
 
-  // Handle submit schedule
-  const handleSubmitSchedule = async () => {
-    if (scheduleForm.selectedDays.length === 0) {
-      toast.error('請至少選擇一天休息日');
-      return;
-    }
+  /** 主管調整別人的單（「自己」指被調整的那個人） */
+  const handleEditSchedule = (schedule: ScheduleRequest) =>
+    setPicker({
+      mode: 'adjust',
+      year: schedule.year,
+      month: schedule.month,
+      selectedDays: parseSelectedDays(schedule.selected_days),
+      ownerId: schedule.user_id,
+      ownerName: getUserName(schedule.user_id),
+      scheduleId: schedule.id,
+    });
 
-    if (scheduleForm.selectedDays.length > scheduleForm.maxDays) {
-      toast.error(`最多只能選擇 ${scheduleForm.maxDays} 天`);
-      return;
-    }
+  const togglePickerDay = (day: number) =>
+    setPicker((p) =>
+      p
+        ? {
+            ...p,
+            selectedDays: p.selectedDays.includes(day)
+              ? p.selectedDays.filter((d) => d !== day)
+              : [...p.selectedDays, day],
+          }
+        : p
+    );
 
-    if (submitting) return;
+  const changePickerMonth = (direction: 'prev' | 'next') =>
+    setPicker((p) => {
+      if (!p) return p;
+      const { canPrev, canNext } = getMonthNavBounds(p.year, p.month);
+      if ((direction === 'prev' && !canPrev) || (direction === 'next' && !canNext)) return p;
+      const d = new Date(p.year, p.month - 1 + (direction === 'prev' ? -1 : 1), 1);
+      // 切換月份時清空已選日期（同現況）
+      return {
+        ...p,
+        year: d.getFullYear(),
+        month: d.getMonth() + 1,
+        selectedDays: [],
+        error: null,
+      };
+    });
+
+  /** 「這張單剛被主管處理了」：後端對已被處理的單回 409／404，本人不是審核者時 DELETE 回 403（或 400） */
+  const isHandledByOther = (e: any) => [400, 403, 404, 409].includes(e?.status);
+
+  const handlePickerSubmit = async () => {
+    if (!picker || submitting) return;
+    let p = picker;
+    const fail = (msg: string, extra: Partial<PickerState> = {}) =>
+      setPicker((cur) => (cur ? { ...cur, ...p, ...extra, error: msg } : cur));
+    if (p.selectedDays.length === 0) return fail('請至少選擇一天休息日');
+    if (p.mode !== 'adjust' && p.selectedDays.length > maxDays)
+      return fail(`最多只能選擇 ${maxDays} 天`);
+    // 先做前端驗證，再動任何舊單（修改要先撤回舊單）
+    if (p.mode !== 'adjust') {
+      const taken = leaveDaysFor(p.ownerId, p.year, p.month);
+      const bad = p.selectedDays.filter((d) => taken.includes(d));
+      if (bad.length)
+        return fail(`${bad.map((d) => `${p.month}/${d}`).join('、')} 已請假，請取消這些日子`);
+    }
 
     setSubmitting(true);
+    setPicker({ ...p, error: null });
     try {
-      await api.schedules.submit({
-        year: scheduleForm.year,
-        month: scheduleForm.month,
-        selectedDays: scheduleForm.selectedDays,
-      });
-      toast.success('排休已提交，等待主管審核');
-      setShowScheduleModal(false);
-      setScheduleForm({
-        ...scheduleForm,
-        selectedDays: [],
-      });
+      if (p.mode === 'adjust') {
+        try {
+          await api.schedules.update(p.scheduleId as string, { selectedDays: p.selectedDays });
+        } catch (error: any) {
+          console.error('調整失敗:', error);
+          fail(error?.message || '調整失敗');
+          toast.error(error?.message || '調整失敗');
+          return;
+        }
+        toast.success('排休已調整並重新檢查衝突');
+        setPicker(null);
+        loadSchedules();
+        return;
+      }
+
+      if (p.mode === 'edit' && !p.oldWithdrawn) {
+        try {
+          await api.schedules.delete(p.scheduleId as string);
+        } catch (error: any) {
+          console.error('撤回舊單失敗:', error);
+          if (isHandledByOther(error)) {
+            fail('這張單剛被主管處理了', { locked: true });
+            loadSchedules();
+            onRefresh();
+          } else {
+            fail(error?.message || '撤回失敗');
+            toast.error(error?.message || '撤回失敗');
+          }
+          return;
+        }
+        p = { ...p, oldWithdrawn: true };
+      }
+
+      try {
+        await api.schedules.submit({
+          year: p.year,
+          month: p.month,
+          selectedDays: p.selectedDays,
+        });
+      } catch (error: any) {
+        console.error('提交失敗:', error);
+        if (p.mode === 'edit') {
+          // 舊單已撤回：面板不關、日子保留，再按一次只送新單
+          fail('原申請已撤回，請再按一次送出', { oldWithdrawn: true });
+          loadSchedules();
+        } else {
+          fail(error?.message || '提交失敗');
+        }
+        toast.error(error?.message || '提交失敗');
+        return;
+      }
+      toast.success(p.mode === 'edit' ? '排休已修改，等待主管審核' : '排休已提交，等待主管審核');
+      setPicker(null);
       onRefresh();
       loadSchedules();
-    } catch (error: any) {
-      console.error('提交失敗:', error);
-      toast.error(error?.message || '提交失敗');
     } finally {
       setSubmitting(false);
     }
@@ -483,15 +562,17 @@ export function LeavePage({
   };
 
   // ---- 排休動作 ----
-  const handleApproveSchedule = async (scheduleId: string) => {
+  const handleApproveSchedule = async (scheduleId: string): Promise<boolean> => {
     try {
       await api.schedules.approve(scheduleId, {});
       toast.success('排休已批准');
       markHandled(`schedule:${scheduleId}`);
       loadSchedules();
+      return true;
     } catch (error: any) {
       console.error('批准失敗:', error);
       toast.error(error?.message || '批准失敗');
+      return false;
     }
   };
 
@@ -544,46 +625,6 @@ export function LeavePage({
     }
   };
 
-  // Handle edit schedule
-  const handleEditSchedule = (schedule: ScheduleRequest) => {
-    setEditingSchedule(schedule);
-    setEditSelectedDays(JSON.parse(schedule.selected_days || '[]'));
-    setShowEditScheduleModal(true);
-  };
-
-  // Toggle edit day
-  const toggleEditDay = (day: number) => {
-    if (editSelectedDays.includes(day)) {
-      setEditSelectedDays(editSelectedDays.filter((d) => d !== day));
-    } else {
-      setEditSelectedDays([...editSelectedDays, day]);
-    }
-  };
-
-  // Handle save edited schedule
-  const handleSaveEditedSchedule = async () => {
-    if (!editingSchedule) return;
-
-    if (editSelectedDays.length === 0) {
-      toast.error('請至少選擇一天休息日');
-      return;
-    }
-
-    try {
-      await api.schedules.update(editingSchedule.id, {
-        selectedDays: editSelectedDays,
-      });
-      toast.success('排休已調整並重新檢查衝突');
-      setShowEditScheduleModal(false);
-      setEditingSchedule(null);
-      setEditSelectedDays([]);
-      loadSchedules();
-    } catch (error: any) {
-      console.error('調整失敗:', error);
-      toast.error(error?.message || '調整失敗');
-    }
-  };
-
   // 進頁就載入排休（待審數、我的紀錄、班表都要用）
   useEffect(() => {
     loadSchedules();
@@ -593,14 +634,6 @@ export function LeavePage({
   useEffect(() => {
     loadScheduleRules(canApprove ? selectedDepartment : currentUser.department);
   }, [selectedDepartment]);
-
-  // Update schedule form maxDays when rules change
-  useEffect(() => {
-    setScheduleForm((prev) => ({
-      ...prev,
-      maxDays: rulesForm.max_days_per_month,
-    }));
-  }, [rulesForm.max_days_per_month]);
 
   // Get approved schedules for a given year/month
   const getApprovedSchedules = (year: number, month: number) => {
@@ -668,6 +701,9 @@ export function LeavePage({
     currentUser.id,
     currentUser.department,
   ]);
+
+  // 排休清單第一次載入前（失敗時改顯示重試提示，不一直轉）：我的假與收件匣顯示骨架
+  const showSkeleton = !schedulesLoaded && !schedulesLoadFailed && activeTab !== 'team';
 
   const tabs: { key: TabKey; label: string; testId: string }[] = [
     { key: 'mine', label: '我的假', testId: 'tab-mine' },
@@ -744,7 +780,9 @@ export function LeavePage({
         aria-labelledby={`leave-tab-${activeTab}`}
         className="flex-1 p-3 sm:p-6"
       >
-        {activeTab === 'mine' && (
+        {showSkeleton && <ListSkeleton />}
+
+        {activeTab === 'mine' && !showSkeleton && (
           <MyLeaveTab
             currentUser={currentUser}
             leaves={leaves}
@@ -754,15 +792,17 @@ export function LeavePage({
             scheduleMonth={nextMonthDefault}
             submissionDeadline={rulesForm.submission_deadline}
             newResultKeys={newResultKeys}
-            onOpenApply={() => setShowApplyModal(true)}
-            onOpenSchedule={() => setShowScheduleModal(true)}
+            onOpenApply={openApply}
+            onOpenSchedule={openSubmitPicker}
+            onEditSchedule={(s) => openReplacePicker('edit', s)}
+            onResubmitSchedule={(s) => openReplacePicker('resubmit', s)}
             onWithdrawLeave={handleWithdrawLeave}
             onCancelApprovedLeave={(l) => handleCancelLeave(l, false)}
             onWithdrawSchedule={handleWithdrawSchedule}
           />
         )}
 
-        {activeTab === 'review' && canApprove && (
+        {activeTab === 'review' && canApprove && !showSkeleton && (
           <ReviewInboxTab
             currentUser={currentUser}
             users={users}
@@ -808,62 +848,60 @@ export function LeavePage({
         )}
       </div>
 
-      {/* Apply Modal */}
       {showApplyModal && (
-        <ApplyLeaveModal
-          applyForm={applyForm}
-          setApplyForm={setApplyForm}
-          setShowApplyModal={setShowApplyModal}
-          handleApplyLeave={handleApplyLeave}
+        <ApplyLeaveSheet
+          form={applyForm}
+          setForm={setApplyForm}
+          scheduleDates={getScheduleDatesInRange(
+            schedules,
+            currentUser.id,
+            applyForm.start_date,
+            applyForm.end_date
+          )}
+          error={applyError}
           submitting={submitting}
+          onSubmit={handleApplyLeave}
+          onClose={closeApply}
         />
       )}
 
-      {/* Rules Modal */}
       {showRulesModal && (
-        <RulesModal
-          rulesForm={rulesForm}
-          setRulesForm={setRulesForm}
-          setShowRulesModal={setShowRulesModal}
-          handleSaveScheduleRules={handleSaveScheduleRules}
+        <RulesSheet
+          form={rulesForm}
+          setForm={setRulesForm}
+          onSave={handleSaveScheduleRules}
+          onClose={() => setShowRulesModal(false)}
         />
       )}
 
-      {/* Schedule Modal */}
-      {showScheduleModal && (
-        <SubmitScheduleModal
-          scheduleForm={scheduleForm}
-          setShowScheduleModal={setShowScheduleModal}
-          changeScheduleMonth={changeScheduleMonth}
-          toggleScheduleDay={toggleScheduleDay}
-          handleSubmitSchedule={handleSubmitSchedule}
+      {picker && (
+        <DayPickerSheet
+          mode={picker.mode}
+          ownerName={picker.ownerName}
+          year={picker.year}
+          month={picker.month}
+          selectedDays={picker.selectedDays}
+          maxDays={maxDays}
+          leaveDays={leaveDaysFor(picker.ownerId, picker.year, picker.month)}
+          removedNotice={picker.removedNotice}
+          error={picker.error}
+          locked={picker.locked}
           submitting={submitting}
+          onToggleDay={togglePickerDay}
+          onChangeMonth={picker.mode === 'submit' ? changePickerMonth : undefined}
+          onSubmit={handlePickerSubmit}
+          onClose={() => setPicker(null)}
         />
       )}
 
-      {/* Reject Modal（請假與排休共用） */}
       {rejectTarget && (
-        <RejectModal
-          rejectTarget={rejectTarget}
-          rejectNotes={rejectNotes}
-          setRejectNotes={setRejectNotes}
-          closeRejectModal={closeRejectModal}
-          handleConfirmReject={handleConfirmReject}
+        <RejectSheet
+          kind={rejectTarget.kind}
+          notes={rejectNotes}
+          setNotes={setRejectNotes}
           submitting={submitting}
-        />
-      )}
-
-      {/* Edit Schedule Modal */}
-      {showEditScheduleModal && editingSchedule && (
-        <EditScheduleModal
-          users={users}
-          editingSchedule={editingSchedule}
-          setEditingSchedule={setEditingSchedule}
-          editSelectedDays={editSelectedDays}
-          setEditSelectedDays={setEditSelectedDays}
-          setShowEditScheduleModal={setShowEditScheduleModal}
-          toggleEditDay={toggleEditDay}
-          handleSaveEditedSchedule={handleSaveEditedSchedule}
+          onConfirm={handleConfirmReject}
+          onClose={closeRejectModal}
         />
       )}
     </div>

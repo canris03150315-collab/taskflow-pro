@@ -128,3 +128,79 @@ describe('待審總數：pickPendingSchedules / countPendingTotal', () => {
     );
   });
 });
+
+describe('A2：已請假日判斷、帶入剔除、日期快捷', () => {
+  const L = (user_id, status, start_date, end_date) => ({ user_id, status, start_date, end_date });
+
+  it('getLeaveDaysInMonth：只算本人、待審／重疊／已批准；跨月只取該月', () => {
+    const leaves = [
+      L('me', 'PENDING', '2027-03-03', '2027-03-04'),
+      L('me', 'CONFLICT', '2027-03-10', '2027-03-10'),
+      L('me', 'APPROVED', '2027-02-27', '2027-03-02'), // 跨月，3 月只取 1、2
+      L('me', 'REJECTED', '2027-03-20', '2027-03-21'),
+      L('me', 'CANCELLED', '2027-03-22', '2027-03-22'),
+      L('other', 'APPROVED', '2027-03-15', '2027-03-15'),
+    ];
+    expect(M.getLeaveDaysInMonth(leaves, 'me', 2027, 3)).toEqual([1, 2, 3, 4, 10]);
+    expect(M.getLeaveDaysInMonth(leaves, 'me', 2027, 2)).toEqual([27, 28]);
+    expect(M.getLeaveDaysInMonth(leaves, 'nobody', 2027, 3)).toEqual([]);
+    expect(M.getLeaveDaysInMonth(null, 'me', 2027, 3)).toEqual([]);
+  });
+
+  it('stripLeaveDays：剔除已請假的日子，回傳留下與剔除（由小到大）', () => {
+    expect(M.stripLeaveDays([10, 3, 17, 4], [3, 4, 20])).toEqual({
+      kept: [10, 17],
+      removed: [3, 4],
+    });
+    expect(M.stripLeaveDays([5], [])).toEqual({ kept: [5], removed: [] });
+  });
+
+  it('formatRemovedNotice：沒有剔除回空字串，有則列 M/D', () => {
+    expect(M.formatRemovedNotice(3, [])).toBe('');
+    expect(M.formatRemovedNotice(3, [3, 4])).toBe('3/3、3/4 已請假，已自動移除');
+  });
+
+  it('getLeaveShortcutRange：今天／明天（含跨月）', () => {
+    const now = new Date(2027, 0, 31, 15, 0, 0);
+    expect(M.getLeaveShortcutRange('today', now)).toEqual({
+      start: '2027-01-31',
+      end: '2027-01-31',
+    });
+    expect(M.getLeaveShortcutRange('tomorrow', now)).toEqual({
+      start: '2027-02-01',
+      end: '2027-02-01',
+    });
+  });
+
+  it('nextEndDate：結束日空白或早於開始日 → 帶同一天；否則不動', () => {
+    expect(M.nextEndDate('2027-03-05', '')).toBe('2027-03-05');
+    expect(M.nextEndDate('2027-03-05', '2027-03-01')).toBe('2027-03-05');
+    expect(M.nextEndDate('2027-03-05', '2027-03-08')).toBe('2027-03-08');
+  });
+
+  it('getScheduleDatesInRange：本人待審／已批准的排休日落在區間內才算', () => {
+    const sch = [
+      { user_id: 'me', status: 'APPROVED', year: 2027, month: 3, selected_days: '[5,12]' },
+      { user_id: 'me', status: 'PENDING', year: 2027, month: 3, selected_days: '[20]' },
+      { user_id: 'me', status: 'REJECTED', year: 2027, month: 3, selected_days: '[6]' },
+      { user_id: 'x', status: 'APPROVED', year: 2027, month: 3, selected_days: '[7]' },
+    ];
+    expect(M.getScheduleDatesInRange(sch, 'me', '2027-03-05', '2027-03-12')).toEqual([
+      '2027-03-05',
+      '2027-03-12',
+    ]);
+    expect(M.getScheduleDatesInRange(sch, 'me', '2027-03-01', '2027-03-31')).toEqual([
+      '2027-03-05',
+      '2027-03-12',
+      '2027-03-20',
+    ]);
+    expect(M.getScheduleDatesInRange(sch, 'me', '', '')).toEqual([]);
+  });
+
+  it('getMonthNavBounds：當月到未來 3 個月', () => {
+    const now = new Date(2027, 10, 15); // 2027/11
+    expect(M.getMonthNavBounds(2027, 11, now)).toEqual({ canPrev: false, canNext: true });
+    expect(M.getMonthNavBounds(2028, 1, now)).toEqual({ canPrev: true, canNext: true });
+    expect(M.getMonthNavBounds(2028, 2, now)).toEqual({ canPrev: true, canNext: false });
+  });
+});

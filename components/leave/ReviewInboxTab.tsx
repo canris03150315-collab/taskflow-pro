@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, ReactNode } from 'react';
-import { Check, Inbox, Search, X as XIcon } from 'lucide-react';
+import { Check, Inbox, Loader2, Search, X as XIcon } from 'lucide-react';
 import { User, DepartmentDef } from '../../types';
 import {
   LeaveRequest,
@@ -8,6 +8,7 @@ import {
   normalizeLeaveType,
   isPendingLeave,
   isPastMonthSchedule,
+  getDaysInMonth,
   parseSelectedDays,
   formatLeaveDates,
   formatScheduleMonth,
@@ -47,8 +48,8 @@ interface ReviewInboxTabProps {
   pendingByDept: (deptId: string) => number;
   getUserName: (userId: string) => string;
   getDeptName: (deptId: string) => string;
-  onApproveLeave: (leave: LeaveRequest) => void;
-  onApproveSchedule: (schedule: ScheduleRequest) => void;
+  onApproveLeave: (leave: LeaveRequest) => Promise<boolean | void>;
+  onApproveSchedule: (schedule: ScheduleRequest) => Promise<boolean | void>;
   onReject: (kind: 'leave' | 'schedule', id: string) => void;
   onEditSchedule: (schedule: ScheduleRequest) => void;
   onDeleteSchedule: (schedule: ScheduleRequest) => void;
@@ -292,7 +293,10 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
       ) : (
         groups.map(([gk, g]) => (
           <section key={gk} aria-label={g.title} className="space-y-3">
-            <h2 className="text-sm font-bold text-slate-500">{g.title}</h2>
+            {/* DEPT 範圍依申請人分組：卡片第一行已有姓名，不再重複標題 */}
+            {reviewScope === 'ALL' && (
+              <h2 className="text-sm font-bold text-slate-500">{g.title}</h2>
+            )}
             {g.rows.map((it) =>
               it.kind === 'leave' ? (
                 <Fragment key={it.key}>
@@ -347,6 +351,41 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
   );
 }
 
+/** 送出中鎖定：按下後鎖到單的狀態改變（或失敗／4 秒保險），避免連點 */
+function useBusyAction(status: string): [boolean, (run: () => Promise<boolean | void>) => void] {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setBusy(false);
+  }, [status]);
+  const run = (fn: () => Promise<boolean | void>) => {
+    if (busy) return;
+    setBusy(true);
+    const timer = window.setTimeout(() => setBusy(false), 4000);
+    fn()
+      .then((ok) => {
+        if (ok === false) setBusy(false);
+      })
+      .catch(() => setBusy(false))
+      .finally(() => window.clearTimeout(timer));
+  };
+  return [busy, run];
+}
+
+/** ≥640px 才顯示、純顯示的迷你月曆條：整個月每天一格，排休日塗色（無文字、不可點） */
+function MiniMonthStrip({ year, month, days }: { year: number; month: number; days: number[] }) {
+  const n = getDaysInMonth(year, month);
+  return (
+    <div data-testid="mini-calendar" aria-hidden="true" className="hidden sm:flex gap-px">
+      {Array.from({ length: n }, (_, i) => i + 1).map((d) => (
+        <span
+          key={d}
+          className={`h-3 flex-1 rounded-sm ${days.includes(d) ? 'bg-blue-500' : 'bg-slate-200'}`}
+        />
+      ))}
+    </div>
+  );
+}
+
 function CardHead({
   name,
   dept,
@@ -391,10 +430,11 @@ function LeaveReviewCard({
   userName: string;
   deptName: string;
   reviewable: boolean;
-  onApprove: (l: LeaveRequest) => void;
+  onApprove: (l: LeaveRequest) => Promise<boolean | void>;
   onReject: (kind: 'leave' | 'schedule', id: string) => void;
   onCancelApproved: (l: LeaveRequest) => void;
 }) {
+  const [busy, runApprove] = useBusyAction(leave.status);
   const type = LEAVE_TYPES.find((t) => t.value === normalizeLeaveType(leave.leave_type));
   const canApproveThis = reviewable && isPendingLeave(leave.status);
   const canCancelApproved = reviewable && leave.status === 'APPROVED';
@@ -466,10 +506,15 @@ function LeaveReviewCard({
           <button
             type="button"
             data-testid="leave-approve"
-            onClick={() => onApprove(leave)}
-            className={`${btn} flex-1 sm:flex-none bg-blue-600 text-white hover:bg-blue-700`}
+            disabled={busy}
+            onClick={() => runApprove(() => onApprove(leave))}
+            className={`${btn} flex-1 sm:flex-none bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500`}
           >
-            <Check className="w-4 h-4" aria-hidden="true" />
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Check className="w-4 h-4" aria-hidden="true" />
+            )}
             批准
           </button>
           <button
@@ -503,11 +548,12 @@ function ScheduleReviewCard({
   deptName: string;
   reviewerName: string;
   reviewable: boolean;
-  onApprove: (s: ScheduleRequest) => void;
+  onApprove: (s: ScheduleRequest) => Promise<boolean | void>;
   onReject: (kind: 'leave' | 'schedule', id: string) => void;
   onEdit: (s: ScheduleRequest) => void;
   onDelete: (s: ScheduleRequest) => void;
 }) {
+  const [busy, runApprove] = useBusyAction(schedule.status);
   const days = parseSelectedDays(schedule.selected_days);
   const canReview = reviewable && schedule.status === 'PENDING';
   const canManageApproved = reviewable && schedule.status === 'APPROVED';
@@ -553,6 +599,7 @@ function ScheduleReviewCard({
           </span>
         )}
       </p>
+      <MiniMonthStrip year={schedule.year} month={schedule.month} days={days} />
       {schedule.has_conflict === 1 && schedule.conflict_details && (
         <div className="p-3 bg-orange-50 border border-orange-200 rounded-lg">
           <p className="font-bold text-orange-800 text-sm mb-1">衝突詳情</p>
@@ -591,10 +638,15 @@ function ScheduleReviewCard({
           <button
             type="button"
             data-testid="schedule-approve"
-            onClick={() => onApprove(schedule)}
-            className={`${btn} flex-1 sm:flex-none bg-blue-600 text-white hover:bg-blue-700`}
+            disabled={busy}
+            onClick={() => runApprove(() => onApprove(schedule))}
+            className={`${btn} flex-1 sm:flex-none bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500`}
           >
-            <Check className="w-4 h-4" aria-hidden="true" />
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Check className="w-4 h-4" aria-hidden="true" />
+            )}
             批准
           </button>
           <button

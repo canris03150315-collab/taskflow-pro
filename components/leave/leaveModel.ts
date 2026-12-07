@@ -330,3 +330,94 @@ export const buildSeenMap = (items: MyItemStatus[]): SeenMap => {
   for (const it of items) map[it.key] = it.status;
   return map;
 };
+
+// ---- A2：選日面板與請假面板用的純函式 ----
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** 本人已請假（待審／重疊／已批准）落在某年某月的日子（1–31，由小到大） */
+export const getLeaveDaysInMonth = (
+  leaves: Pick<LeaveRequest, 'user_id' | 'status' | 'start_date' | 'end_date'>[],
+  userId: string,
+  year: number,
+  month: number
+): number[] => {
+  const mine = (Array.isArray(leaves) ? leaves : []).filter(
+    (l) =>
+      l.user_id === userId &&
+      (l.status === 'PENDING' || l.status === 'CONFLICT' || l.status === 'APPROVED')
+  );
+  const last = new Date(year, month, 0).getDate();
+  const out: number[] = [];
+  for (let d = 1; d <= last; d++) {
+    const ds = `${year}-${pad2(month)}-${pad2(d)}`;
+    if (mine.some((l) => l.start_date <= ds && l.end_date >= ds)) out.push(d);
+  }
+  return out;
+};
+
+/** 帶入原日子時剔除本人已請假的日子；回傳留下的與被剔除的（都由小到大） */
+export const stripLeaveDays = (
+  days: number[],
+  leaveDays: number[]
+): { kept: number[]; removed: number[] } => {
+  const sorted = [...days].sort((a, b) => a - b);
+  return {
+    kept: sorted.filter((d) => !leaveDays.includes(d)),
+    removed: sorted.filter((d) => leaveDays.includes(d)),
+  };
+};
+
+/** 「5/3、5/4 已請假，已自動移除」；沒有被剔除的日子回空字串 */
+export const formatRemovedNotice = (month: number, removed: number[]): string =>
+  removed.length === 0
+    ? ''
+    : `${removed.map((d) => `${month}/${d}`).join('、')} 已請假，已自動移除`;
+
+/** 請假面板的「今天／明天」快捷 */
+export const getLeaveShortcutRange = (
+  kind: 'today' | 'tomorrow',
+  now: Date = new Date()
+): { start: string; end: string } => {
+  const d = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + (kind === 'tomorrow' ? 1 : 0)
+  );
+  const s = toDateString(d);
+  return { start: s, end: s };
+};
+
+/** 自訂日期：選了開始日，結束日空白或比開始日早 → 自動帶同一天 */
+export const nextEndDate = (start: string, end: string): string =>
+  !end || end < start ? start : end;
+
+/** 本人在 [start, end] 內的排休日（待審與已批准），回 'YYYY-MM-DD' 清單 */
+export const getScheduleDatesInRange = (
+  schedules: Pick<ScheduleRequest, 'user_id' | 'status' | 'year' | 'month' | 'selected_days'>[],
+  userId: string,
+  start: string,
+  end: string
+): string[] => {
+  if (!start || !end) return [];
+  const out: string[] = [];
+  for (const s of Array.isArray(schedules) ? schedules : []) {
+    if (s.user_id !== userId || (s.status !== 'PENDING' && s.status !== 'APPROVED')) continue;
+    for (const d of parseSelectedDays(s.selected_days)) {
+      const ds = `${s.year}-${pad2(s.month)}-${pad2(d)}`;
+      if (ds >= start && ds <= end) out.push(ds);
+    }
+  }
+  return Array.from(new Set(out)).sort();
+};
+
+/** 選日面板月份切換：當月到未來 3 個月（維持現況範圍） */
+export const getMonthNavBounds = (
+  year: number,
+  month: number,
+  now: Date = new Date()
+): { canPrev: boolean; canNext: boolean } => {
+  const idx = year * 12 + (month - 1);
+  const cur = now.getFullYear() * 12 + now.getMonth();
+  return { canPrev: idx > cur, canNext: idx < cur + 3 };
+};
