@@ -160,10 +160,11 @@ test.describe('特徵化（既有功能的安全網）', () => {
     const dlg = page.getByRole('dialog');
     await expect(dlg).toContainText('調整排休');
     // 取消 17、新增 5 與 20
-    await dlg.getByRole('button', { name: '17', exact: true }).click();
-    await dlg.getByRole('button', { name: '5', exact: true }).click();
-    await dlg.getByRole('button', { name: '20', exact: true }).click();
-    await dlg.getByRole('button', { name: /保存調整 \(4 天\)/ }).click();
+    await dlg.getByTestId('day-17').click();
+    await dlg.getByTestId('day-5').click();
+    await dlg.getByTestId('day-20').click();
+    await expect(dlg.getByTestId('schedule-picked-count')).toHaveText('已選 4／上限 8 天');
+    await dlg.getByTestId('schedule-submit').click();
     await expect(dlg).toHaveCount(0);
 
     await expect(c).toContainText('3、5、10、20 日（共 4 天）');

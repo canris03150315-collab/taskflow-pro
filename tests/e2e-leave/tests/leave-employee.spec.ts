@@ -35,9 +35,9 @@ test.describe('員工申請與即時更新', () => {
     await gotoTab(ep, 'mine');
     await ep.getByTestId('leave-apply-open').click();
     const w = nextWindow();
-    const dates = ep.locator('input[type="date"]');
-    await dates.nth(0).fill(w.start);
-    await dates.nth(1).fill(w.start);
+    await ep.getByTestId('leave-date-custom').click();
+    await ep.getByTestId('leave-start').fill(w.start);
+    await ep.getByTestId('leave-end').fill(w.start);
     await ep.getByTestId('leave-apply-submit').click();
     await expect(ep.getByTestId('my-leave-row')).toHaveCount(1);
 
@@ -59,13 +59,13 @@ test.describe('員工申請與即時更新', () => {
     await gotoTab(page, 'mine');
     await page.getByTestId('leave-apply-open').click();
 
-    const dates = page.locator('input[type="date"]');
-    await expect(dates.nth(0)).toHaveAttribute('min', dayOffset(0));
+    await page.getByTestId('leave-date-custom').click();
+    await expect(page.getByTestId('leave-start')).toHaveAttribute('min', dayOffset(0));
     const w = nextWindow(3);
-    await dates.nth(0).fill(w.start);
-    await expect(dates.nth(1)).toHaveAttribute('min', w.start);
-    await dates.nth(1).fill(w.end);
-    await expect(page.locator('input[type="number"][readonly]')).toHaveValue('3');
+    await page.getByTestId('leave-start').fill(w.start);
+    await expect(page.getByTestId('leave-end')).toHaveAttribute('min', w.start);
+    await page.getByTestId('leave-end').fill(w.end);
+    await expect(page.getByTestId('leave-days')).toHaveValue('3');
     await page.getByTestId('leave-apply-submit').dblclick();
     await expect(page.getByTestId('my-leave-row')).toHaveCount(1);
     await expect(page.getByTestId('my-leave-row').first()).toHaveAttribute(
@@ -79,11 +79,12 @@ test.describe('員工申請與即時更新', () => {
     // 再申請重疊日期
     guard.expectError(/status of 409|POST \/leaves|申請失敗/); // 預期的 409（瀏覽器網路層＋app 的 console.error）
     await page.getByTestId('leave-apply-open').click();
-    await dates.nth(0).fill(w.start);
-    await dates.nth(1).fill(w.start);
+    await page.getByTestId('leave-date-custom').click();
+    await page.getByTestId('leave-start').fill(w.start);
+    await page.getByTestId('leave-end').fill(w.start);
     await page.getByTestId('leave-apply-submit').click();
-    // 這支 Toast（components/Toast.tsx）沒有 testid、約 3 秒消失，用文字定位
-    await expect(page.getByText(/你在這段期間已有假單/)).toBeVisible();
+    // 面板內錯誤區（role=alert）；Toast 同時保留但沒有 testid、約 3 秒消失，不再用文字定位
+    await expect(page.getByTestId('sheet-error')).toContainText(/你在這段期間已有假單/);
     await expect(page.getByTestId('my-leave-row')).toHaveCount(1);
     expect(await leavesOf(emp)).toHaveLength(1);
   });

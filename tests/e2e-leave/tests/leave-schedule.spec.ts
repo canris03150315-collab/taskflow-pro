@@ -30,10 +30,10 @@ test.describe('排休', () => {
     await ep.getByTestId('schedule-open').click();
     const dlg = ep.getByRole('dialog');
     await expect(dlg).toBeVisible();
-    for (const d of ['3', '10', '17'])
-      await dlg.getByRole('button', { name: d, exact: true }).click();
-    await expect(dlg.getByRole('button', { name: /提交排休 \(3\/8 天\)/ })).toBeEnabled();
-    await dlg.getByRole('button', { name: /提交排休 \(3\/8 天\)/ }).click();
+    for (const d of ['3', '10', '17']) await dlg.getByTestId(`day-${d}`).click();
+    await expect(dlg.getByTestId('schedule-picked-count')).toHaveText('已選 3／上限 8 天');
+    await expect(dlg.getByTestId('schedule-submit')).toBeEnabled();
+    await dlg.getByTestId('schedule-submit').click();
     await expect(dlg).toHaveCount(0);
 
     await uiLogin(page, sup);
