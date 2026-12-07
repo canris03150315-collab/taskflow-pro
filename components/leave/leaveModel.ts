@@ -741,3 +741,87 @@ export const pickBatchApprovable = (
   }
   return picked;
 };
+
+// ---------------------------------------------------------------------------
+// 終審修正：規則載入的上限與批次錯誤分類
+// ---------------------------------------------------------------------------
+
+/** 一次進頁（或一次批次重抓）最多抓幾個部門的規則；超過的部門維持 unknown */
+export const RULE_LOAD_LIMIT = 15;
+/** 規則請求同時最多幾個 */
+export const RULE_LOAD_CONCURRENCY = 2;
+
+/**
+ * 決定要抓哪些部門的規則：待審單由舊到新，依「第一次出現」的順序取部門；
+ * 略過已嘗試過（含已載入、抓失敗）的部門與空部門；最多 limit 個。
+ */
+export const pickRuleDeptsToLoad = (
+  items: StaffingItem[],
+  attempted: ReadonlySet<string>,
+  users: { id: string; department: string }[],
+  limit: number = RULE_LOAD_LIMIT
+): string[] => {
+  const sorted = [...items].sort(
+    (a, b) => createdAtOf(a).localeCompare(createdAtOf(b)) || a.key.localeCompare(b.key)
+  );
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const it of sorted) {
+    if (out.length >= limit) break;
+    const d = requesterDept(it.ownerId, it.deptId, users);
+    if (!d || seen.has(d) || attempted.has(d)) continue;
+    seen.add(d);
+    out.push(d);
+  }
+  return out;
+};
+
+/**
+ * 有上限的規則載入佇列：同時最多 concurrency 個請求；任何一個失敗（fetchRule 回 null 或丟例外，含 429）
+ * 就不再開始新的請求（已在飛的跑完），不重試。每個結果用 onResult(dept, 值或 null) 回報。
+ */
+export const loadRulesLimited = async (
+  depts: string[],
+  fetchRule: (dept: string) => Promise<number | null>,
+  onResult: (dept: string, value: number | null) => void,
+  concurrency: number = RULE_LOAD_CONCURRENCY
+): Promise<void> => {
+  let next = 0;
+  let stopped = false;
+  const worker = async () => {
+    while (!stopped && next < depts.length) {
+      const dept = depts[next++];
+      let value: number | null = null;
+      try {
+        value = await fetchRule(dept);
+      } catch {
+        value = null;
+      }
+      if (typeof value !== 'number') {
+        stopped = true;
+        value = null;
+      }
+      onResult(dept, value);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+};
+
+/**
+ * 批次批准時某張單失敗：算「略過（已被處理）」還是「停止」。
+ * 409／404＝已被處理或已撤回；請假已非待審回 400「無法再次操作」；排休已非待審回 400「只能審核待審的排班」。
+ * 其他（403、500、網路、其他 400 如驗證或權限訊息）一律停止。
+ */
+export const classifyBatchApproveError = (
+  kind: 'leave' | 'schedule',
+  status: number | undefined,
+  message: string | undefined
+): 'skip' | 'stop' => {
+  if (status === 409 || status === 404) return 'skip';
+  const msg = String(message || '');
+  if (status === 400) {
+    if (kind === 'leave' && /無法再次操作/.test(msg)) return 'skip';
+    if (kind === 'schedule' && /只能審核待審的排班/.test(msg)) return 'skip';
+  }
+  return 'stop';
+};

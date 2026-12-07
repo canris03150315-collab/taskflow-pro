@@ -723,3 +723,109 @@ describe('D：pickBatchApprovable', () => {
     expect(keys(M.pickBatchApprovable(items, c, opts))).toEqual(['schedule:1']);
   });
 });
+
+describe('終審修正：規則載入上限與批次錯誤分類', () => {
+  const U = (id, dept) => ({ id, department: dept });
+  const item = (id, owner, dept, created) => ({
+    key: `leave:${id}`,
+    kind: 'leave',
+    ownerId: owner,
+    deptId: dept,
+    leave: { id, user_id: owner, department_id: dept, status: 'PENDING', created_at: created },
+  });
+
+  it('pickRuleDeptsToLoad：由舊到新第一次出現的部門、略過已嘗試與空部門、受上限', () => {
+    const users = [U('a', 'A'), U('b', 'B'), U('c', 'C'), U('d', 'D')];
+    const items = [
+      item('3', 'c', 'C', '2026-12-03'),
+      item('1', 'a', 'A', '2026-12-01'),
+      item('2', 'b', 'B', '2026-12-02'),
+      item('4', 'a', 'A', '2026-12-04'),
+      item('5', 'd', 'D', '2026-12-05'),
+      item('6', 'zz', '', '2026-12-00'),
+    ];
+    expect(M.pickRuleDeptsToLoad(items, new Set(), users, 15)).toEqual(['A', 'B', 'C', 'D']);
+    expect(M.pickRuleDeptsToLoad(items, new Set(), users, 2)).toEqual(['A', 'B']);
+    expect(M.pickRuleDeptsToLoad(items, new Set(['A', 'C']), users, 2)).toEqual(['B', 'D']);
+    expect(M.pickRuleDeptsToLoad([], new Set(), users)).toEqual([]);
+  });
+
+  it('pickRuleDeptsToLoad：部門再多也只回上限個（預設 15）', () => {
+    const users = [];
+    const items = [];
+    for (let i = 0; i < 300; i++) {
+      users.push(U(`u${i}`, `D${i}`));
+      items.push(
+        item(String(i), `u${i}`, `D${i}`, `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}`)
+      );
+    }
+    expect(M.pickRuleDeptsToLoad(items, new Set(), users).length).toBe(15);
+  });
+
+  it('loadRulesLimited：同時最多 2 個請求', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const results = {};
+    await M.loadRulesLimited(
+      ['A', 'B', 'C', 'D', 'E', 'F'],
+      async () => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight--;
+        return 4;
+      },
+      (d, v) => {
+        results[d] = v;
+      }
+    );
+    expect(peak).toBe(2);
+    expect(Object.keys(results).length).toBe(6);
+  });
+
+  it('loadRulesLimited：失敗（null／例外）後不再開始新請求、不重試', async () => {
+    const calls = [];
+    const results = {};
+    await M.loadRulesLimited(
+      ['A', 'B', 'C', 'D', 'E', 'F'],
+      async (d) => {
+        calls.push(d);
+        await new Promise((r) => setTimeout(r, 5));
+        if (d === 'B') return null; // getRules 失敗（含 429）回 null
+        return 3;
+      },
+      (d, v) => {
+        results[d] = v;
+      }
+    );
+    expect(calls.length).toBeLessThanOrEqual(4); // A、B 同時；A 完成後再取 C，B 失敗後停
+    expect(calls.filter((d) => d === 'B').length).toBe(1);
+    expect(results.B).toBeNull();
+    expect(calls).not.toContain('F');
+    const thrown = [];
+    await M.loadRulesLimited(
+      ['A', 'B', 'C'],
+      async (d) => {
+        thrown.push(d);
+        throw new Error('429');
+      },
+      () => {},
+      1
+    );
+    expect(thrown).toEqual(['A']);
+  });
+
+  it('classifyBatchApproveError：已被處理→略過；其他→停止', () => {
+    const c = M.classifyBatchApproveError;
+    expect(c('leave', 400, '此假單狀態為「APPROVED」，無法再次操作')).toBe('skip');
+    expect(c('schedule', 400, '只能審核待審的排班（目前狀態：APPROVED）')).toBe('skip');
+    expect(c('leave', 409, '')).toBe('skip');
+    expect(c('schedule', 404, '')).toBe('skip');
+    expect(c('leave', 403, '權限不足')).toBe('stop');
+    expect(c('schedule', 500, 'x')).toBe('stop');
+    expect(c('leave', undefined, 'Failed to fetch')).toBe('stop');
+    expect(c('leave', 400, '請假原因含有不允許的字元')).toBe('stop');
+    expect(c('schedule', 400, '此假單狀態為「APPROVED」，無法再次操作')).toBe('stop');
+    expect(c('leave', 400, '只能審核待審的排班（目前狀態：APPROVED）')).toBe('stop');
+  });
+});

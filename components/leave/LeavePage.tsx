@@ -40,6 +40,10 @@ import {
   StaffingResult,
   StaffingItem,
   pickBatchApprovable,
+  pickRuleDeptsToLoad,
+  loadRulesLimited,
+  classifyBatchApproveError,
+  RULE_LOAD_LIMIT,
   expandDateRange,
   LEAVE_TYPES,
   normalizeLeaveType,
@@ -304,7 +308,16 @@ export function LeavePage({
   const canListUsers = ['BOSS', 'MANAGER', 'SUPERVISOR'].includes(currentUser.role);
   // 各部門最少在職人數：對待審單出現的部門各抓一次；失敗或未載入視為未知
   const [rulesByDept, setRulesByDept] = useState<Record<string, number | null>>({});
+  // 規則載入有上限：同時最多 2 個請求、每次進頁最多 RULE_LOAD_LIMIT 個部門（超過的維持未知）；
+  // 已嘗試過（含失敗）的部門不重抓；任何一次失敗（含 429）就停止後續佇列、不重試
   const rulesRequestedRef = useRef<Set<string>>(new Set());
+  const rulesBudgetRef = useRef(RULE_LOAD_LIMIT);
+  const rulesStoppedRef = useRef(false);
+  const rulesChainRef = useRef<Promise<void>>(Promise.resolve());
+  const fetchRuleMin = async (dept: string): Promise<number | null> => {
+    const r = await api.schedules.getRules(dept);
+    return typeof r?.min_on_duty_staff === 'number' ? r.min_on_duty_staff : null;
+  };
   const pendingItems = useMemo<StaffingItem[]>(() => {
     const out: StaffingItem[] = [];
     for (const l of leaves) {
@@ -331,24 +344,22 @@ export function LeavePage({
   }, [leaves, schedules, canReviewItem]);
   const staffingUsers = useMemo(() => (canListUsers ? users : []), [canListUsers, users]);
   useEffect(() => {
-    if (!canApprove || !canListUsers) return;
-    const depts = new Set<string>();
-    for (const it of pendingItems) {
-      const d = requesterDept(it.ownerId, it.deptId, staffingUsers);
-      if (d) depts.add(d);
-    }
-    depts.forEach((d) => {
-      if (rulesRequestedRef.current.has(d)) return;
-      rulesRequestedRef.current.add(d);
-      api.schedules
-        .getRules(d)
-        .then((r) =>
-          setRulesByDept((prev) => ({
-            ...prev,
-            [d]: typeof r?.min_on_duty_staff === 'number' ? r.min_on_duty_staff : null,
-          }))
-        )
-        .catch(() => setRulesByDept((prev) => ({ ...prev, [d]: null })));
+    if (!canApprove || !canListUsers || rulesStoppedRef.current) return;
+    const todo = pickRuleDeptsToLoad(
+      pendingItems,
+      rulesRequestedRef.current,
+      staffingUsers,
+      rulesBudgetRef.current
+    );
+    if (todo.length === 0) return;
+    todo.forEach((d) => rulesRequestedRef.current.add(d));
+    rulesBudgetRef.current -= todo.length;
+    rulesChainRef.current = rulesChainRef.current.then(() => {
+      if (rulesStoppedRef.current) return;
+      return loadRulesLimited(todo, fetchRuleMin, (d, v) => {
+        if (v === null) rulesStoppedRef.current = true;
+        setRulesByDept((prev) => ({ ...prev, [d]: v }));
+      });
     });
   }, [pendingItems, staffingUsers, canApprove, canListUsers]);
   const staffingByKey = useMemo(() => {
@@ -395,62 +406,87 @@ export function LeavePage({
     let failedAt: { line: string; reason: string } | null = null;
     let untouched = 0;
     try {
-      // ① 先重抓排休與請假，用最新資料重算
-      let freshLeaves: LeaveRequest[];
-      let freshSchedules: ScheduleRequest[];
-      try {
-        const [l, s] = await Promise.all([api.leaves.getAll(), api.schedules.getAll()]);
-        freshLeaves = Array.isArray(l) ? l : [];
-        freshSchedules = Array.isArray(s) ? s : [];
-      } catch (error: any) {
-        toast.error(error?.message || '重新載入資料失敗，未批准任何單');
-        return;
-      }
-      const allowed = new Set(allowedKeys);
-      const items: StaffingItem[] = [];
-      for (const l of freshLeaves) {
-        if (!isPendingLeave(l.status) || !canReviewItem(l.user_id)) continue;
-        items.push({
-          key: `leave:${l.id}`,
-          kind: 'leave',
-          ownerId: l.user_id,
-          deptId: l.department_id,
-          leave: l,
-        });
-      }
-      for (const s of freshSchedules) {
-        if (s.status !== 'PENDING' || !canReviewItem(s.user_id)) continue;
-        items.push({
-          key: `schedule:${s.id}`,
-          kind: 'schedule',
-          ownerId: s.user_id,
-          deptId: s.department_id,
-          schedule: s,
-        });
-      }
-      const picked = pickBatchApprovable(
-        items.filter((it) => allowed.has(it.key)),
-        {
-          users: staffingUsers,
-          minByDept: rulesByDept,
-          leaves: freshLeaves,
-          schedules: freshSchedules,
-        },
-        { currentUserId: currentUser.id, canReviewItem }
-      );
-      if (picked.length === 0) {
+      // ① 重抓排休、請假與涉及部門的規則，用最新資料重算（規則同樣受上限；抓不到的部門視為未知、不納入）
+      const recompute = async (keys: string[]): Promise<StaffingItem[] | null> => {
+        let freshLeaves: LeaveRequest[];
+        let freshSchedules: ScheduleRequest[];
+        try {
+          const [l, s] = await Promise.all([api.leaves.getAll(), api.schedules.getAll()]);
+          freshLeaves = Array.isArray(l) ? l : [];
+          freshSchedules = Array.isArray(s) ? s : [];
+        } catch (error: any) {
+          toast.error(error?.message || '重新載入資料失敗，未批准任何單');
+          return null;
+        }
+        const allowed = new Set(keys);
+        const items: StaffingItem[] = [];
+        for (const l of freshLeaves) {
+          if (!isPendingLeave(l.status) || !canReviewItem(l.user_id)) continue;
+          items.push({
+            key: `leave:${l.id}`,
+            kind: 'leave',
+            ownerId: l.user_id,
+            deptId: l.department_id,
+            leave: l,
+          });
+        }
+        for (const s of freshSchedules) {
+          if (s.status !== 'PENDING' || !canReviewItem(s.user_id)) continue;
+          items.push({
+            key: `schedule:${s.id}`,
+            kind: 'schedule',
+            ownerId: s.user_id,
+            deptId: s.department_id,
+            schedule: s,
+          });
+        }
+        const candidates = items.filter((it) => allowed.has(it.key));
+        const freshMin: Record<string, number | null> = {};
+        const depts = pickRuleDeptsToLoad(candidates, new Set(), staffingUsers, RULE_LOAD_LIMIT);
+        const job = rulesChainRef.current.then(() =>
+          loadRulesLimited(depts, fetchRuleMin, (d, v) => {
+            if (v === null) rulesStoppedRef.current = true;
+            freshMin[d] = v;
+          })
+        );
+        rulesChainRef.current = job.catch(() => {});
+        await job;
+        setRulesByDept((prev) => ({ ...prev, ...freshMin }));
+        // 只用這次剛抓到的規則；沒抓到的部門不在 freshMin 裡 → 未知 → 不收
+        return pickBatchApprovable(
+          candidates,
+          {
+            users: staffingUsers,
+            minByDept: freshMin,
+            leaves: freshLeaves,
+            schedules: freshSchedules,
+          },
+          { currentUserId: currentUser.id, canReviewItem }
+        );
+      };
+      const first = await recompute(allowedKeys);
+      if (!first) return;
+      if (first.length === 0) {
         toast.info('目前沒有人力足夠、可批次批准的單');
         return;
       }
+      const shown = first;
 
       // ② 確認視窗：逐行列出（最多 10 筆）
-      const lines = picked.slice(0, 10).map(batchLine);
-      const more = picked.length > 10 ? '\n…等 ' + (picked.length - 10) + ' 張' : '';
+      const lines = shown.slice(0, 10).map(batchLine);
+      const more = shown.length > 10 ? '\n…等 ' + (shown.length - 10) + ' 張' : '';
       const ok = await showConfirm(
-        `以下 ${picked.length} 張單批准後人力都足夠，確定一次批准？\n\n${lines.join('\n')}${more}`,
-        { title: '批次批准', confirmText: `批准 ${picked.length} 張` }
+        `以下 ${shown.length} 張單批准後人力都足夠，確定一次批准？\n\n${lines.join('\n')}${more}`,
+        { title: '批次批准', confirmText: `批准 ${shown.length} 張` }
       );
       if (!ok) return;
+
+      // 確認後再重抓、重算一次：只送「確認時名單 ∩ 重算後仍合格」的單；被剔除的算進略過
+      const second = await recompute(shown.map((it) => it.key));
+      if (!second) return;
+      const shownKeys = new Set(shown.map((it) => it.key));
+      const picked = second.filter((it) => shownKeys.has(it.key));
+      skipped += shown.length - picked.length;
 
       // ③ 依序批准；不逐張 toast、不逐張重抓
       for (let i = 0; i < picked.length; i++) {
@@ -467,12 +503,8 @@ export function LeavePage({
           approved++;
           markHandled(it.key);
         } catch (error: any) {
-          // 409／404＝已被別人處理或已撤回；請假單已非待審時後端回 400「無法再次操作」，同樣算已處理
-          const alreadyHandled =
-            error?.status === 409 ||
-            error?.status === 404 ||
-            (error?.status === 400 && /無法再次操作/.test(String(error?.message || '')));
-          if (alreadyHandled) {
+          // 已被處理（409／404／已非待審的 400）算略過；其他錯誤立即停止
+          if (classifyBatchApproveError(it.kind, error?.status, error?.message) === 'skip') {
             skipped++;
             continue;
           }
@@ -490,7 +522,7 @@ export function LeavePage({
         onRefresh();
         loadSchedules();
         const failed = failedAt ? 1 + untouched : 0;
-        let msg = `已批准 ${approved} 張，略過 ${skipped} 張（已被處理），未成功 ${failed} 張`;
+        let msg = `已批准 ${approved} 張，略過 ${skipped} 張（已被處理或人力已變），未成功 ${failed} 張`;
         if (failedAt) {
           msg += `。停在「${(failedAt as { line: string }).line}」（${(failedAt as { reason: string }).reason}），其後 ${untouched} 張未處理`;
         }

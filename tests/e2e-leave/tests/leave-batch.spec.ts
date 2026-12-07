@@ -3,6 +3,8 @@ import {
   createDept,
   createUser,
   createLeave,
+  createSchedule,
+  schedulesOf,
   leavesOf,
   call,
   uiLogin,
@@ -55,7 +57,9 @@ test.describe('批次批准', () => {
     await expect(dlg).not.toContainText(e1.name);
     await page.getByTestId('confirm-ok').click();
 
-    await expect(page.getByText('已批准 2 張，略過 0 張（已被處理），未成功 0 張')).toBeVisible();
+    await expect(
+      page.getByText('已批准 2 張，略過 0 張（已被處理或人力已變），未成功 0 張')
+    ).toBeVisible();
     await expect.poll(() => statusOf(e2)).toBe('APPROVED');
     expect(await statusOf(e3)).toBe('APPROVED');
     expect(await statusOf(e1)).toBe('PENDING');
@@ -79,7 +83,9 @@ test.describe('批次批准', () => {
     expect((await call('POST', `/leaves/${id1}/approve`, sup.token, {})).status).toBe(200);
     await page.getByTestId('confirm-ok').click();
 
-    await expect(page.getByText('已批准 1 張，略過 1 張（已被處理），未成功 0 張')).toBeVisible();
+    await expect(
+      page.getByText('已批准 1 張，略過 1 張（已被處理或人力已變），未成功 0 張')
+    ).toBeVisible();
     expect(await statusOf(e1)).toBe('APPROVED');
     await expect.poll(() => statusOf(e2)).toBe('APPROVED');
   });
@@ -106,7 +112,9 @@ test.describe('批次批准', () => {
     await page.getByTestId('batch-approve').click();
     await page.getByTestId('confirm-ok').click();
 
-    await expect(page.getByText(/已批准 1 張，略過 0 張（已被處理），未成功 2 張/)).toBeVisible();
+    await expect(
+      page.getByText(/已批准 1 張，略過 0 張（已被處理或人力已變），未成功 2 張/)
+    ).toBeVisible();
     await expect(page.getByText(/其後 1 張未處理/)).toBeVisible();
     expect(await statusOf(e1)).toBe('APPROVED');
     expect(await statusOf(e2)).toBe('PENDING');
@@ -133,5 +141,33 @@ test.describe('批次批准', () => {
       'unknown'
     );
     await expect(page.getByTestId('batch-approve')).toHaveCount(0);
+  });
+
+  test('bt5. 排休也一樣：確認前被別人先批准其中一張 → 略過 1、其餘成功、不報錯', async ({
+    page,
+    guard,
+  }) => {
+    // 後端對「已非待審」的排休回 400「只能審核待審的排班」，瀏覽器網路層與 api 層各留一行 console（預期）
+    guard.expectError(/status of 400|只能審核待審/);
+    const { sup, emps } = await makeDept(4, 3);
+    const [e1, e2] = emps;
+    await createSchedule(e1, [3]);
+    await createSchedule(e2, [10]);
+    const s1 = (await schedulesOf(e1))[0];
+
+    await uiLogin(page, sup);
+    await openLeaves(page);
+    await openInbox(page, 'schedule');
+    await expect(page.getByTestId('batch-approve')).toContainText('2 張');
+    await page.getByTestId('batch-approve').click();
+    await expect(page.getByTestId('confirm-dialog')).toContainText(e1.name);
+    expect((await call('POST', `/schedules/${s1.id}/approve`, sup.token, {})).status).toBe(200);
+    await page.getByTestId('confirm-ok').click();
+
+    await expect(
+      page.getByText('已批准 1 張，略過 1 張（已被處理或人力已變），未成功 0 張')
+    ).toBeVisible();
+    await expect.poll(async () => (await schedulesOf(e2))[0].status).toBe('APPROVED');
+    expect((await schedulesOf(e1))[0].status).toBe('APPROVED');
   });
 });
