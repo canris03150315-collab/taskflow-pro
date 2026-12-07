@@ -4,4 +4,4 @@
 - 老闆 token 由 globalSetup 用後端的環境設定簽 JWT 取得（不印出密鑰）；repo 路徑預設 C:/Users/canri/Projects/Migrated_From_USB/公司內部，可用環境變數 TASKFLOW_REPO、TASKFLOW_TEST_DB 覆蓋。
 - 第一次：`npm i && npx playwright install chromium`；跑：`npx playwright test --reporter=list`。
 - 後端限流 1000 次／15 分鐘／IP：測試用 X-Forwarded-For 假 IP 讓每個 context 各用一個桶子。
-- 已知：案例 8（即時更新）目前會失敗，原因是 utils/websocketClient.ts 連線後沒送 AUTH 訊息；修好後應轉綠。
+- 案例 8（即時更新）依賴 WebSocket 的 AUTH 訊息（utils/websocketClient.ts 已會送出），目前是綠的；若它變紅，先檢查 WebSocket 連線與 AUTH。

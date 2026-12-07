@@ -240,12 +240,45 @@ export async function openLeaves(page: Page, mobile = false) {
     // 底部「更多」被右下角浮動聊天鈕蓋住，改點頂部漢堡選單
     await page.locator('header button.md\\:hidden').first().click();
   }
-  await page.getByRole('button', { name: '假表管理', exact: true }).click();
+  // 側欄數字籤會改變按鈕的可及名稱，所以用 testid 而不是名稱
+  await page.getByTestId('nav-leaves').click();
   await expect(page.locator('h1', { hasText: '假表管理' })).toBeVisible();
 }
 
+export type LeaveTab = 'mine' | 'review' | 'team';
+/** 切分頁（點 tab-<名稱>，並等它變成選取狀態）。spec 內的分頁點擊一律走這裡。 */
+export async function gotoTab(page: Page, tab: LeaveTab) {
+  const t = page.getByTestId(`tab-${tab}`);
+  await t.click();
+  await expect(t).toHaveAttribute('aria-selected', 'true');
+}
+
+/** 收件匣：切到 tab-review，再選類型籤（all／leave／schedule）。 */
+export async function openInbox(page: Page, kind: 'all' | 'leave' | 'schedule' = 'all') {
+  await gotoTab(page, 'review');
+  await page.getByTestId(`inbox-filter-${kind}`).click();
+}
+
+/** 收件匣卡片（只在 tab-review）。 */
 export const card = (page: Page, id: string): Locator =>
   page.locator(`[data-testid="leave-card"][data-leave-id="${id}"]`);
+export const scheduleCard = (page: Page, id: string): Locator =>
+  page.locator(`[data-testid="schedule-card"][data-schedule-id="${id}"]`);
+/** 我的紀錄列（只在 tab-mine）。 */
+export const myLeaveRow = (page: Page, id: string): Locator =>
+  page.locator(`[data-testid="my-leave-row"][data-leave-id="${id}"]`);
+export const myScheduleRow = (page: Page, id: string): Locator =>
+  page.locator(`[data-testid="my-schedule-row"][data-schedule-id="${id}"]`);
+
+/** API 查某人的排休單。 */
+export async function schedulesOf(u: TestUser): Promise<any[]> {
+  const r = await call('GET', '/schedules', u.token);
+  const list = Array.isArray(r.json) ? r.json : (r.json?.schedules ?? []);
+  return list.filter((s: any) => s.user_id === u.id);
+}
+
+/** 'YYYY-MM' 鍵（對應 data-year-month）。 */
+export const ymKey = (year: number, month: number) => `${year}-${pad(month)}`;
 
 export async function noHorizontalScroll(page: Page) {
   const r = await page.evaluate(() => ({

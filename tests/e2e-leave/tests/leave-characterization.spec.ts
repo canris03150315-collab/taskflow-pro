@@ -11,6 +11,10 @@ import {
   uiLogin,
   openLeaves,
   card,
+  gotoTab,
+  openInbox,
+  myLeaveRow,
+  ymKey,
   call,
   leavesOf,
   REPO,
@@ -19,7 +23,7 @@ import {
 } from './helpers';
 
 /**
- * 特徵化測試：記錄 LeaveManagementView 重構前的「現況行為」，作為拆檔的安全網。
+ * 特徵化測試：記錄假表頁的既有功能行為（A1 改成三分頁後逐條改寫路徑，行為不變）。
  * 斷言以現況為準（不是理想規格）。
  */
 
@@ -81,42 +85,45 @@ async function approvedSchedule(sup: TestUser, emp: TestUser, days: number[]) {
   return s.id as string;
 }
 
-async function openScheduleReview(page: any) {
+async function openScheduleReview(page: any, view: 'pending' | 'done' = 'pending') {
   await openLeaves(page);
-  await page.getByTestId('tab-schedule').click();
-  await page.getByTestId('schedule-review-open').click();
+  await openInbox(page, 'schedule');
+  if (view === 'done') await page.getByTestId('inbox-status-done').click();
 }
 
-test.describe('特徵化（重構安全網）', () => {
-  test('C1. 規則設定：改每月最多天數／最少在職人數 → 存檔 → 橫幅新數字、重新整理後仍在', async ({
+const md = (ymd: string) => `${+ymd.slice(5, 7)}/${+ymd.slice(8, 10)}`;
+
+test.describe('特徵化（既有功能的安全網）', () => {
+  test('C1. 規則設定：改每月最多天數／最少在職人數 → 存檔 → 規則小字新數字、重新整理後仍在', async ({
     page,
   }) => {
     const { dept, sup } = await world();
     await uiLogin(page, sup);
     await openLeaves(page);
-    await page.getByTestId('tab-schedule').click();
+    await gotoTab(page, 'team');
     // 預設規則 8 天／25 號／3 人
-    await expect(page.getByText('部門規則：')).toBeVisible();
-    await expect(page.getByText(/每月最多\s*8\s*天休息/)).toBeVisible();
+    const line = page.getByTestId('team-rules-line');
+    await expect(line).toContainText('每月最多 8 天排休');
+    await expect(line).toContainText('建議每月 25 號前提交');
 
-    await page.getByRole('button', { name: '規則設定', exact: true }).click();
+    await page.getByTestId('rules-open').click();
     const dlg = page.getByRole('dialog');
-    await expect(dlg).toContainText('部門排班規則設定');
+    await expect(dlg).toContainText('部門排休規則設定');
     const nums = dlg.locator('input[type="number"]'); // 最多天數、截止日、最少在職
     await nums.nth(0).fill('5');
     await nums.nth(2).fill('2');
     await dlg.getByRole('button', { name: '保存規則', exact: true }).click();
     await expect(dlg).toHaveCount(0);
 
-    await expect(page.getByText(/每月最多\s*5\s*天休息/)).toBeVisible();
-    await expect(page.getByText(/最少\s*2\s*人在職/)).toBeVisible();
+    await expect(line).toContainText('每月最多 5 天排休');
+    await expect(line).toContainText('最少 2 人在職');
     // 後端也真的存了
     const rules = (await call('GET', `/schedules/rules/${dept.id}`, sup.token)).json;
     expect(rules.max_days_per_month).toBe(5);
     expect(rules.min_on_duty_staff).toBe(2);
 
     await page.reload();
-    // 重新整理後是否仍登入、預設分頁都以現況為準：必要時重新登入
+    // 重新整理後是否仍登入以現況為準：必要時重新登入
     if (
       await page
         .getByPlaceholder('請輸入您的員工帳號')
@@ -129,12 +136,12 @@ test.describe('特徵化（重構安全網）', () => {
       await page.waitForTimeout(500);
     }
     await openLeaves(page);
-    await page.getByTestId('tab-schedule').click();
-    await expect(page.getByText(/每月最多\s*5\s*天休息/)).toBeVisible();
-    await expect(page.getByText(/最少\s*2\s*人在職/)).toBeVisible();
+    await gotoTab(page, 'team');
+    await expect(page.getByTestId('team-rules-line')).toContainText('每月最多 5 天排休');
+    await expect(page.getByTestId('team-rules-line')).toContainText('最少 2 人在職');
   });
 
-  test('C2. 主管「調整」待審排休：改選日期 → 存檔 → 卡片日期／天數更新，API selected_days 已變', async ({
+  test('C2. 主管「調整日期」待審排休：改選日期 → 存檔 → 卡片日期／天數更新，API selected_days 已變', async ({
     page,
   }) => {
     const { sup, emp } = await world();
@@ -142,14 +149,16 @@ test.describe('特徵化（重構安全網）', () => {
     const before = (await schedulesOf(emp))[0];
     await uiLogin(page, sup);
     await openScheduleReview(page);
+    const nm = nextMonth();
     const c = page.getByTestId('schedule-card').filter({ hasText: emp.name });
-    await expect(c).toContainText('待審核');
-    await expect(c).toContainText('休息天數: 3 天');
-    await expect(c).toContainText('休息日期: 3, 10, 17');
+    await expect(c).toHaveAttribute('data-status', 'PENDING');
+    await expect(c).toHaveAttribute('data-year-month', ymKey(nm.year, nm.month));
+    await expect(c).toContainText('3、10、17 日（共 3 天）');
 
-    await c.getByRole('button', { name: /調整/ }).click();
+    await c.getByTestId('card-menu').click();
+    await c.getByTestId('menu-adjust').click();
     const dlg = page.getByRole('dialog');
-    await expect(dlg).toContainText('調整排班');
+    await expect(dlg).toContainText('調整排休');
     // 取消 17、新增 5 與 20
     await dlg.getByRole('button', { name: '17', exact: true }).click();
     await dlg.getByRole('button', { name: '5', exact: true }).click();
@@ -157,8 +166,7 @@ test.describe('特徵化（重構安全網）', () => {
     await dlg.getByRole('button', { name: /保存調整 \(4 天\)/ }).click();
     await expect(dlg).toHaveCount(0);
 
-    await expect(c).toContainText('休息天數: 4 天');
-    await expect(c).toContainText('休息日期: 3, 5, 10, 20');
+    await expect(c).toContainText('3、5、10、20 日（共 4 天）');
     const after = (await schedulesOf(emp))[0];
     expect(after.id).toBe(before.id);
     expect(JSON.parse(after.selected_days).sort((a: number, b: number) => a - b)).toEqual([
@@ -167,89 +175,94 @@ test.describe('特徵化（重構安全網）', () => {
     expect(after.total_days).toBe(4);
   });
 
-  test('C3. 刪除未來月份已批准排休：確認視窗 → 卡片變「已取消」；API 狀態 CANCELLED', async ({
+  test('C3. 取消未來月份已批准排休：確認視窗 → 卡片變「已取消」；API 狀態 CANCELLED', async ({
     page,
   }) => {
     const { sup, emp } = await world();
     const sid = await approvedSchedule(sup, emp, [4, 11, 18]);
     await uiLogin(page, sup);
-    await openScheduleReview(page);
+    await openScheduleReview(page, 'done');
     const c = page.getByTestId('schedule-card').filter({ hasText: emp.name });
+    await expect(c).toHaveAttribute('data-status', 'APPROVED');
     await expect(c).toContainText('已批准');
-    await expect(c.getByRole('button', { name: /調整/ })).toBeVisible();
-    await c.getByRole('button', { name: /刪除/ }).click();
+    await c.getByTestId('card-menu').click();
+    await expect(c.getByTestId('menu-adjust')).toBeVisible();
+    await c.getByTestId('menu-delete-schedule').click();
     const confirm = page.getByTestId('confirm-dialog');
     await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText(`確定要刪除 ${emp.name} 的`);
-    await expect(confirm).toContainText('排班嗎');
+    await expect(confirm).toContainText(`確定要取消 ${emp.name} 的`);
+    await expect(confirm).toContainText('排休嗎');
     await page.getByTestId('confirm-ok').click();
-    // 現況：卡片不會消失，而是變「已取消」且不再有調整／刪除鈕；後端把狀態改成 CANCELLED（不是真刪）
+    // 卡片不會消失，而是變「已取消」且沒有選單；後端把狀態改成 CANCELLED（不是真刪）
+    await expect(c).toHaveAttribute('data-status', 'CANCELLED');
     await expect(c).toContainText('已取消');
     await expect(c).not.toContainText('已批准');
-    await expect(c.getByRole('button', { name: /刪除|調整/ })).toHaveCount(0);
+    await expect(c.getByTestId('card-menu')).toHaveCount(0);
     const row = (await schedulesOf(emp)).find((s) => s.id === sid);
     expect(row?.status).toBe('CANCELLED');
   });
 
   test('C4a. 主管取消員工「已批准、未結束」的請假 → 狀態 CANCELLED', async ({ page }) => {
     const { sup, emp } = await world();
-    const id = await createLeave(emp, { start: nextWindow().start });
+    const w = nextWindow();
+    const id = await createLeave(emp, { start: w.start });
     expect((await call('POST', `/leaves/${id}/approve`, sup.token, {})).status).toBeLessThan(300);
     await uiLogin(page, sup);
     await openLeaves(page);
-    await page.getByTestId('tab-leave').click();
+    await openInbox(page, 'leave');
+    await page.getByTestId('inbox-status-done').click();
     const c = card(page, id);
     await expect(c).toHaveAttribute('data-status', 'APPROVED');
-    await c.getByTestId('leave-cancel').click();
+    await c.getByTestId('card-menu').click();
+    await c.getByTestId('leave-cancel-approved').click();
     const confirm = page.getByTestId('confirm-dialog');
-    await expect(confirm).toContainText('確定要取消這個假期申請嗎？');
+    await expect(confirm).toContainText(`確定要取消 ${md(w.start)} 的假嗎？`);
     await page.getByTestId('confirm-ok').click();
-    // 現況：取消後該張單不再以 APPROVED 顯示；以 API 為準
     await expect
       .poll(async () => (await leavesOf(emp)).find((l) => l.id === id)?.status)
       .toBe('CANCELLED');
-    await expect(card(page, id).getByTestId('leave-cancel')).toHaveCount(0);
+    await expect(card(page, id)).toHaveAttribute('data-status', 'CANCELLED');
+    await expect(card(page, id).getByTestId('leave-cancel-approved')).toHaveCount(0);
   });
 
   test('C4b. 申請人本人取消自己「已批准、未結束」的請假 → 狀態 CANCELLED', async ({ page }) => {
     const { sup, emp } = await world();
-    const id = await createLeave(emp, { start: nextWindow().start });
+    const w = nextWindow();
+    const id = await createLeave(emp, { start: w.start });
     expect((await call('POST', `/leaves/${id}/approve`, sup.token, {})).status).toBeLessThan(300);
     await uiLogin(page, emp);
     await openLeaves(page);
-    await page.getByTestId('tab-leave').click();
-    const c = card(page, id);
-    await expect(c).toHaveAttribute('data-status', 'APPROVED');
-    await c.getByTestId('leave-cancel').click();
-    await expect(page.getByTestId('confirm-dialog')).toContainText('確定要取消這個假期申請嗎？');
+    await gotoTab(page, 'mine');
+    const r = myLeaveRow(page, id);
+    await expect(r).toHaveAttribute('data-status', 'APPROVED');
+    await r.getByTestId('leave-cancel-approved').click();
+    await expect(page.getByTestId('confirm-dialog')).toContainText(
+      `確定要取消 ${md(w.start)} 的假嗎？`
+    );
     await page.getByTestId('confirm-ok').click();
     await expect
       .poll(async () => (await leavesOf(emp)).find((l) => l.id === id)?.status)
       .toBe('CANCELLED');
-    await expect(card(page, id).getByTestId('leave-cancel')).toHaveCount(0);
+    await expect(myLeaveRow(page, id).getByTestId('leave-cancel-approved')).toHaveCount(0);
   });
 
-  test('C5. 月曆上／下個月：標題年月正確（含 12 月→隔年 1 月）；今日卡日期不變', async ({
-    page,
-  }) => {
+  test('C5. 班表上／下個月：標題年月正確（含 12 月→隔年 1 月）；今日摘要不變', async ({ page }) => {
     const { sup } = await world();
     await uiLogin(page, sup);
     await openLeaves(page);
-    await page.getByTestId('tab-schedule').click();
-    await page.getByRole('button', { name: /查看完整月曆/ }).click();
-    const title = page
-      .locator('h2')
-      .filter({ hasText: /\d+ 年 \d+ 月/ })
-      .first();
-    const todayDay = String(new Date().getDate());
-    const todayNum = page.locator('div.text-3xl.font-bold.text-blue-600');
-    await expect(todayNum).toHaveText(todayDay);
+    await gotoTab(page, 'team');
+    const title = page.getByTestId('team-month-title');
+    const summary = page.getByTestId('team-today-summary');
+    await expect(summary).toContainText('今天：在職');
+    const summaryText = (await summary.innerText()).trim();
     const parse = async () => {
       const m = (await title.innerText()).match(/(\d+) 年 (\d+) 月/)!;
       return { year: +m[1], month: +m[2] };
     };
-    const next = page.getByRole('button', { name: /下個月/ });
-    const prev = page.getByRole('button', { name: /上個月/ });
+    const next = page.getByTestId('team-next');
+    const prev = page.getByTestId('team-prev');
+    await expect(next).toHaveAttribute('aria-label', '下個月');
+    await expect(prev).toHaveAttribute('aria-label', '上個月');
     let cur = await parse();
     // 一路按到 12 月，再按一次必須變成隔年 1 月
     for (let guard = 0; cur.month !== 12 && guard < 13; guard++) {
@@ -261,15 +274,15 @@ test.describe('特徵化（重構安全網）', () => {
     expect(cur.month).toBe(12);
     await next.click();
     await expect(title).toContainText(`${cur.year + 1} 年 1 月`);
-    await expect(todayNum).toHaveText(todayDay);
+    expect((await summary.innerText()).trim()).toBe(summaryText);
     await prev.click();
     await expect(title).toContainText(`${cur.year} 年 12 月`);
     await prev.click();
     await expect(title).toContainText(`${cur.year} 年 11 月`);
-    await expect(todayNum).toHaveText(todayDay);
+    expect((await summary.innerText()).trim()).toBe(summaryText);
   });
 
-  test('C6. 過去月份已批准排休沒有刪除鈕（有調整鈕）；對照未來月份已批准有刪除鈕', async ({
+  test('C6. 過去月份已批准排休沒有刪除項（有調整項）；對照未來月份已批准有刪除項', async ({
     page,
   }) => {
     const { dept, sup, emp } = await world();
@@ -287,14 +300,20 @@ test.describe('特徵化（重構安全網）', () => {
     await approvedSchedule(sup, emp2, [6, 13]);
     const nm = nextMonth();
     await uiLogin(page, sup);
-    await openScheduleReview(page);
+    await openScheduleReview(page, 'done');
     const pastCard = page.getByTestId('schedule-card').filter({ hasText: emp.name });
     const futureCard = page.getByTestId('schedule-card').filter({ hasText: emp2.name });
-    await expect(pastCard).toContainText(`${past.getFullYear()} 年 ${past.getMonth() + 1} 月`);
+    await expect(pastCard).toHaveAttribute(
+      'data-year-month',
+      ymKey(past.getFullYear(), past.getMonth() + 1)
+    );
     await expect(pastCard).toContainText('已批准');
-    await expect(pastCard.getByRole('button', { name: /調整/ })).toBeVisible();
-    await expect(pastCard.getByRole('button', { name: /刪除/ })).toHaveCount(0);
-    await expect(futureCard).toContainText(`${nm.year} 年 ${nm.month} 月`);
-    await expect(futureCard.getByRole('button', { name: /刪除/ })).toBeVisible();
+    await pastCard.getByTestId('card-menu').click();
+    await expect(pastCard.getByTestId('menu-adjust')).toBeVisible();
+    await expect(pastCard.getByTestId('menu-delete-schedule')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(futureCard).toHaveAttribute('data-year-month', ymKey(nm.year, nm.month));
+    await futureCard.getByTestId('card-menu').click();
+    await expect(futureCard.getByTestId('menu-delete-schedule')).toBeVisible();
   });
 });

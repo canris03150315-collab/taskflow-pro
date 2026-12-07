@@ -7,7 +7,9 @@ import {
   uiLogin,
   submitLogin,
   openLeaves,
+  gotoTab,
   card,
+  myLeaveRow,
   leavesOf,
   dayOffset,
 } from './helpers';
@@ -22,26 +24,27 @@ test.describe('員工申請與即時更新', () => {
     const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
     await uiLogin(page, sup);
     await openLeaves(page);
-    await page.getByTestId('tab-leave').click();
+    // 主管沒有待審 → 預設在「我的假」；手動點「待我審核」（點過就不會被自動切走）
+    await gotoTab(page, 'review');
     await expect(page.getByTestId('leave-card')).toHaveCount(0);
     await page.evaluate(() => ((window as any).__noReload = 'same-document'));
 
     const { page: ep } = await newCtx();
     await uiLogin(ep, emp);
     await openLeaves(ep);
-    await ep.getByTestId('tab-leave').click();
+    await gotoTab(ep, 'mine');
     await ep.getByTestId('leave-apply-open').click();
     const w = nextWindow();
     const dates = ep.locator('input[type="date"]');
     await dates.nth(0).fill(w.start);
     await dates.nth(1).fill(w.start);
     await ep.getByTestId('leave-apply-submit').click();
-    await expect(ep.getByTestId('leave-card')).toHaveCount(1);
+    await expect(ep.getByTestId('my-leave-row')).toHaveCount(1);
 
     // 主管這邊不碰任何東西
     await expect(page.getByTestId('leave-card')).toHaveCount(1, { timeout: 15_000 });
     await expect(page.getByTestId('leave-card').first()).toContainText(emp.name);
-    await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (1)');
+    await expect(page.getByTestId('tab-review')).toContainText('待我審核 (1)');
     expect(await page.evaluate(() => (window as any).__noReload)).toBe('same-document');
   });
 
@@ -53,7 +56,7 @@ test.describe('員工申請與即時更新', () => {
     const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
     await uiLogin(page, emp);
     await openLeaves(page);
-    await page.getByTestId('tab-leave').click();
+    await gotoTab(page, 'mine');
     await page.getByTestId('leave-apply-open').click();
 
     const dates = page.locator('input[type="date"]');
@@ -64,8 +67,11 @@ test.describe('員工申請與即時更新', () => {
     await dates.nth(1).fill(w.end);
     await expect(page.locator('input[type="number"][readonly]')).toHaveValue('3');
     await page.getByTestId('leave-apply-submit').dblclick();
-    await expect(page.getByTestId('leave-card')).toHaveCount(1);
-    await expect(page.getByTestId('leave-card').first()).toHaveAttribute('data-status', 'PENDING');
+    await expect(page.getByTestId('my-leave-row')).toHaveCount(1);
+    await expect(page.getByTestId('my-leave-row').first()).toHaveAttribute(
+      'data-status',
+      'PENDING'
+    );
     // 稍候讓任何多餘的請求落地，再用 API 確認
     await expect.poll(async () => (await leavesOf(emp)).length).toBe(1);
     expect((await leavesOf(emp))[0].status).toBe('PENDING');
@@ -78,7 +84,7 @@ test.describe('員工申請與即時更新', () => {
     await page.getByTestId('leave-apply-submit').click();
     // 這支 Toast（components/Toast.tsx）沒有 testid、約 3 秒消失，用文字定位
     await expect(page.getByText(/你在這段期間已有假單/)).toBeVisible();
-    await expect(page.getByTestId('leave-card')).toHaveCount(1);
+    await expect(page.getByTestId('my-leave-row')).toHaveCount(1);
     expect(await leavesOf(emp)).toHaveLength(1);
   });
 
@@ -99,9 +105,11 @@ test.describe('員工申請與即時更新', () => {
 
     await submitLogin(page, other.username, other.password);
     await openLeaves(page);
-    await page.getByTestId('tab-leave').click();
-    await expect(card(page, otherLeave)).toBeVisible();
-    await expect(card(page, empLeave)).toHaveCount(0);
-    await expect(page.getByTestId('leave-card')).toHaveCount(1);
+    await gotoTab(page, 'mine');
+    await expect(myLeaveRow(page, otherLeave)).toBeVisible();
+    await expect(myLeaveRow(page, empLeave)).toHaveCount(0);
+    await expect(page.getByTestId('my-leave-row')).toHaveCount(1);
+    // 員工沒有收件匣，也不會有任何收件匣卡片
+    await expect(page.getByTestId('leave-card')).toHaveCount(0);
   });
 });

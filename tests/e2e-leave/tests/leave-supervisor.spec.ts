@@ -7,9 +7,11 @@ import {
   insertLegacyLeave,
   uiLogin,
   openLeaves,
+  gotoTab,
+  openInbox,
   card,
+  myLeaveRow,
   call,
-  TestUser,
 } from './helpers';
 
 async function world() {
@@ -20,7 +22,7 @@ async function world() {
 }
 
 test.describe('主管審核請假', () => {
-  test('1. 登入表單登入（不重整）→ 請假管理分頁直接開、看得到待審特休、分頁帶待審數', async ({
+  test('1. 登入表單登入（不重整）→ 預設落在「待我審核」、看得到待審特休、分頁帶待審數', async ({
     page,
   }) => {
     const { sup, emp } = await world();
@@ -34,20 +36,23 @@ test.describe('主管審核請假', () => {
     });
     await uiLogin(page, sup);
     await openLeaves(page);
-    // 有待審 → 預設就開在請假分頁（不用點分頁）
-    await expect(page.getByTestId('leave-apply-open')).toBeVisible();
-    await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (1)');
+    // 有待審 → 預設就開在待我審核（不用點分頁）
+    await expect(page.getByTestId('tab-review')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('tab-mine')).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByTestId('tab-review')).toContainText('待我審核 (1)');
     const c = card(page, id);
     await expect(c).toBeVisible();
     await expect(c).toHaveAttribute('data-status', 'PENDING');
-    await expect(c).toContainText('特休');
+    await expect(c.getByTestId('leave-type')).toHaveText('特休');
     await expect(c).toContainText(emp.name);
-    await expect(c).toContainText('待審核');
+    await expect(c.getByTestId('status-chip')).toContainText('待審');
     await expect(c.getByTestId('leave-approve')).toBeVisible();
     await expect(c.getByTestId('leave-reject')).toBeVisible();
   });
 
-  test('2. 批准：留在請假分頁、卡變 APPROVED、沒有整頁載入畫面、待審數減一', async ({ page }) => {
+  test('2. 批准：留在待我審核、卡變 APPROVED 並留在原位、沒有整頁載入畫面、待審數減一', async ({
+    page,
+  }) => {
     const { sup, emp } = await world();
     const w1 = nextWindow();
     const w2 = nextWindow();
@@ -55,18 +60,20 @@ test.describe('主管審核請假', () => {
     const id2 = await createLeave(emp, { start: w2.start });
     await uiLogin(page, sup);
     await openLeaves(page);
-    await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (2)');
+    await expect(page.getByTestId('tab-review')).toContainText('待我審核 (2)');
     // 在分頁鈕上做記號：元件若被卸載重建，記號會消失
-    await page.getByTestId('tab-leave').evaluate((el) => el.setAttribute('data-e2e-mark', 'alive'));
+    await page
+      .getByTestId('tab-review')
+      .evaluate((el) => el.setAttribute('data-e2e-mark', 'alive'));
     await watchSpinner(page);
     await card(page, id1).getByTestId('leave-approve').click();
     await expect(card(page, id1)).toHaveAttribute('data-status', 'APPROVED');
     await expect(card(page, id1)).toContainText('已批准');
-    await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (1)');
-    // 仍在請假分頁（申請鈕只在請假分頁出現）、另一張仍待審
-    await expect(page.getByTestId('leave-apply-open')).toBeVisible();
+    await expect(page.getByTestId('tab-review')).toContainText('待我審核 (1)');
+    // 仍在待我審核、另一張仍待審
+    await expect(page.getByTestId('tab-review')).toHaveAttribute('aria-selected', 'true');
     await expect(card(page, id2)).toHaveAttribute('data-status', 'PENDING');
-    await expect(page.getByTestId('tab-leave')).toHaveAttribute('data-e2e-mark', 'alive');
+    await expect(page.getByTestId('tab-review')).toHaveAttribute('data-e2e-mark', 'alive');
     expect(await spinnerSeen(page), '批准過程不該出現全螢幕載入畫面').toBe(false);
     await expect(card(page, id1).getByTestId('leave-approve')).toHaveCount(0);
   });
@@ -117,10 +124,10 @@ test.describe('主管審核請假', () => {
     });
     await uiLogin(page, sup);
     await openLeaves(page);
-    await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (2)');
+    await expect(page.getByTestId('tab-review')).toContainText('待我審核 (2)');
     await expect(card(page, a)).toBeVisible();
     await expect(card(page, a)).toHaveAttribute('data-status', 'CONFLICT');
-    await expect(card(page, a)).toContainText('有衝突');
+    await expect(card(page, a).getByTestId('status-chip')).toContainText('有重疊');
     await expect(card(page, a)).toContainText('與本人另一張假單重疊');
     await expect(page.getByText('覆蓋批准')).toHaveCount(0);
     await card(page, a).getByTestId('leave-approve').click();
@@ -130,7 +137,7 @@ test.describe('主管審核請假', () => {
     await page.getByTestId('reject-confirm').click();
     await expect(card(page, b)).toHaveAttribute('data-status', 'REJECTED');
     await expect(card(page, b)).toContainText('衝突駁回');
-    await expect(page.getByTestId('tab-leave')).not.toContainText('(');
+    await expect(page.getByTestId('tab-review')).not.toContainText('(');
   });
 
   test('5. leave_type=「特休」舊單：有特休徽章，假別篩選「特休」仍看得到', async ({ page }) => {
@@ -145,9 +152,11 @@ test.describe('主管審核請假', () => {
     const sick = await createLeave(emp, { start: nextWindow().start, type: 'SICK' });
     await uiLogin(page, sup);
     await openLeaves(page);
+    await openInbox(page, 'leave');
     const c = card(page, id);
     await expect(c).toBeVisible();
-    await expect(c.getByText('特休', { exact: true })).toBeVisible();
+    await expect(c.getByTestId('leave-type')).toHaveText('特休');
+    await expect(card(page, sick)).toBeVisible();
     const typeSelect = page
       .locator('select')
       .filter({ has: page.locator('option', { hasText: '特休' }) });
@@ -168,12 +177,12 @@ test.describe('主管審核請假', () => {
     await uiLogin(page, sup);
     await openLeaves(page);
     await expect(card(page, id)).toBeVisible();
-    await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (1)');
+    await expect(page.getByTestId('tab-review')).toContainText('待我審核 (1)');
     await card(page, id).getByTestId('leave-approve').click();
     await expect(card(page, id)).toHaveAttribute('data-status', 'APPROVED');
   });
 
-  test('7. 主管自己的待審單：沒有批准／駁回鈕、有提示；老闆看得到並可批', async ({
+  test('7. 主管自己的待審單：只在「我的假」、沒有批准／駁回鈕、有提示；老闆看得到並可批', async ({
     page,
     newCtx,
   }) => {
@@ -181,18 +190,22 @@ test.describe('主管審核請假', () => {
     const id = await createLeave(sup, { start: nextWindow().start });
     await uiLogin(page, sup);
     await openLeaves(page);
-    await page.getByTestId('tab-leave').click(); // 自己的單不計待審 → 預設開排班分頁
-    const c = card(page, id);
-    await expect(c).toBeVisible();
-    await expect(c).toContainText('需由上一層主管審核');
-    await expect(c.getByTestId('leave-approve')).toHaveCount(0);
-    await expect(c.getByTestId('leave-reject')).toHaveCount(0);
+    // 自己的單不計待審 → 預設開「我的假」
+    await expect(page.getByTestId('tab-mine')).toHaveAttribute('aria-selected', 'true');
+    const row = myLeaveRow(page, id);
+    await expect(row).toBeVisible();
+    await expect(row).toContainText('需由上一層主管審核');
+    await expect(row.getByTestId('leave-approve')).toHaveCount(0);
+    await expect(row.getByTestId('leave-reject')).toHaveCount(0);
+    // 不在自己的收件匣
+    await gotoTab(page, 'review');
+    await expect(card(page, id)).toHaveCount(0);
 
     const boss = await createUser({ role: 'BOSS', department: dept.id, label: '老闆' });
     const { page: bp } = await newCtx();
     await uiLogin(bp, boss);
     await openLeaves(bp);
-    await bp.getByTestId('tab-leave').click();
+    await gotoTab(bp, 'review');
     const bc = card(bp, id);
     await expect(bc).toBeVisible();
     await expect(bc.getByTestId('leave-approve')).toBeVisible();
@@ -218,15 +231,15 @@ test.describe('主管審核請假', () => {
     });
     await uiLogin(page, plain);
     await openLeaves(page);
-    await page.getByTestId('tab-schedule').click();
-    await expect(page.getByTestId('schedule-review-open')).toBeVisible();
+    await gotoTab(page, 'review');
+    await expect(page.getByTestId('inbox-filter-schedule')).toBeVisible();
     await expect(page.getByTestId('dept-select')).toHaveCount(0);
 
     const { page: p2 } = await newCtx();
     await uiLogin(p2, perm);
     await openLeaves(p2);
-    await p2.getByTestId('tab-schedule').click();
-    await expect(p2.getByTestId('schedule-review-open')).toBeVisible();
+    await gotoTab(p2, 'review');
+    await expect(p2.getByTestId('inbox-filter-schedule')).toBeVisible();
     await expect(p2.getByTestId('dept-select')).toBeVisible();
     // 補一個旁證：沒權限的主管 API 只拿得到本部門
     const other = await createDept();

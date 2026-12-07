@@ -24,13 +24,13 @@ test('13. 手機 375x812：看得到卡、批准鈕點得到、頁面沒有橫�
   await submitLogin(page, sup.username, sup.password, true);
   await openLeaves(page, true);
 
-  await expect(page.getByTestId('tab-leave')).toContainText('請假管理 (1)');
+  await expect(page.getByTestId('tab-review')).toContainText('待我審核 (1)');
   const c = card(page, id);
   await expect(c).toBeVisible();
   await expect(c.getByTestId('leave-approve')).toBeInViewport();
   await noHorizontalScroll(page);
   await c.getByTestId('leave-approve').tap();
   await expect(c).toHaveAttribute('data-status', 'APPROVED');
-  await expect(page.getByTestId('tab-leave')).not.toContainText('(');
+  await expect(page.getByTestId('tab-review')).not.toContainText('(');
   await noHorizontalScroll(page);
 });
