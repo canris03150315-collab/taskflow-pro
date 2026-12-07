@@ -32,6 +32,18 @@ async function createTestApp(opts = {}) {
     /* 已存在 */
   }
 
+  // 出勤相關欄位同樣只存在於正式站的 knex migration；測試環境補上
+  for (const sql of [
+    'ALTER TABLE attendance_records ADD COLUMN clockout_missing INTEGER DEFAULT 0',
+    'ALTER TABLE users ADD COLUMN exclude_from_attendance INTEGER DEFAULT 0',
+  ]) {
+    try {
+      db.db.prepare(sql).run();
+    } catch (e) {
+      /* 已存在 */
+    }
+  }
+
   // 可注入的假 wsServer；預設 null（與既有測試行為相同）
   let injectedWs = null;
   const setWsServer = (ws) => {

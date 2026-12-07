@@ -1,0 +1,802 @@
+/**
+ * 打卡路由（routes/attendance.js）特徵化測試。
+ *
+ * 目的：在改任何邏輯之前，把「現有行為」釘住，包含現有的錯誤行為。
+ * 測試名稱含「現況」者＝已知不理想、但目前就是這樣；之後的 commit 會刻意改變它們，
+ * 屆時在同一個 commit 修改斷言並於 commit 訊息說明（計畫 3.3、5）。
+ *
+ * 只用本機暫存資料庫，不連任何遠端。
+ */
+const { createTestApp, addDays, taipeiToday } = require('./helpers/testApp');
+const { attendanceRoutes } = require('../dist/routes/attendance');
+
+let t;
+let U;
+const H = 3600 * 1000;
+const MIN = 60 * 1000;
+const T = taipeiToday();
+
+beforeAll(async () => {
+  t = await createTestApp({
+    mount: (app) => {
+      app.use('/api/attendance', attendanceRoutes);
+    },
+  });
+});
+afterAll(async () => {
+  await t.close();
+});
+
+beforeEach(async () => {
+  t.db.db.prepare('DELETE FROM attendance_records').run();
+  t.db.db.prepare('DELETE FROM system_logs').run();
+  t.db.db.prepare('DELETE FROM users').run();
+  U = {
+    boss: await t.makeUser({ role: 'BOSS', department: 'Management' }),
+    mgr: await t.makeUser({ role: 'MANAGER', department: 'Management' }),
+    supA: await t.makeUser({ role: 'SUPERVISOR', department: 'A' }),
+    supB: await t.makeUser({ role: 'SUPERVISOR', department: 'B' }),
+    supA2: await t.makeUser({ role: 'SUPERVISOR', department: 'A' }),
+    empA: await t.makeUser({ role: 'EMPLOYEE', department: 'A' }),
+    empA2: await t.makeUser({ role: 'EMPLOYEE', department: 'A' }),
+    empB: await t.makeUser({ role: 'EMPLOYEE', department: 'B' }),
+  };
+});
+
+let seq = 0;
+// 直接寫一筆打卡紀錄（繞過 API，用來造各種舊資料）
+function insertRecord(user, o = {}) {
+  const id = o.id || `rec-${++seq}-${Math.random().toString(36).slice(2, 6)}`;
+  t.db.db
+    .prepare(
+      `INSERT INTO attendance_records
+       (id,user_id,date,clock_in,clock_out,duration_minutes,work_hours,status,is_manual,manual_by,manual_reason,clockout_missing)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+    )
+    .run(
+      id,
+      user.id,
+      o.date || T,
+      o.clock_in,
+      o.clock_out === undefined ? null : o.clock_out,
+      o.duration_minutes === undefined ? null : o.duration_minutes,
+      o.work_hours === undefined ? null : o.work_hours,
+      o.status || (o.clock_out ? 'OFFLINE' : 'ONLINE'),
+      o.is_manual ? 1 : 0,
+      o.manual_by || null,
+      o.manual_reason || null,
+      o.clockout_missing ? 1 : 0
+    );
+  return id;
+}
+const rec = (id) => t.dbGet('SELECT * FROM attendance_records WHERE id = ?', [id]);
+const recsOf = (user) =>
+  t.dbAll('SELECT * FROM attendance_records WHERE user_id = ? ORDER BY clock_in', [user.id]);
+const agoIso = (ms) => new Date(Date.now() - ms).toISOString();
+
+// 把 Date.now() 固定在某個時間點，只在 fn 期間生效（flagStaleOpenRecords 與 clock-out 都用 Date.now()）
+async function withNow(ms, fn) {
+  const spy = jest.spyOn(Date, 'now').mockReturnValue(ms);
+  try {
+    return await fn();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+describe('上班／簽退基本流程', () => {
+  test('上班打卡建立一筆 ONLINE 紀錄，date 為台灣今天、clock_in 為 ISO UTC', async () => {
+    const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
+    const rows = recsOf(U.empA);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].date).toBe(T);
+    expect(rows[0].status).toBe('ONLINE');
+    expect(rows[0].clock_out).toBeNull();
+    expect(rows[0].clock_in).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  });
+
+  test('簽退工時以 Math.round 分鐘計算（開卡 125 分 20 秒前 → 125）', async () => {
+    const id = insertRecord(U.empA, { clock_in: agoIso(125 * MIN + 20 * 1000) });
+    const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(r.body.message).toBe('簽退成功');
+    const row = rec(id);
+    expect(row.duration_minutes).toBe(125);
+    expect(row.status).toBe('OFFLINE');
+    expect(row.clock_out).toBeTruthy();
+    expect(row.clockout_missing).toBe(0);
+  });
+
+  test('簽退工時四捨五入：開卡 125 分 40 秒前 → 126', async () => {
+    const id = insertRecord(U.empA, { clock_in: agoIso(125 * MIN + 40 * 1000) });
+    await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(rec(id).duration_minutes).toBe(126);
+  });
+
+  test('已有今日未簽退紀錄再上班 → 400「今日已打卡，請先簽退」', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(1 * H) });
+    const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('今日已打卡，請先簽退');
+    expect(recsOf(U.empA)).toHaveLength(1);
+  });
+
+  test('沒有未簽退紀錄就簽退 → 400「尚未打卡，請先簽到」', async () => {
+    const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('尚未打卡，請先簽到');
+  });
+
+  test('12 小時班簽退不帶 16 小時 warning', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(12 * H) });
+    const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(r.body.warning).toBeUndefined();
+  });
+
+  test('同日兩班：簽退後同一天可以再上班，產生第二筆；status 回最新一筆', async () => {
+    insertRecord(U.empA, {
+      clock_in: agoIso(5 * H),
+      clock_out: agoIso(4 * H),
+      duration_minutes: 60,
+    });
+    const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(recsOf(U.empA)).toHaveLength(2);
+    const st = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(st.body.today.status).toBe('CLOCKED_IN');
+    expect(st.body.today.canClockOut).toBe(true);
+    expect(st.body.today.record.clock_out).toBeNull();
+  });
+
+  test('status：今日第一次打卡前為 NOT_CLOCKED_IN；簽退後為 CLOCKED_OUT 且可再上班', async () => {
+    const s0 = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(s0.body.today.status).toBe('NOT_CLOCKED_IN');
+    expect(s0.body.today.canClockIn).toBe(true);
+    insertRecord(U.empA, {
+      clock_in: agoIso(3 * H),
+      clock_out: agoIso(1 * H),
+      duration_minutes: 120,
+    });
+    const s1 = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(s1.body.today.status).toBe('CLOCKED_OUT');
+    expect(s1.body.today.canClockIn).toBe(true);
+    expect(s1.body.today.canClockOut).toBe(false);
+  });
+
+  test('status 的 week 欄位：今日一筆 60 分鐘 → 1 天、60 分、「1h 0m」', async () => {
+    insertRecord(U.empA, {
+      clock_in: agoIso(3 * H),
+      clock_out: agoIso(2 * H),
+      duration_minutes: 60,
+    });
+    const st = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(st.body.week).toEqual({ total_days: 1, total_minutes: 60, total_work_time: '1h 0m' });
+  });
+});
+
+describe('13 小時門檻（忘記簽退）', () => {
+  test('剛好 13 小時 → 不標記（現況：運算子是 >）', async () => {
+    const now = Date.now();
+    const id = insertRecord(U.empA, { clock_in: new Date(now - 13 * H).toISOString() });
+    const st = await withNow(now, () => t.api('GET', '/api/attendance/status', U.empA.token));
+    expect(st.body.today.status).toBe('CLOCKED_IN');
+    expect(rec(id).clockout_missing).toBe(0);
+    expect(rec(id).clock_out).toBeNull();
+  });
+
+  test('13 小時又 1 毫秒 → 標記', async () => {
+    const now = Date.now();
+    const id = insertRecord(U.empA, { clock_in: new Date(now - 13 * H - 1).toISOString() });
+    await withNow(now, () => t.api('GET', '/api/attendance/status', U.empA.token));
+    expect(rec(id).clockout_missing).toBe(1);
+  });
+
+  test('12 小時 59 分 → 不標記；13 小時 01 分 → 標記', async () => {
+    const a = insertRecord(U.empA, { clock_in: agoIso(12 * H + 59 * MIN) });
+    const b = insertRecord(U.empA2, { clock_in: agoIso(13 * H + 1 * MIN) });
+    await t.api('GET', '/api/attendance/status', U.empA.token);
+    await t.api('GET', '/api/attendance/status', U.empA2.token);
+    expect(rec(a).clockout_missing).toBe(0);
+    expect(rec(a).clock_out).toBeNull();
+    expect(rec(b).clockout_missing).toBe(1);
+  });
+
+  test('被標記紀錄的欄位：clock_out=clock_in、工時 0、status=OFFLINE、flag=1、work_hours 不寫', async () => {
+    const ci = agoIso(14 * H);
+    const id = insertRecord(U.empA, { clock_in: ci });
+    await t.api('GET', '/api/attendance/status', U.empA.token);
+    const row = rec(id);
+    expect(row.clock_out).toBe(ci);
+    expect(row.duration_minutes).toBe(0);
+    expect(row.status).toBe('OFFLINE');
+    expect(row.clockout_missing).toBe(1);
+    expect(row.work_hours).toBeNull();
+    expect(row.is_manual).toBe(0);
+  });
+
+  test('clock-in 也會先標記殘留，然後允許開新的一班', async () => {
+    const old = insertRecord(U.empA, { clock_in: agoIso(20 * H), date: addDays(T, -1) });
+    const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(rec(old).clockout_missing).toBe(1);
+    expect(recsOf(U.empA)).toHaveLength(2);
+  });
+
+  test('clock-in 時 clock_in 損毀的未簽退紀錄（現況）一律標記，clock_out 退回用「現在」', async () => {
+    const id = insertRecord(U.empA, { clock_in: 'garbage' });
+    await t.api('GET', '/api/attendance/status', U.empA.token);
+    const row = rec(id);
+    expect(row.clockout_missing).toBe(1);
+    expect(row.duration_minutes).toBe(0);
+    expect(row.clock_out).toMatch(/Z$/);
+  });
+
+  test('在已過 13 小時的未簽退紀錄上按簽退 → 標記、工時 0、回帶提示訊息', async () => {
+    const ci = agoIso(15 * H);
+    const id = insertRecord(U.empA, { clock_in: ci });
+    // 直接打 clock-out（先不經過 status/clock-in 的標記）
+    const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(r.body.message).toMatch(/已標記為「可能未打卡」/);
+    expect(r.body.record.clockout_missing).toBe(1);
+    const row = rec(id);
+    expect(row.clock_out).toBe(ci);
+    expect(row.duration_minutes).toBe(0);
+    expect(row.clockout_missing).toBe(1);
+  });
+});
+
+describe('跨日與同日多筆的現況缺陷', () => {
+  test('現況：昨天開卡、未滿 13 小時仍未簽退，今天再按上班會多開一筆（兩筆都未簽退）', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(2 * H), date: addDays(T, -1) });
+    const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
+    expect(r.status).toBe(200); // 之後會改成 200 + alreadyClockedIn、不新增
+    const open = recsOf(U.empA).filter((x) => x.clock_out === null);
+    expect(open).toHaveLength(2);
+  });
+
+  test('現況：status 只看今天日期的最新一筆；今天已簽退一筆時，昨天未簽退的那筆被蓋掉', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(3 * H), date: addDays(T, -1) }); // 昨天開、未簽退
+    insertRecord(U.empA, {
+      clock_in: agoIso(2 * H),
+      clock_out: agoIso(1 * H),
+      duration_minutes: 60,
+    });
+    const st = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(st.body.today.status).toBe('CLOCKED_OUT');
+    expect(st.body.today.canClockIn).toBe(true);
+  });
+
+  test('status：今天沒有紀錄時，才去找任何未簽退的（跨日進行中的班）', async () => {
+    const id = insertRecord(U.empA, { clock_in: agoIso(3 * H), date: addDays(T, -1) });
+    const st = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(st.body.today.status).toBe('CLOCKED_IN');
+    expect(st.body.today.record.id).toBe(id);
+  });
+});
+
+describe('GET / 讀取範圍', () => {
+  test('EMPLOYEE 只看到自己的紀錄', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(1 * H) });
+    insertRecord(U.empB, { clock_in: agoIso(1 * H) });
+    const r = await t.api('GET', '/api/attendance', U.empA.token);
+    expect(r.status).toBe(200);
+    expect(r.body.records).toHaveLength(1);
+    expect(r.body.records[0].user_id).toBe(U.empA.id);
+  });
+
+  test('現況（維持現狀，老闆已定案）：SUPERVISOR 讀到全公司，含其他部門', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(1 * H) });
+    insertRecord(U.empB, { clock_in: agoIso(1 * H) });
+    const r = await t.api('GET', '/api/attendance', U.supA.token);
+    expect(r.status).toBe(200);
+    expect(r.body.records.map((x) => x.user_id).sort()).toEqual([U.empA.id, U.empB.id].sort());
+  });
+
+  test('BOSS 與 MANAGER 也讀到全部', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(1 * H) });
+    insertRecord(U.empB, { clock_in: agoIso(1 * H) });
+    for (const u of [U.boss, U.mgr]) {
+      const r = await t.api('GET', '/api/attendance', u.token);
+      expect(r.body.records).toHaveLength(2);
+    }
+  });
+
+  test('只回近 90 天：100 天前的排除、30 天前的包含', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(1 * H), date: addDays(T, -100) });
+    insertRecord(U.empA, { clock_in: agoIso(2 * H), date: addDays(T, -30) });
+    const r = await t.api('GET', '/api/attendance', U.empA.token);
+    expect(r.body.records).toHaveLength(1);
+    expect(r.body.records[0].date).toBe(addDays(T, -30));
+  });
+
+  test('沒帶 token → 401', async () => {
+    const r = await t.api('GET', '/api/attendance', null);
+    expect(r.status).toBe(401);
+  });
+});
+
+describe('POST /manual 現況', () => {
+  const day = addDays(T, -3);
+
+  test('權限：EMPLOYEE 403', async () => {
+    const r = await t.api('POST', '/api/attendance/manual', U.empA.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(403);
+  });
+
+  test('缺欄位 400', async () => {
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '09:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('缺少必要欄位');
+  });
+
+  test('對象不存在 404', async () => {
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: 'nope',
+      date: day,
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(404);
+  });
+
+  test('SUPERVISOR 補其他部門 403；補同部門主管 403；補同部門員工 200', async () => {
+    const body = (u) => ({
+      userId: u.id,
+      date: day,
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    const other = await t.api('POST', '/api/attendance/manual', U.supA.token, body(U.empB));
+    expect(other.status).toBe(403);
+    const sup = await t.api('POST', '/api/attendance/manual', U.supA.token, body(U.supA2));
+    expect(sup.status).toBe(403);
+    const ok = await t.api('POST', '/api/attendance/manual', U.supA.token, body(U.empA));
+    expect(ok.status).toBe(200);
+  });
+
+  test('新增模式：存無時區字串 YYYY-MM-DDTHH:mm，工時 540 分、work_hours "9.00"、is_manual=1', async () => {
+    const r = await t.api('POST', '/api/attendance/manual', U.mgr.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: '忘記打卡',
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.mode).toBe('create');
+    const row = recsOf(U.empA)[0];
+    expect(row.clock_in).toBe(`${day}T09:00`);
+    expect(row.clock_out).toBe(`${day}T18:00`);
+    expect(row.duration_minutes).toBe(540);
+    expect(row.work_hours).toBe(9);
+    expect(row.status).toBe('OFFLINE');
+    expect(row.is_manual).toBe(1);
+    expect(row.manual_by).toBe(U.mgr.id);
+    expect(row.manual_reason).toBe('忘記打卡');
+  });
+
+  test('現況：下班早於上班也照存，工時為負數（沒有時間驗證）', async () => {
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '18:00',
+      clockOut: '09:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(200);
+    expect(recsOf(U.empA)[0].duration_minutes).toBe(-540);
+  });
+
+  test('現況：超過 16 小時、甚至未來的日期都照存（沒有上限與未來檢查）', async () => {
+    const future = addDays(T, 5);
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: future,
+      clockIn: '00:00',
+      clockOut: '23:59',
+      reason: 'x',
+    });
+    expect(r.status).toBe(200);
+    expect(recsOf(U.empA)[0].duration_minutes).toBe(23 * 60 + 59);
+  });
+
+  test('現況：同日已有完整紀錄 → 400「該日期已有完整打卡記錄」', async () => {
+    insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T09:00`,
+      clock_out: `${day}T18:00`,
+      duration_minutes: 540,
+    });
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('該日期已有完整打卡記錄');
+  });
+
+  test('現況（bug）：同日只有「待補登」那筆（clock_out=clock_in 佔位）→ 400，補登修不通', async () => {
+    const ci = `${day}T08:00:00.000Z`;
+    insertRecord(U.empA, {
+      date: day,
+      clock_in: ci,
+      clock_out: ci,
+      duration_minutes: 0,
+      clockout_missing: 1,
+    });
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '08:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('該日期已有完整打卡記錄');
+    expect(recsOf(U.empA)[0].clockout_missing).toBe(1);
+  });
+
+  test('現況：同日有未簽退紀錄 → 走更新模式；clock_out 存無時區字串、clockout_missing 不動、不改 clock_in', async () => {
+    const ci = `${day}T08:00:00.000Z`;
+    const id = insertRecord(U.empA, { date: day, clock_in: ci });
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '08:00',
+      clockOut: '17:00',
+      reason: '補',
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.mode).toBe('update');
+    const row = rec(id);
+    expect(row.clock_in).toBe(ci);
+    expect(row.clock_out).toBe(`${day}T17:00`);
+    expect(row.is_manual).toBe(1);
+    expect(row.manual_by).toBe(U.boss.id);
+    // 現況（時區 bug）：工時用伺服器本地時區解析「無時區的下班字串」與「ISO Z 的上班」相減，
+    // 所以結果隨容器時區改變。這裡只釘住公式本身，不釘具體數字。
+    const expected = Math.floor((new Date(`${day}T17:00`) - new Date(ci)) / 60000);
+    expect(row.duration_minutes).toBe(expected);
+  });
+
+  test('現況：同日兩筆時，POST /manual 任取一筆（沒有 ORDER BY）判斷；兩筆都存在不會新增第三筆', async () => {
+    insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T08:00`,
+      clock_out: `${day}T12:00`,
+      duration_minutes: 240,
+    });
+    insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T13:00`,
+      clock_out: `${day}T18:00`,
+      duration_minutes: 300,
+    });
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: day,
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(400);
+    expect(recsOf(U.empA)).toHaveLength(2);
+  });
+});
+
+describe('PUT /manual/:id 現況', () => {
+  const day = addDays(T, -3);
+  const mk = (user, extra = {}) =>
+    insertRecord(user, {
+      date: day,
+      clock_in: `${day}T09:00`,
+      clock_out: `${day}T18:00`,
+      duration_minutes: 540,
+      is_manual: true,
+      manual_by: U.boss.id,
+      manual_reason: '原因',
+      ...extra,
+    });
+
+  test('EMPLOYEE 403；找不到 404；非補登紀錄 400', async () => {
+    const id = mk(U.empA);
+    const e = await t.api('PUT', `/api/attendance/manual/${id}`, U.empA.token, {
+      clockOut: '19:00',
+    });
+    expect(e.status).toBe(403);
+    const n = await t.api('PUT', '/api/attendance/manual/nope', U.boss.token, {
+      clockOut: '19:00',
+    });
+    expect(n.status).toBe(404);
+    const plain = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T09:00`,
+      clock_out: `${day}T18:00`,
+      duration_minutes: 540,
+    });
+    const p = await t.api('PUT', `/api/attendance/manual/${plain}`, U.boss.token, {
+      clockOut: '19:00',
+    });
+    expect(p.status).toBe(400);
+    expect(p.body.error).toBe('只能修改補登記錄');
+  });
+
+  test('BOSS 修改下班：工時重算（無時區字串同一種解析，結果穩定）、不動 manual_by', async () => {
+    const id = mk(U.empA);
+    const r = await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, {
+      clockOut: '19:00',
+      reason: '改',
+    });
+    expect(r.status).toBe(200);
+    const row = rec(id);
+    expect(row.clock_out).toBe(`${day}T19:00`);
+    expect(row.duration_minutes).toBe(600);
+    expect(row.manual_reason).toBe('改');
+    expect(row.manual_by).toBe(U.boss.id);
+  });
+
+  test('現況：SUPERVISOR 不能改其他部門', async () => {
+    const id = mk(U.empB);
+    const r = await t.api('PUT', `/api/attendance/manual/${id}`, U.supA.token, {
+      clockOut: '19:00',
+    });
+    expect(r.status).toBe(403);
+  });
+
+  test('現況（bug）：SUPERVISOR 可以改「自己的」補登紀錄（只檢查部門）', async () => {
+    const id = mk(U.supA);
+    const r = await t.api('PUT', `/api/attendance/manual/${id}`, U.supA.token, {
+      clockOut: '20:00',
+    });
+    expect(r.status).toBe(200);
+    expect(rec(id).duration_minutes).toBe(660);
+  });
+
+  test('現況（bug）：下班早於上班也存成負工時', async () => {
+    const id = mk(U.empA);
+    const r = await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, {
+      clockOut: '07:00',
+    });
+    expect(r.status).toBe(200);
+    expect(rec(id).duration_minutes).toBe(-120);
+  });
+
+  test('現況：不清 clockout_missing（待補登的補登紀錄經此修改後旗標仍為 1）', async () => {
+    const id = mk(U.empA, { clockout_missing: 1 });
+    await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, { clockOut: '19:00' });
+    expect(rec(id).clockout_missing).toBe(1);
+  });
+});
+
+describe('PUT /:id（BOSS 編輯）現況', () => {
+  const day = addDays(T, -2);
+
+  test('只有 BOSS：MANAGER／SUPERVISOR／EMPLOYEE 都 403', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+    });
+    for (const u of [U.mgr, U.supA, U.empA]) {
+      const r = await t.api('PUT', `/api/attendance/${id}`, u.token, {
+        clock_out: `${day}T10:00:00.000Z`,
+      });
+      expect(r.status).toBe(403);
+    }
+  });
+
+  test('找不到 404', async () => {
+    const r = await t.api('PUT', '/api/attendance/nope', U.boss.token, {
+      clock_in: 'a',
+      clock_out: 'b',
+    });
+    expect(r.status).toBe(404);
+  });
+
+  test('兩個時間都送：工時用 Math.round 重算（ISO Z 字串，與時區無關）', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+    });
+    const r = await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T10:30:20.000Z`,
+    });
+    expect(r.status).toBe(200);
+    expect(rec(id).duration_minutes).toBe(570);
+  });
+
+  test('只送一個時間：工時維持原值（現況）', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+    });
+    await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_out: `${day}T12:00:00.000Z`,
+    });
+    const row = rec(id);
+    expect(row.clock_out).toBe(`${day}T12:00:00.000Z`);
+    expect(row.duration_minutes).toBe(480);
+  });
+
+  test('現況（bug）：老闆編輯待補登紀錄、送來有效下班時間，clockout_missing 仍為 1', async () => {
+    const ci = `${day}T01:00:00.000Z`;
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: ci,
+      clock_out: ci,
+      duration_minutes: 0,
+      clockout_missing: 1,
+    });
+    await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: ci,
+      clock_out: `${day}T10:00:00.000Z`,
+    });
+    const row = rec(id);
+    expect(row.duration_minutes).toBe(540);
+    expect(row.clockout_missing).toBe(1);
+  });
+
+  test('現況（bug）：下班早於上班存成負工時；佔位值（下班=上班）原樣存、工時 0', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T05:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 240,
+    });
+    await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T05:00:00.000Z`,
+      clock_out: `${day}T03:00:00.000Z`,
+    });
+    expect(rec(id).duration_minutes).toBe(-120);
+    await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T05:00:00.000Z`,
+      clock_out: `${day}T05:00:00.000Z`,
+    });
+    expect(rec(id).duration_minutes).toBe(0);
+  });
+
+  test('現況：不寫 is_manual／manual_by；notes 被忽略（表裡沒有該欄位）', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+    });
+    const r = await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T10:00:00.000Z`,
+      notes: '備註',
+    });
+    expect(r.status).toBe(200);
+    const row = rec(id);
+    expect(row.is_manual).toBe(0);
+    expect(row.manual_by).toBeNull();
+    expect(row.manual_reason).toBeNull();
+  });
+
+  test('現況：沒有稽核（system_logs 沒有 ATTENDANCE_* 紀錄）', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+    });
+    await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T10:00:00.000Z`,
+    });
+    expect(t.dbAll("SELECT * FROM system_logs WHERE action LIKE 'ATTENDANCE%'")).toHaveLength(0);
+  });
+});
+
+describe('DELETE /:id 現況', () => {
+  const day = addDays(T, -2);
+  const mk = (user) =>
+    insertRecord(user, {
+      date: day,
+      clock_in: `${day}T09:00`,
+      clock_out: `${day}T18:00`,
+      duration_minutes: 540,
+    });
+
+  test('EMPLOYEE 403；找不到 404', async () => {
+    const id = mk(U.empA);
+    const e = await t.api('DELETE', `/api/attendance/${id}`, U.empA.token);
+    expect(e.status).toBe(403);
+    expect(rec(id)).toBeTruthy();
+    const n = await t.api('DELETE', '/api/attendance/nope', U.boss.token);
+    expect(n.status).toBe(404);
+  });
+
+  test('SUPERVISOR 刪其他部門 403；刪同部門 200 並真的刪掉', async () => {
+    const other = mk(U.empB);
+    const o = await t.api('DELETE', `/api/attendance/${other}`, U.supA.token);
+    expect(o.status).toBe(403);
+    const same = mk(U.empA);
+    const s = await t.api('DELETE', `/api/attendance/${same}`, U.supA.token);
+    expect(s.status).toBe(200);
+    expect(rec(same)).toBeUndefined();
+  });
+
+  test('現況（bug）：SUPERVISOR 可以刪自己的打卡紀錄', async () => {
+    const id = mk(U.supA);
+    const r = await t.api('DELETE', `/api/attendance/${id}`, U.supA.token);
+    expect(r.status).toBe(200);
+    expect(rec(id)).toBeUndefined();
+  });
+
+  test('BOSS／MANAGER 可刪；現況沒有稽核', async () => {
+    const a = mk(U.empA);
+    const b = mk(U.empB);
+    expect((await t.api('DELETE', `/api/attendance/${a}`, U.boss.token)).status).toBe(200);
+    expect((await t.api('DELETE', `/api/attendance/${b}`, U.mgr.token)).status).toBe(200);
+    expect(t.dbAll("SELECT * FROM system_logs WHERE action LIKE 'ATTENDANCE%'")).toHaveLength(0);
+  });
+});
+
+describe('權限矩陣總表（路由 × 角色）', () => {
+  const day = addDays(T, -4);
+  test('POST /manual：BOSS／MANAGER／SUPERVISOR 通過、EMPLOYEE 403', async () => {
+    const out = {};
+    for (const [k, u] of Object.entries({ boss: U.boss, mgr: U.mgr, supA: U.supA, empA: U.empA })) {
+      const r = await t.api('POST', '/api/attendance/manual', u.token, {
+        userId: U.empA2.id,
+        date: addDays(day, -Object.keys(out).length),
+        clockIn: '09:00',
+        clockOut: '18:00',
+        reason: 'x',
+      });
+      out[k] = r.status;
+    }
+    expect(out).toEqual({ boss: 200, mgr: 200, supA: 200, empA: 403 });
+  });
+
+  test('clock-in／clock-out／status：任何登入者皆可（含 BOSS）', async () => {
+    for (const u of [U.boss, U.mgr, U.supA, U.empA]) {
+      expect((await t.api('GET', '/api/attendance/status', u.token)).status).toBe(200);
+    }
+    expect((await t.api('POST', '/api/attendance/clock-in', U.boss.token, {})).status).toBe(200);
+  });
+
+  test('未登入：所有路由 401', async () => {
+    for (const [m, p] of [
+      ['GET', '/api/attendance'],
+      ['GET', '/api/attendance/status'],
+      ['POST', '/api/attendance/clock-in'],
+      ['POST', '/api/attendance/clock-out'],
+      ['POST', '/api/attendance/manual'],
+      ['PUT', '/api/attendance/manual/x'],
+      ['PUT', '/api/attendance/x'],
+      ['DELETE', '/api/attendance/x'],
+    ]) {
+      const r = await t.api(m, p, null, {});
+      expect(r.status).toBe(401);
+    }
+  });
+});
