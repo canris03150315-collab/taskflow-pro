@@ -10,9 +10,14 @@ import {
   canReviewItem as canReviewItemFor,
   getRuleTargetDept,
   canPickRuleDept,
-  countPendingLeaves,
   countPendingSchedules,
   getDefaultTab,
+  getSeenStorageKey,
+  parseSeenMap,
+  computeUnseenResults,
+  buildSeenMap,
+  SeenMap,
+  MyItemStatus,
   formatMdRange,
   formatScheduleMonth,
 } from './leaveModel';
@@ -33,9 +38,21 @@ interface LeavePageProps {
   departments: DepartmentDef[];
   leaves: LeaveRequest[];
   onRefresh: () => void;
+  /** 待審總數（由 App 持有，側欄徽章與 tab-review 共用同一個值） */
+  pendingTotal: number;
+  /** 排休清單抓完或動作後回寫給 App（App 自己過濾待審，不會觸發再抓） */
+  onSchedulesChanged: (list: ScheduleRequest[]) => void;
 }
 
-export function LeavePage({ currentUser, users, departments, leaves, onRefresh }: LeavePageProps) {
+export function LeavePage({
+  currentUser,
+  users,
+  departments,
+  leaves,
+  onRefresh,
+  pendingTotal,
+  onSchedulesChanged,
+}: LeavePageProps) {
   const toast = useToast();
 
   const reviewScope = getReviewScope(currentUser);
@@ -47,10 +64,48 @@ export function LeavePage({ currentUser, users, departments, leaves, onRefresh }
 
   const [schedules, setSchedules] = useState<ScheduleRequest[]>([]);
 
-  // 待審數（tab-review (N)）：我「能審」的待審請假＋待審排休（D-18）
-  const pendingLeaveCount = countPendingLeaves(leaves, currentUser);
-  const pendingScheduleCount = countPendingSchedules(schedules, currentUser);
-  const pendingTotal = pendingLeaveCount + pendingScheduleCount;
+  const [schedulesLoaded, setSchedulesLoaded] = useState(false);
+  const [schedulesLoadFailed, setSchedulesLoadFailed] = useState(false);
+
+  // ---- 結果提示：我的單狀態變了而且還沒看 → 新結果／tab-mine-dot ----
+  const seenStorageKey = getSeenStorageKey(currentUser.id);
+  const [seenMap, setSeenMap] = useState<SeenMap | null>(() => {
+    try {
+      return parseSeenMap(localStorage.getItem(seenStorageKey));
+    } catch {
+      return null;
+    }
+  });
+  const myItems: MyItemStatus[] = useMemo(
+    () => [
+      ...leaves
+        .filter((l) => l.user_id === currentUser.id)
+        .map((l) => ({ key: `leave:${l.id}`, status: l.status })),
+      ...schedules
+        .filter((s) => s.user_id === currentUser.id)
+        .map((s) => ({ key: `schedule:${s.id}`, status: s.status })),
+    ],
+    [leaves, schedules, currentUser.id]
+  );
+  const myItemsRef = useRef(myItems);
+  myItemsRef.current = myItems;
+  const writeSeen = useCallback(() => {
+    const map = buildSeenMap(myItemsRef.current);
+    setSeenMap(map);
+    try {
+      localStorage.setItem(seenStorageKey, JSON.stringify(map));
+    } catch {
+      /* 瀏覽器不給寫就算了：最壞只是下次再提示一次 */
+    }
+  }, [seenStorageKey]);
+  // 資料載入完才判斷；沒有紀錄（新裝置／第一次）→ 當作都看過，直接寫基準
+  useEffect(() => {
+    if (schedulesLoaded && seenMap === null) writeSeen();
+  }, [schedulesLoaded, seenMap, writeSeen]);
+  const newResultKeys = useMemo(
+    () => (schedulesLoaded ? computeUnseenResults(myItems, seenMap) : []),
+    [schedulesLoaded, myItems, seenMap]
+  );
 
   // 預設分頁：審核者且有待審 → 待我審核；其餘 → 我的假
   const [activeTab, setActiveTab] = useState<TabKey>(() => getDefaultTab(canApprove, pendingTotal));
@@ -79,6 +134,17 @@ export function LeavePage({ currentUser, users, departments, leaves, onRefresh }
     clearHandled();
     setActiveTab(tab);
   };
+
+  // 停在「我的假」滿 3 秒，或離開這個分頁／頁面時，把目前狀態寫回「已看過」
+  // （資料還沒載入時不動作，也避免開發模式 StrictMode 的假卸載提早寫入）
+  useEffect(() => {
+    if (activeTab !== 'mine' || !schedulesLoaded) return;
+    const timer = window.setTimeout(writeSeen, 3000);
+    return () => {
+      window.clearTimeout(timer);
+      writeSeen();
+    };
+  }, [activeTab, schedulesLoaded, writeSeen]);
 
   const [showApplyModal, setShowApplyModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
@@ -375,9 +441,13 @@ export function LeavePage({ currentUser, users, departments, leaves, onRefresh }
     try {
       const data = await api.schedules.getAll();
       setSchedules(data);
+      setSchedulesLoaded(true);
+      setSchedulesLoadFailed(false);
+      onSchedulesChanged(data);
     } catch (error: any) {
+      // 失敗：保留舊資料，顯示可重試的提示，不當成空清單
       console.error('載入排休失敗:', error);
-      toast.error('載入排休失敗');
+      setSchedulesLoadFailed(true);
     }
   };
 
@@ -638,10 +708,35 @@ export function LeavePage({ currentUser, users, departments, leaves, onRefresh }
               }`}
             >
               {t.label}
+              {t.key === 'mine' && newResultKeys.length > 0 && (
+                <span
+                  data-testid="tab-mine-dot"
+                  aria-label="有新結果"
+                  className="ml-1 inline-block w-2 h-2 rounded-full bg-red-500 align-middle"
+                />
+              )}
             </button>
           ))}
         </div>
       </div>
+
+      {schedulesLoadFailed && (
+        <div
+          role="alert"
+          data-testid="schedules-load-error"
+          className="mx-3 sm:mx-6 mt-3 p-3 rounded-lg bg-orange-50 border border-orange-200 text-sm text-orange-800 flex items-center justify-between gap-3"
+        >
+          <span>排休資料沒更新成功，顯示的可能不是最新的。</span>
+          <button
+            type="button"
+            data-testid="schedules-load-retry"
+            onClick={() => loadSchedules()}
+            className="min-h-[44px] px-4 rounded-lg font-bold bg-orange-600 text-white whitespace-nowrap"
+          >
+            重試
+          </button>
+        </div>
+      )}
 
       <div
         role="tabpanel"
@@ -658,6 +753,7 @@ export function LeavePage({ currentUser, users, departments, leaves, onRefresh }
             canReviewItem={canReviewItem}
             scheduleMonth={nextMonthDefault}
             submissionDeadline={rulesForm.submission_deadline}
+            newResultKeys={newResultKeys}
             onOpenApply={() => setShowApplyModal(true)}
             onOpenSchedule={() => setShowScheduleModal(true)}
             onWithdrawLeave={handleWithdrawLeave}

@@ -269,3 +269,64 @@ export const pickScheduleForCard = (
 /** 預設分頁：審核者且有待審 → 'review'；其餘 → 'mine' */
 export const getDefaultTab = (canApprove: boolean, pendingCount: number): 'mine' | 'review' =>
   canApprove && pendingCount > 0 ? 'review' : 'mine';
+
+/** 只留待審排休（App 層只存這一份，避免寫回後又觸發重抓） */
+export const pickPendingSchedules = (list: ScheduleRequest[]): ScheduleRequest[] =>
+  (Array.isArray(list) ? list : []).filter((s) => s.status === 'PENDING');
+
+/** 側欄與 tab-review 共用的待審總數：我能審的待審請假＋我能審的待審排休（D-13、D-18） */
+export const countPendingTotal = (
+  leaves: LeaveRequest[],
+  pendingSchedules: ScheduleRequest[],
+  currentUser: User
+): number =>
+  countPendingLeaves(leaves, currentUser) + countPendingSchedules(pendingSchedules, currentUser);
+
+// ---- 結果提示（新結果）----
+// 「已看過」記錄：key（leave:ID / schedule:ID）→ 上次看過的狀態
+
+export type SeenMap = Record<string, string>;
+export interface MyItemStatus {
+  key: string;
+  status: string;
+}
+
+/** 這些狀態才算「結果」；待審、重疊不算 */
+const RESULT_STATUSES = ['APPROVED', 'REJECTED', 'CANCELLED'];
+
+export const getSeenStorageKey = (userId: string): string => `taskflow_leave_seen_${userId}`;
+
+/** 讀 localStorage 字串；壞資料或沒有紀錄都回 null（視為從沒記過） */
+export const parseSeenMap = (raw: string | null | undefined): SeenMap | null => {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as SeenMap) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 找出「狀態變了而且還沒看」的項目。
+ * 沒有任何紀錄（新裝置／清過瀏覽器／第一次）→ 全部視為已看，不提示。
+ * 紀錄裡沒有的單 → 視為已看（不是「結果」）。
+ */
+export const computeUnseenResults = (items: MyItemStatus[], seen: SeenMap | null): string[] => {
+  if (!seen) return [];
+  return items
+    .filter(
+      (it) =>
+        Object.prototype.hasOwnProperty.call(seen, it.key) &&
+        seen[it.key] !== it.status &&
+        RESULT_STATUSES.includes(it.status)
+    )
+    .map((it) => it.key);
+};
+
+/** 把目前所有項目的狀態寫成「已看」；已不存在的單順便丟掉 */
+export const buildSeenMap = (items: MyItemStatus[]): SeenMap => {
+  const map: SeenMap = {};
+  for (const it of items) map[it.key] = it.status;
+  return map;
+};

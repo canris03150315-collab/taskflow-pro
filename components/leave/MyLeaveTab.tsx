@@ -27,6 +27,7 @@ interface MyLeaveTabProps {
   canReviewItem: (ownerId: string) => boolean;
   scheduleMonth: { year: number; month: number }; // 摘要卡帶的月份（預設下個月）
   submissionDeadline: number;
+  newResultKeys: string[]; // 有新結果的單（leave:ID / schedule:ID）
   onOpenApply: () => void;
   onOpenSchedule: () => void;
   onWithdrawLeave: (leave: LeaveRequest) => void;
@@ -45,6 +46,7 @@ export function MyLeaveTab({
   canReviewItem,
   scheduleMonth,
   submissionDeadline,
+  newResultKeys,
   onOpenApply,
   onOpenSchedule,
   onWithdrawLeave,
@@ -102,6 +104,7 @@ export function MyLeaveTab({
             canApprove && !canReviewItem(rec.leave.user_id) && isPendingLeave(rec.leave.status)
           }
           today={today}
+          isNew={newResultKeys.includes(`leave:${rec.leave.id}`)}
           onWithdraw={onWithdrawLeave}
           onCancelApproved={onCancelApprovedLeave}
         />
@@ -113,6 +116,7 @@ export function MyLeaveTab({
           needsUpperReview={
             canApprove && !canReviewItem(rec.schedule.user_id) && rec.schedule.status === 'PENDING'
           }
+          isNew={newResultKeys.includes(`schedule:${rec.schedule.id}`)}
           onWithdraw={onWithdrawSchedule}
         />
       </Fragment>
@@ -230,16 +234,29 @@ export function MyLeaveTab({
   );
 }
 
+function NewResultTag() {
+  return (
+    <span
+      data-testid="result-new"
+      className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-600 text-white whitespace-nowrap"
+    >
+      新結果
+    </span>
+  );
+}
+
 function LeaveRow({
   leave,
   needsUpperReview,
   today,
+  isNew,
   onWithdraw,
   onCancelApproved,
 }: {
   leave: LeaveRequest;
   needsUpperReview: boolean;
   today: string;
+  isNew: boolean;
   onWithdraw: (l: LeaveRequest) => void;
   onCancelApproved: (l: LeaveRequest) => void;
 }) {
@@ -266,6 +283,7 @@ function LeaveRow({
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <StatusChip status={leave.status} />
+          {isNew && <NewResultTag />}
           {(leave.has_conflict === 1 || leave.status === 'CONFLICT') && (
             <span className="text-xs text-orange-700">與其他假重疊，待主管決定</span>
           )}
@@ -303,10 +321,12 @@ function LeaveRow({
 function ScheduleRow({
   schedule,
   needsUpperReview,
+  isNew,
   onWithdraw,
 }: {
   schedule: ScheduleRequest;
   needsUpperReview: boolean;
+  isNew: boolean;
   onWithdraw: (s: ScheduleRequest) => void;
 }) {
   const days = parseSelectedDays(schedule.selected_days);
@@ -325,6 +345,7 @@ function ScheduleRow({
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <StatusChip status={schedule.status} />
+          {isNew && <NewResultTag />}
           {needsUpperReview && <span className="text-xs text-slate-500">需由上一層主管審核</span>}
         </div>
         {schedule.status === 'REJECTED' && schedule.review_notes && (

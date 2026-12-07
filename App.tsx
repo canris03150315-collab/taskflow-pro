@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo, useEffect, useRef, Suspense, lazy } from 'react';
+﻿import React, { useState, useMemo, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import {
   Role,
   Task,
@@ -42,6 +42,12 @@ import {
   startOfWeek,
 } from './utils/taskStatus';
 import { showToast, showSuccess, showError, showWarning, showConfirm } from './utils/dialogService';
+import {
+  ScheduleRequest,
+  getReviewScope,
+  pickPendingSchedules,
+  countPendingTotal,
+} from './components/leave/leaveModel';
 
 // 動態載入大型組件 - 程式碼分割優化
 import { FloatingChatButton } from './components/FloatingChatButton';
@@ -134,6 +140,8 @@ function AppContent() {
   const [financeRecords, setFinanceRecords] = useState<FinanceRecord[]>([]);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
+  // 待審排休（只存 PENDING；假表頁抓完清單後回寫，側欄徽章與 tab-review 共用）
+  const [pendingSchedules, setPendingSchedules] = useState<ScheduleRequest[]>([]);
   const [backendVersion, setBackendVersion] = useState<string>('載入中...');
 
   // WebSocket Client
@@ -295,6 +303,51 @@ function AppContent() {
       if (!silent) showError('更新假單資料失敗，顯示的可能不是最新資料');
     }
   };
+
+  // 假表頁回寫排休清單：App 自己過濾出待審，不再觸發重抓
+  const handleSchedulesChanged = useCallback((list: ScheduleRequest[]) => {
+    setPendingSchedules(pickPendingSchedules(list));
+  }, []);
+
+  // 只重抓待審排休；失敗保留舊值（不當成 0 筆）
+  const refreshPendingSchedules = async () => {
+    const requestedBy = currentUserIdRef.current;
+    try {
+      const list = await api.schedules.getAll();
+      if (!requestedBy || currentUserIdRef.current !== requestedBy) return;
+      handleSchedulesChanged(list);
+    } catch (error) {
+      console.error('更新待審排休失敗:', error);
+    }
+  };
+
+  // 側欄待審數的更新時機：登入後、回到前景、審核者每 60 秒（頁面可見時）。全 App 只有這一個計時器
+  const reviewerUserId =
+    currentUser && getReviewScope(currentUser) !== 'NONE' ? currentUser.id : null;
+  useEffect(() => {
+    if (!reviewerUserId) return;
+    const tick = () => {
+      refreshLeaves(true);
+      refreshPendingSchedules();
+    };
+    tick();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') tick();
+    }, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewerUserId]);
+
+  const pendingReviewTotal = currentUser
+    ? countPendingTotal(leaves, pendingSchedules, currentUser)
+    : 0;
 
   useEffect(() => {
     loadData();
@@ -621,6 +674,7 @@ function AppContent() {
     currentUserIdRef.current = null;
     setCurrentUser(null); // WebSocket effect 的清理會關閉連線，下次登入再重連＋AUTH
     setLeaves([]); // 避免下一個登入的人看到上一個人的假單
+    setPendingSchedules([]);
     setCurrentPage(isCentralMode ? 'central-dashboard' : 'dashboard');
     setBoardTab('all');
     setSelectedTaskCategory(null);
@@ -1535,20 +1589,35 @@ function AppContent() {
         </button>
       );
     }
+    const leavesPending = id === 'leaves' ? pendingReviewTotal : 0;
     return (
       <button
         data-testid={id === 'leaves' ? 'nav-leaves' : undefined}
+        aria-label={leavesPending > 0 ? `${config.label}，${leavesPending} 筆待審` : undefined}
         key={id}
         onClick={() => {
           setCurrentPage(id);
           setIsMobileMenuOpen(false);
         }}
-        className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition font-bold ${isSidebarCollapsed ? 'justify-center' : ''} ${currentPage === id ? 'bg-blue-50 text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-800'}`}
+        className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition font-bold ${isSidebarCollapsed ? 'justify-center relative' : ''} ${currentPage === id ? 'bg-blue-50 text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-800'}`}
       >
         {isSidebarCollapsed ? (
           <span className="text-xl">{config.icon}</span>
         ) : (
           <span>{config.label}</span>
+        )}
+        {leavesPending > 0 && (
+          <span
+            data-testid="nav-leaves-badge"
+            aria-hidden="true"
+            className={
+              isSidebarCollapsed
+                ? 'absolute top-1 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[11px] leading-[18px] text-center'
+                : 'ml-auto min-w-[22px] h-[22px] px-1.5 rounded-full bg-red-500 text-white text-xs leading-[22px] text-center'
+            }
+          >
+            {leavesPending > 99 ? '99+' : leavesPending}
+          </span>
         )}
       </button>
     );
@@ -2011,6 +2080,8 @@ function AppContent() {
                   departments={departments}
                   leaves={leaves}
                   onRefresh={() => refreshLeaves()}
+                  pendingTotal={pendingReviewTotal}
+                  onSchedulesChanged={handleSchedulesChanged}
                 />
               )}
               {currentPage === 'personnel' && (

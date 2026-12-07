@@ -917,14 +917,10 @@ const RealApi = {
       request<void>('PUT', `/leaves/rules/${departmentId}`, rules),
   },
   schedules: {
+    // 失敗要丟出去：呼叫端保留舊資料並提示重試，不可悄悄變成空清單
     getAll: async (): Promise<any[]> => {
-      try {
-        const response = await request<any[] | { schedules: any[] }>('GET', '/schedules');
-        return Array.isArray(response) ? response : response.schedules || [];
-      } catch (error) {
-        console.error('Failed to get schedules', error);
-        return [];
-      }
+      const response = await request<any[] | { schedules: any[] }>('GET', '/schedules');
+      return Array.isArray(response) ? response : response.schedules || [];
     },
     submit: async (data: any) => request<any>('POST', '/schedules', data),
     update: async (id: string, data: any) => request<any>('PUT', `/schedules/${id}`, data),
