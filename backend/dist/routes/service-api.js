@@ -1,7 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
-const { validateNewLeave } = require('../utils/leave-policy');
+const { validateNewLeave, todayTaipei } = require('../utils/leave-policy');
+const attendanceStore = require('../utils/attendance-store');
 
 // ============================================================
 // HELPERS (same pattern as ai-assistant.js)
@@ -129,12 +130,22 @@ router.get('/context', (req, res) => {
     // Count users who should be tracked for attendance (exclude exempt users)
     const eligibleUsers = users.filter(u => !u.exclude_from_attendance).length;
     const exemptUsers = userCount - eligibleUsers;
+    // 總部儀表板讀的 today：母集＝在職且非免打卡；present＝不重複人數（只算母集內）；rate＝0–100、一位小數
+    const inactiveIds = new Set(safeQuery(db, 'SELECT id FROM users WHERE is_active = 0').map(r => r.id));
+    const eligibleIds = new Set(users.filter(u => !u.exclude_from_attendance && !inactiveIds.has(u.id)).map(u => u.id));
+    const presentToday = safeQuery(db, 'SELECT DISTINCT user_id FROM attendance_records WHERE date = ?', [todayTaipei()])
+      .filter(r => eligibleIds.has(r.user_id)).length;
     const attendanceSummary = {
       last7Days: attendanceRecords.length,
       todayPresent: todayAttendance.length,
       totalUsers: userCount,         // 全部使用者（含免打卡）
       eligibleUsers,                  // 應計入出勤人數（排除免打卡）
       exemptUsers,                    // 免打卡人數
+      today: {
+        total: eligibleIds.size,
+        present: presentToday,
+        rate: eligibleIds.size > 0 ? Math.round((presentToday / eligibleIds.size) * 1000) / 10 : 0,
+      },
     };
 
     // --- Finance ---
@@ -375,12 +386,15 @@ router.post('/execute', (req, res) => {
       }
 
       case 'MANUAL_ATTENDANCE': {
-        const targetUser = findUserByName(req.db, params.userName);
-        if (!targetUser) { result = { success: false, message: `找不到用戶「${params.userName}」` }; break; }
-        const attId = uuidv4();
-        safeRun(db, `INSERT INTO attendance_records (id, user_id, date, status, clock_in, clock_out, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [attId, targetUser.id, params.date || today, 'ONLINE', params.clockIn || '09:00', params.clockOut || '18:00', params.notes || '總部 Service API 手動補登', now]);
-        result = { success: true, message: `已為 ${targetUser.name} 補登 ${params.date || today} 的出勤紀錄` };
+        // 走同步的共用補登（虛擬老闆 service-boss 不受部門限制；其餘檢查同 AI 助手）
+        result = attendanceStore.createManual(db, {
+          userName: params.userName,
+          date: params.date,
+          clockIn: params.clockIn,
+          clockOut: params.clockOut,
+          reason: params.notes || '總部 Service API 手動補登',
+          actor: currentUser,
+        });
         break;
       }
 
@@ -429,10 +443,12 @@ router.get('/alerts', (req, res) => {
       [sevenDaysAgo]);
 
     // Today's attendance stats (exclude users marked as exempt from attendance)
-    const totalUsers = safeGet(db, 'SELECT COUNT(*) as count FROM users WHERE exclude_from_attendance = 0 OR exclude_from_attendance IS NULL');
-    const todayAttendance = safeQuery(db, 'SELECT user_id FROM attendance_records WHERE date = ?', [today]);
-    const presentCount = todayAttendance.length;
-    const totalCount = totalUsers?.count || 0;
+    // 母集＝在職且非免打卡；出勤人數用不重複人數（同一人多筆只算一次、母集外的不算），缺勤不會是負數
+    const eligibleRows = safeQuery(db, 'SELECT id FROM users WHERE (exclude_from_attendance = 0 OR exclude_from_attendance IS NULL) AND (is_active IS NULL OR is_active <> 0)');
+    const eligibleSet = new Set(eligibleRows.map(r => r.id));
+    const todayAttendance = safeQuery(db, 'SELECT DISTINCT user_id FROM attendance_records WHERE date = ?', [todayTaipei()]);
+    const presentCount = todayAttendance.filter(r => eligibleSet.has(r.user_id)).length;
+    const totalCount = eligibleSet.size;
 
     console.log(`[Service API] Alerts fetched: ${pendingLeaves.length} pending leaves, ${overdueTasks.length} overdue tasks`);
 
@@ -442,7 +458,7 @@ router.get('/alerts', (req, res) => {
       attendanceToday: {
         total: totalCount,
         present: presentCount,
-        absent: totalCount - presentCount
+        absent: Math.max(0, totalCount - presentCount)
       }
     });
   } catch (error) {

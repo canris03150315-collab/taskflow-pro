@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const { validateNewLeave } = require('../../utils/leave-policy');
+const attendanceStore = require('../../utils/attendance-store');
 const { authenticateToken } = require('../../middleware/auth');
 
 // ============================================================
@@ -615,12 +616,15 @@ function executeLocalAction(db, action, params, currentUser) {
     }
 
     case 'MANUAL_ATTENDANCE': {
-      const targetUser = findUserByName(db, params.userName);
-      if (!targetUser) return { success: false, message: `找不到用戶「${params.userName}」` };
-      const attId = uuidv4();
-      safeRun(db, `INSERT INTO attendance_records (id, user_id, date, status, clock_in, clock_out, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [attId, targetUser.id, params.date || today, 'ONLINE', params.clockIn || '09:00', params.clockOut || '18:00', params.notes || 'Super AI 手動補登', now]);
-      return { success: true, message: `已為 ${targetUser.name} 補登 ${params.date || today} 的出勤紀錄` };
+      // 走同步的共用補登（缺時間就失敗、不捏造；對象須姓名完全相同且唯一；寫稽核）
+      return attendanceStore.createManual(db, {
+        userName: params.userName,
+        date: params.date,
+        clockIn: params.clockIn,
+        clockOut: params.clockOut,
+        reason: params.notes || 'Super AI 手動補登',
+        actor: currentUser,
+      });
     }
 
     default:

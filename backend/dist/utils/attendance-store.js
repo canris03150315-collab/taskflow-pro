@@ -298,7 +298,79 @@ function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowM
   return { ok: true, row };
 }
 
+// AI／service-api／super-ai 三條補登共用（計畫 4.6）。同步函式，永不拋出。
+// 一律回 { success, message }；失敗時 success=false。
+// 檢查：①缺上班或下班時間就失敗（不捏造 09:00／18:00）②日期須為 YYYY-MM-DD 且不在未來
+// ③對象只接受姓名完全相同且唯一（模糊比對到、或同名多人 → 失敗並請給全名；
+//   這裡自己查詢，不使用各檔共用的 findUserByName）④SUPERVISOR 只能補同部門一般員工
+// ⑤當天有未簽退或待補登的那筆就轉 resolveMissing，已有完整紀錄就失敗 ⑥寫稽核。
+function createManual(db, { userName, date, clockIn, clockOut, reason, actor, nowMs } = {}) {
+  try {
+    const raw = getRawDb(db);
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const pad = (v) => (typeof v === 'string' && /^\d:\d{2}$/.test(v.trim()) ? `0${v.trim()}` : v);
+    const inHm = pad(clockIn);
+    const outHm = pad(clockOut);
+    if (typeof inHm !== 'string' || typeof outHm !== 'string' || !inHm.trim() || !outHm.trim()) {
+      return { success: false, message: '請提供上下班時間' };
+    }
+    if (calc.parseHm(inHm) === null || calc.parseHm(outHm) === null) {
+      return { success: false, message: '上下班時間格式需為 HH:mm' };
+    }
+    const today = calc.bizToday(now);
+    const day = date === undefined || date === null || date === '' ? today : date;
+    if (!calc.isValidDateStr(day)) return { success: false, message: '日期格式需為 YYYY-MM-DD' };
+    if (day > today) return { success: false, message: '日期不可晚於今天' };
+
+    if (typeof userName !== 'string' || !userName.trim()) return { success: false, message: '請提供員工姓名' };
+    const name = userName.trim();
+    const exact = raw.prepare('SELECT * FROM users WHERE name = ?').all(name);
+    if (exact.length > 1) return { success: false, message: `有多位同名的「${name}」，請提供全名或其他可辨識資訊` };
+    if (exact.length === 0) {
+      const like = raw.prepare('SELECT id FROM users WHERE name LIKE ? LIMIT 1').get(`%${name}%`);
+      return {
+        success: false,
+        message: like ? `找不到姓名完全相同的「${name}」，請提供全名` : `找不到用戶「${name}」`,
+      };
+    }
+    const target = exact[0];
+
+    const perm = checkManagePermission(actor, target);
+    if (!perm.ok) return { success: false, message: perm.error };
+
+    const note = typeof reason === 'string' && reason.trim() ? reason.trim() : 'AI 補登';
+    const existing = raw
+      .prepare(
+        'SELECT * FROM attendance_records WHERE user_id = ? AND date = ? ORDER BY (clock_out IS NULL OR clockout_missing = 1) DESC, clock_in DESC'
+      )
+      .get(target.id, day);
+    if (existing) {
+      if (existing.clock_out && Number(existing.clockout_missing) !== 1) {
+        return { success: false, message: `${target.name} 在 ${day} 已有完整的打卡紀錄` };
+      }
+      const r = resolveMissing(db, { id: existing.id, clockOut: outHm.trim(), reason: note, actor, nowMs: now });
+      if (!r.ok) return { success: false, message: r.error };
+      return { success: true, message: `已為 ${target.name} 補登 ${day} 的下班時間`, recordId: r.row.id };
+    }
+    const r = insertManual(db, {
+      userId: target.id,
+      date: day,
+      clockIn: inHm.trim(),
+      clockOut: outHm.trim(),
+      reason: note,
+      actor,
+      nowMs: now,
+    });
+    if (!r.ok) return { success: false, message: r.error };
+    return { success: true, message: `已為 ${target.name} 補登 ${day} 的出勤紀錄`, recordId: r.row.id };
+  } catch (err) {
+    console.error('[Attendance] createManual failed:', err && err.message);
+    return { success: false, message: '補登寫入失敗，未做任何變更' };
+  }
+}
+
 module.exports = {
+  createManual,
   getRawDb,
   ensureShiftRulesTable,
   audit,
