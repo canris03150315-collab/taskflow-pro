@@ -239,3 +239,40 @@ test('W8. B5 「上一班忘了打下班？」確認框講明哪一班與後果�
   await page.getByRole('button', { name: '取消' }).click();
   await expect(dlg).toHaveCount(0);
 });
+
+test('W9. B1b 送出很慢：先顯示「網路較慢，仍在處理…」，到時間就放棄等待、解鎖按鈕並走網路失敗流程', async ({
+  page,
+  guard,
+}) => {
+  guard.expectError(/Failed to fetch|ERR_FAILED|Request failed|net::ERR/);
+  // 正式是 8 秒／25 秒；測試縮成 1 秒／3 秒
+  await page.addInitScript(() => {
+    (window as any).__attSlowMs = 1000;
+    (window as any).__attGiveUpMs = 3000;
+  });
+  const dept = await createDept();
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  await uiLogin(page, emp);
+  await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'idle');
+
+  // 打卡請求卡 6 秒才送出去
+  await page.route('**/api/attendance/clock-in', async (route) => {
+    await new Promise((r) => setTimeout(r, 6000));
+    await route.continue().catch(() => undefined);
+  });
+  let statusCalls = 0;
+  page.on('request', (r) => {
+    if (r.method() === 'GET' && /\/api\/attendance\/(status|latest|me)/.test(r.url()))
+      statusCalls++;
+  });
+  await page.getByTestId('att-clock-in-btn').click();
+  await expect(page.getByTestId('att-widget-slow')).toHaveText('網路較慢，仍在處理…');
+  await expect(page.getByTestId('att-clock-in-btn')).toBeDisabled();
+
+  // 放棄等待：訊息改成網路失敗、有「再試一次」、慢速提示消失、按鈕解鎖
+  await expect(page.getByTestId('att-widget-error')).toContainText('網路不穩', { timeout: 10000 });
+  await expect(page.getByTestId('att-widget-retry')).toBeVisible();
+  await expect(page.getByTestId('att-widget-slow')).toHaveCount(0);
+  await expect(page.getByTestId('att-clock-in-btn')).toBeEnabled();
+  expect(statusCalls).toBeGreaterThan(0);
+});

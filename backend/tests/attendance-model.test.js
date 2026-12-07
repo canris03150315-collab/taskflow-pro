@@ -788,3 +788,16 @@ describe('UX：B5 忘了打下班確認文字', () => {
     expect(M.forgotPrevConfirmText(null, null, now)).toMatch(/^上一班，/);
   });
 });
+
+describe('UX：B1b 送出逾時階段', () => {
+  test('8 秒顯示較慢、25 秒放棄', () => {
+    expect(M.SUBMIT_SLOW_MS).toBe(8000);
+    expect(M.SUBMIT_GIVEUP_MS).toBe(25000);
+    expect(M.submitStage(0)).toBe('normal');
+    expect(M.submitStage(7999)).toBe('normal');
+    expect(M.submitStage(8000)).toBe('slow');
+    expect(M.submitStage(24999)).toBe('slow');
+    expect(M.submitStage(25000)).toBe('giveup');
+    expect(M.submitStage(1500, 1000, 3000)).toBe('slow');
+  });
+});

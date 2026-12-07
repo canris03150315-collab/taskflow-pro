@@ -664,6 +664,21 @@ export function sameBoardData(a: unknown, b: unknown): boolean {
   return strip(a) === strip(b);
 }
 
+/** B1b：送出打卡後 8 秒顯示「網路較慢」、25 秒放棄等待（照網路失敗流程處理） */
+export const SUBMIT_SLOW_MS = 8000;
+export const SUBMIT_GIVEUP_MS = 25000;
+export const SUBMIT_SLOW_MESSAGE = '網路較慢，仍在處理…';
+
+export function submitStage(
+  elapsedMs: number,
+  slowMs: number = SUBMIT_SLOW_MS,
+  giveUpMs: number = SUBMIT_GIVEUP_MS
+): 'normal' | 'slow' | 'giveup' {
+  if (elapsedMs >= giveUpMs) return 'giveup';
+  if (elapsedMs >= slowMs) return 'slow';
+  return 'normal';
+}
+
 /** B5：「上一班忘了打下班？」確認框內文。講明是哪一班（今天開始的／哪天哪時開始的）與後果 */
 export function forgotPrevConfirmText(
   clockIn: string | null | undefined,

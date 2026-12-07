@@ -453,3 +453,4 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | A5 | `att-late-<id>`／`att-day-late-<key>` 文字 | 遲到滿 60 分顯示「遲到 X 小時 Y 分」（整點省略分）；匯出與 `fmtDuration` 不變 |
 | A5 | `att-day-minutes-<key>` | 正在上班且還沒有已完成工時顯示「上班中」，不再是「0h 0m」 |
 | B5 | `att-forgot-prev-link`／`confirm-dialog` | 連結文字不變、與下班鈕間距 20px（mt-5）、高 ≥44px；確認框內文改為「今天 HH:mm 開始的這一班／MM/DD HH:mm 開始的那一班，下班時間會交給主管補登，這段不計工時，並立刻開始新的一班。」（`forgotPrevConfirmText`） |
+| B1b | `att-widget-slow` | 送出超過 8 秒顯示「網路較慢，仍在處理…」；25 秒放棄等待、解鎖按鈕並走 B1a 網路失敗流程（含重抓狀態）。逾時只在小工具內處理（`withSlowGuard`），e2e 用 `window.__attSlowMs`／`__attGiveUpMs` 縮短 |

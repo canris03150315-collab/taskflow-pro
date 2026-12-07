@@ -15,6 +15,9 @@ import {
   clockedInMessage,
   clockedOutMessage,
   forgotPrevConfirmText,
+  SUBMIT_SLOW_MS,
+  SUBMIT_GIVEUP_MS,
+  SUBMIT_SLOW_MESSAGE,
 } from './attendance/attendanceModel';
 
 interface AttendanceWidgetProps {
@@ -172,6 +175,8 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   // 錯誤顯示在小工具內（role=alert）；一般提示（你已在 08:32 上班…）用 notice
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // B1b：送出超過 8 秒顯示「網路較慢」
+  const [slow, setSlow] = useState(false);
   // 同步鎖：state 在同一個事件迴圈內還沒更新，連點兩下會讀到舊值；ref 立即生效
   const busyRef = useRef(false);
   // 「上一班忘了打下班？」確認框開著的同步鎖：連點只會出現一個確認框
@@ -295,6 +300,38 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     window.location.reload();
   };
 
+  /**
+   * B1b：只在小工具內處理逾時（不動共用的 request）。8 秒顯示「網路較慢」，25 秒不再等待，
+   * 當成網路失敗（伺服器可能已經寫入，之後由 handleNetworkFailure 重抓狀態確認）。
+   * 間隔可由 window.__attSlowMs／__attGiveUpMs 縮短（e2e 用）。
+   */
+  const withSlowGuard = <T,>(p: Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const slowMs = Number((window as any).__attSlowMs) || SUBMIT_SLOW_MS;
+      const giveUpMs = Number((window as any).__attGiveUpMs) || SUBMIT_GIVEUP_MS;
+      const t1 = setTimeout(() => {
+        if (mountedRef.current) setSlow(true);
+      }, slowMs);
+      const t2 = setTimeout(() => {
+        clearTimeout(t1);
+        reject(new TypeError('Failed to fetch'));
+      }, giveUpMs);
+      const done = () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+      p.then(
+        (v) => {
+          done();
+          resolve(v);
+        },
+        (e) => {
+          done();
+          reject(e);
+        }
+      );
+    });
+
   /** 打卡已經成功之後才在背景取位置、補到該筆紀錄；任何失敗都靜默（位置只是記錄，不擋打卡） */
   const locateInBackground = (recordId: string) => {
     void captureLocation()
@@ -309,6 +346,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
    * 先顯示誠實的訊息，立刻自動重抓狀態；若其實已成功就改顯示成功狀態，否則留著「再試一次」。
    */
   const handleNetworkFailure = async (info: RetryInfo) => {
+    setSlow(false);
     setErrorMsg(NETWORK_ERROR_MESSAGE);
     setRetry(info);
     const latest = await refreshStatus(true);
@@ -331,9 +369,11 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     setRetry(null);
     const beforeOpenId = record && !record.clockOut ? record.id : null;
     try {
-      const res = await api.attendance.clockInEx(
-        currentUser.id,
-        forgotPrevious ? { forgotPrevious: true, forgotPreviousId } : undefined
+      const res = await withSlowGuard(
+        api.attendance.clockInEx(
+          currentUser.id,
+          forgotPrevious ? { forgotPrevious: true, forgotPreviousId } : undefined
+        )
       );
       if (res.forgotPreviousAborted || !res.record) {
         // 別台裝置剛簽退：後端整個放棄，沒有開新班
@@ -368,7 +408,10 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       }
     } finally {
       busyRef.current = false;
-      if (mountedRef.current) setIsSubmitting(false);
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+        setSlow(false);
+      }
     }
   };
 
@@ -381,7 +424,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     setRetry(null);
     const recordId = record.id;
     try {
-      const data = await api.attendance.clockOut(record.id, null);
+      const data = await withSlowGuard(api.attendance.clockOut(record.id, null));
       setRecord(data);
       if (data.clockoutMissing) {
         toast.warning(
@@ -413,7 +456,10 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       }
     } finally {
       busyRef.current = false;
-      if (mountedRef.current) setIsSubmitting(false);
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+        setSlow(false);
+      }
     }
   };
 
@@ -459,7 +505,10 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       }
     } finally {
       busyRef.current = false;
-      if (mountedRef.current) setIsSubmitting(false);
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+        setSlow(false);
+      }
     }
     if (!mountedRef.current || confirmed) return;
     if (stillOffline) {
@@ -664,6 +713,16 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
               再試一次
             </button>
           )}
+        </div>
+      )}
+
+      {slow && isSubmitting && (
+        <div
+          role="status"
+          data-testid="att-widget-slow"
+          className="w-full mb-3 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-800"
+        >
+          {SUBMIT_SLOW_MESSAGE}
         </div>
       )}
 
