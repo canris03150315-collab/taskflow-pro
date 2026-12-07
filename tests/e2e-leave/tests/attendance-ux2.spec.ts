@@ -228,3 +228,63 @@ test('X6. C5 整天補登改用底部面板：欄位有標籤、Esc 關閉、底
   await page.getByTestId('att-manual-cancel').click();
   await expect(sheet).toHaveCount(0);
 });
+
+test('X7. C3b 明細統計卡：待補登與遲到可點成篩選（再點取消）；「只看有問題（N）」帶人數', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  await setShiftRuleApi(dept.id, '09:00', 0);
+  const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
+  const a = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工甲' });
+  const b = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工乙' });
+  const c = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工丙' });
+  const dA = twDayOffset(-2);
+  const dB = twDayOffset(-3);
+  const dC = twDayOffset(-4);
+  insertAttendance({
+    user_id: a.id,
+    date: dA,
+    clock_in: twIso(dA, '09:00'),
+    clock_out: twIso(dA, '09:00'),
+    clockout_missing: 1,
+  });
+  insertAttendance({
+    user_id: b.id,
+    date: dB,
+    clock_in: twIso(dB, '10:30'),
+    clock_out: twIso(dB, '18:30'),
+    duration_minutes: 480,
+  });
+  insertAttendance({
+    user_id: c.id,
+    date: dC,
+    clock_in: twIso(dC, '08:50'),
+    clock_out: twIso(dC, '17:50'),
+    duration_minutes: 540,
+  });
+
+  await uiLogin(page, mgr);
+  await openDataCenter(page);
+  await page.getByTestId('att-dept-filter').selectOption(dept.id);
+  await page.getByTestId('att-subtab-detail').click();
+  await expect(page.getByTestId(`att-day-row-${c.id}-${dC}`)).toBeVisible();
+  await expect(page.getByTestId('att-filter-problem')).toBeVisible();
+  await expect(
+    page.locator('label', { has: page.getByTestId('att-filter-problem') })
+  ).toContainText('只看有問題（2）');
+
+  const rows = page.locator('[data-testid^="att-day-row-"]');
+  await expect(rows).toHaveCount(3);
+  await page.getByTestId('att-sum-pending').click();
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByTestId(`att-day-row-${a.id}-${dA}`)).toBeVisible();
+  await expect(page.getByTestId('att-sum-pending')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('att-sum-pending').click();
+  await expect(rows).toHaveCount(3);
+
+  await page.getByTestId('att-sum-late').click();
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByTestId(`att-day-row-${b.id}-${dB}`)).toBeVisible();
+  await page.getByTestId('att-sum-late').click();
+  await expect(rows).toHaveCount(3);
+});

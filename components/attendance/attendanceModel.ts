@@ -617,6 +617,19 @@ export function dayHasProblem(row: DayRow): boolean {
   return row.pending || row.late === true || row.mismatch || row.timeError;
 }
 
+/** C3b：明細統計卡可點的篩選（待補登、遲到） */
+export type DayCardFilter = 'pending' | 'late';
+
+export function dayMatchesCard(row: DayRow, key: DayCardFilter | null): boolean {
+  if (key === null) return true;
+  return key === 'pending' ? row.pending : row.late === true;
+}
+
+/** 「只看有問題（N）」的 N：目前員工範圍內有問題的天數 */
+export function problemDayCount(rows: DayRow[]): number {
+  return rows.filter(dayHasProblem).length;
+}
+
 /** 一天的狀態籤（中文；待補登優先） */
 export function dayStatus(row: DayRow): StatusLabel {
   if (row.pending) return { key: 'pending', label: '待補登', chip: CHIP.amber };

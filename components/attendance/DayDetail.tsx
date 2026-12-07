@@ -27,6 +27,9 @@ import {
   fmtDuration,
   fmtHm,
   lateText,
+  dayMatchesCard,
+  problemDayCount,
+  DayCardFilter,
   minutesCellText,
   rangeDays,
   canManageRow,
@@ -100,6 +103,8 @@ export function DayDetail({
   const [error, setError] = useState<string | null>(null);
   const [userId, setUserId] = useState('ALL');
   const [onlyProblems, setOnlyProblems] = useState(false);
+  // C3b：點統計卡（待補登／遲到）篩名單，再點一次取消
+  const [cardFilter, setCardFilter] = useState<DayCardFilter | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [limit, setLimit] = useState(PAGE);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -174,8 +179,17 @@ export function DayDetail({
     let rows = data?.rows || [];
     if (userId !== 'ALL') rows = rows.filter((r) => r.userId === userId);
     if (onlyProblems) rows = rows.filter(dayHasProblem);
+    if (cardFilter) rows = rows.filter((r) => dayMatchesCard(r, cardFilter));
     return rows;
-  }, [data, userId, onlyProblems]);
+  }, [data, userId, onlyProblems, cardFilter]);
+
+  const problemN = useMemo(
+    () =>
+      problemDayCount(
+        userId === 'ALL' ? data?.rows || [] : (data?.rows || []).filter((r) => r.userId === userId)
+      ),
+    [data, userId]
+  );
 
   const summary: DaysSummary = useMemo(() => {
     if (!data) return EMPTY_SUMMARY;
@@ -352,7 +366,7 @@ export function DayDetail({
             data-testid="att-filter-problem"
             className="w-5 h-5"
           />
-          只看有問題的（待補登、遲到、工時不符、時間異常）
+          只看有問題（{problemN}）
         </label>
       </div>
 
@@ -377,18 +391,50 @@ export function DayDetail({
 
       {/* 統計卡 */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
-        {sumCards.map((c) => (
-          <div
-            key={c.id}
-            data-testid={`att-sum-${c.id}`}
-            className="bg-white rounded-lg p-3 border border-slate-200"
-          >
-            <div className="text-xs text-slate-500 mb-1">{c.label}</div>
-            <div data-testid={`att-sum-${c.id}-value`} className={`text-xl font-bold ${c.tone}`}>
-              {c.value}
-            </div>
-          </div>
-        ))}
+        {sumCards.map((c) => {
+          const key: DayCardFilter | null = c.id === 'pending' || c.id === 'late' ? c.id : null;
+          const inner = (
+            <>
+              <div className="text-xs text-slate-500 mb-1">{c.label}</div>
+              <div data-testid={`att-sum-${c.id}-value`} className={`text-xl font-bold ${c.tone}`}>
+                {c.value}
+              </div>
+            </>
+          );
+          if (!key) {
+            return (
+              <div
+                key={c.id}
+                data-testid={`att-sum-${c.id}`}
+                className="bg-white rounded-lg p-3 border border-slate-200"
+              >
+                {inner}
+              </div>
+            );
+          }
+          const count = key === 'pending' ? summary.pendingCount : summary.lateCount;
+          const on = cardFilter === key;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              data-testid={`att-sum-${c.id}`}
+              aria-pressed={on}
+              aria-disabled={count === 0}
+              onClick={() => {
+                if (count === 0) return;
+                setCardFilter(on ? null : key);
+                setLimit(PAGE);
+              }}
+              className={`text-left rounded-lg p-3 border min-h-[44px] ${
+                on ? 'bg-blue-50 border-blue-500 ring-2 ring-blue-200' : 'bg-white border-slate-200'
+              } ${count === 0 ? 'cursor-default' : 'hover:bg-slate-50 cursor-pointer'}`}
+            >
+              {inner}
+              {on && <div className="text-xs font-bold text-blue-700 mt-1">篩選中，再點取消</div>}
+            </button>
+          );
+        })}
       </div>
 
       {/* 列表 */}
@@ -405,6 +451,7 @@ export function DayDetail({
               onClick={() => {
                 setUserId('ALL');
                 setOnlyProblems(false);
+                setCardFilter(null);
               }}
               className="mt-2 min-h-[44px] px-3 text-sm font-bold text-blue-700 underline underline-offset-2"
             >

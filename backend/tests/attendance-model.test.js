@@ -845,3 +845,18 @@ describe('UX：C5 整天補登的員工名單', () => {
     expect(M.manualCandidates(users, users[3], 'ALL')).toEqual([]);
   });
 });
+
+describe('UX：C3b 明細統計卡篩選與問題數', () => {
+  const row = (o) => ({ pending: false, late: false, mismatch: false, timeError: false, ...o });
+  const rows = [row({ pending: true }), row({ late: true }), row({ mismatch: true }), row({})];
+  test('待補登／遲到卡各自篩選；null 不篩', () => {
+    expect(rows.filter((r) => M.dayMatchesCard(r, 'pending')).length).toBe(1);
+    expect(rows.filter((r) => M.dayMatchesCard(r, 'late')).length).toBe(1);
+    expect(rows.filter((r) => M.dayMatchesCard(r, null)).length).toBe(4);
+    expect(M.dayMatchesCard(row({ late: null }), 'late')).toBe(false);
+  });
+  test('有問題的天數＝待補登、遲到、工時不符、時間異常', () => {
+    expect(M.problemDayCount(rows)).toBe(3);
+    expect(M.problemDayCount([])).toBe(0);
+  });
+});

@@ -458,3 +458,5 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | C4 | `att-resolve-long-warning` | 本班超過 13 小時的軟警告（不擋送出；太短不警告）。送出有欄位錯誤時捲到並聚焦該欄 |
 | C5 | `att-manual-modal` | 改成請假頁的 BottomSheet（`role="dialog"`、Esc／點背景關閉、焦點鎖定）；欄位都有 label；取消／確認補登固定在底部。`att-manual-close` 已移除，改用 BottomSheet 內建的 `sheet-close`；其餘 `att-manual-*` 與必填／帶入上班時間的行為不變 |
 | C5 | `att-manual-user` 選項 | 跟著目前選的部門（`att-dept-filter`）；選「全部」才列全部（`manualCandidates`） |
+| C3b | `att-sum-pending`／`att-sum-late` | 明細統計卡改成按鈕：點了篩名單（`aria-pressed`），再點取消；數量為 0 時 `aria-disabled` 不可點。其他統計卡不變 |
+| C3b | `att-filter-problem` 的標籤 | 「只看有問題（N）」，N＝目前員工範圍內有問題的天數 |
