@@ -1,1 +1,1 @@
-export { LeaveManagementView } from './leave/LeaveManagementView';
+export { LeaveManagementView } from './leave/LeavePage';

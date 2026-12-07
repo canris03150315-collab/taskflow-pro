@@ -28,7 +28,7 @@ export function RejectModal({
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="text-2xl font-bold mb-4 text-slate-800">
-          {rejectTarget.kind === 'leave' ? '駁回假期申請' : '駁回排假申請'}
+          {rejectTarget.kind === 'leave' ? '駁回假期申請' : '駁回排休申請'}
         </h2>
         <label className="block text-sm font-bold text-slate-700 mb-2">駁回原因（必填）</label>
         <textarea

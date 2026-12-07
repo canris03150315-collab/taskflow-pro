@@ -34,7 +34,7 @@ export const LEAVE_TYPES = [
 ];
 
 // 舊資料／AI 寫入的假別可能是中文，與後端 normalizeLeaveType 同一張對照表
-const LEAVE_TYPE_ALIASES: Record<string, string> = {
+export const LEAVE_TYPE_ALIASES: Record<string, string> = {
   病假: 'SICK',
   事假: 'PERSONAL',
   特休: 'ANNUAL',
@@ -59,8 +59,8 @@ export const toDateString = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 export const STATUS_CONFIG = {
-  PENDING: { label: '待審核', color: 'bg-yellow-100 text-yellow-800' },
-  CONFLICT: { label: '有衝突', color: 'bg-orange-100 text-orange-800' },
+  PENDING: { label: '待審', color: 'bg-yellow-100 text-yellow-800' },
+  CONFLICT: { label: '有重疊', color: 'bg-orange-100 text-orange-800' },
   APPROVED: { label: '已批准', color: 'bg-green-100 text-green-800' },
   REJECTED: { label: '已駁回', color: 'bg-red-100 text-red-800' },
   CANCELLED: { label: '已取消', color: 'bg-stone-100 text-slate-800' },
@@ -100,3 +100,172 @@ export const getDaysInMonth = (year: number, month: number) => {
 export const getFirstDayOfMonth = (year: number, month: number) => {
   return new Date(year, month - 1, 1).getDay();
 };
+
+// ---------------------------------------------------------------------------
+// 以下為 A1 新增的純函式（零 React 依賴，adversarial.test.js 會直接轉譯本檔來測）
+// ---------------------------------------------------------------------------
+
+export interface ScheduleRequest {
+  id: string;
+  user_id: string;
+  department_id: string;
+  year: number;
+  month: number;
+  selected_days: string; // JSON 陣列字串
+  total_days: number;
+  status: string;
+  has_conflict?: number;
+  conflict_details?: string | null;
+  submitted_at: string;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_notes?: string | null;
+}
+
+// 只有 BOSS／MANAGER 可以對「所選部門」存規則；其他人一律存自己部門（後端規則權限同此）
+export const canPickRuleDept = (currentUser: User): boolean =>
+  currentUser.role === 'BOSS' || currentUser.role === 'MANAGER';
+
+export const getRuleTargetDept = (currentUser: User, selectedDepartment: string): string =>
+  canPickRuleDept(currentUser) ? selectedDepartment : currentUser.department;
+
+// 可審核這個人的單：有審核範圍，且不是自己的單（BOSS 上面沒有人，例外）
+// 部門為空的 DEPT 範圍審核者（後端一律 403）不能審任何人
+export const canReviewItem = (currentUser: User, ownerId: string): boolean => {
+  const scope = getReviewScope(currentUser);
+  return (
+    scope !== 'NONE' &&
+    (scope !== 'DEPT' || !!currentUser.department) &&
+    (ownerId !== currentUser.id || currentUser.role === 'BOSS')
+  );
+};
+
+// 待審請假數：只算我「能審」的（PENDING＋CONFLICT）
+export const countPendingLeaves = (leaves: LeaveRequest[], currentUser: User): number =>
+  leaves.filter((l) => isPendingLeave(l.status) && canReviewItem(currentUser, l.user_id)).length;
+
+// 待審排休數：只算我能審的 PENDING。
+// selectedDepartment 有給時，只算該部門（清單只顯示所選部門時用，數字才對得上清單）；不給＝全部。
+export const countPendingSchedules = (
+  schedules: ScheduleRequest[],
+  currentUser: User,
+  selectedDepartment?: string | null
+): number =>
+  schedules.filter(
+    (s) =>
+      s.status === 'PENDING' &&
+      canReviewItem(currentUser, s.user_id) &&
+      (!selectedDepartment || s.department_id === selectedDepartment)
+  ).length;
+
+// 後端對過去月份的已批准排休一律拒絕刪除，所以過去月份不顯示刪除項
+export const isPastMonthSchedule = (
+  schedule: Pick<ScheduleRequest, 'year' | 'month'>,
+  now: Date = new Date()
+): boolean =>
+  schedule.year < now.getFullYear() ||
+  (schedule.year === now.getFullYear() && schedule.month < now.getMonth() + 1);
+
+export const parseSelectedDays = (raw: string | null | undefined): number[] => {
+  try {
+    const v = JSON.parse(raw || '[]');
+    return Array.isArray(v) ? v.filter((n) => Number.isInteger(n)).sort((a, b) => a - b) : [];
+  } catch {
+    return [];
+  }
+};
+
+const WEEKDAY = ['日', '一', '二', '三', '四', '五', '六'];
+
+/** 'YYYY-MM-DD' → 'M/D（週）'；跨年（不是今年）時前面加年份 */
+export const formatMdWeek = (dateStr: string, now: Date = new Date()): string => {
+  const [y, m, d] = (dateStr || '').slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return dateStr || '';
+  const wd = WEEKDAY[new Date(y, m - 1, d).getDay()];
+  const prefix = y === now.getFullYear() ? '' : `${y}/`;
+  return `${prefix}${m}/${d}（${wd}）`;
+};
+
+/** 'YYYY-MM-DD' → 'M/D'（確認視窗用） */
+export const formatMd = (dateStr: string): string => {
+  const [, m, d] = (dateStr || '').slice(0, 10).split('-').map(Number);
+  return m && d ? `${m}/${d}` : dateStr || '';
+};
+
+/** 單日只寫一個日期；多日 'M/D–M/D' */
+export const formatMdRange = (start: string, end: string): string =>
+  !end || start === end ? formatMd(start) : `${formatMd(start)}–${formatMd(end)}`;
+
+/** 請假日期（卡片／列用）：單日 '12/29（二）'，多日 '12/29（二）－12/31（四）' */
+export const formatLeaveDates = (start: string, end: string, now: Date = new Date()): string =>
+  !end || start === end
+    ? formatMdWeek(start, now)
+    : `${formatMdWeek(start, now)}－${formatMdWeek(end, now)}`;
+
+/** 排休月份：今年只寫 '1 月'，不是今年才加年份 '2027 年 1 月' */
+export const formatScheduleMonth = (year: number, month: number, now: Date = new Date()): string =>
+  year === now.getFullYear() ? `${month} 月` : `${year} 年 ${month} 月`;
+
+export const formatDayList = (days: number[]): string => days.join('、');
+
+export const yearMonthKey = (year: number, month: number): string =>
+  `${year}-${String(month).padStart(2, '0')}`;
+
+export type MyRecord =
+  | { kind: 'leave'; sortKey: string; leave: LeaveRequest }
+  | { kind: 'schedule'; sortKey: string; schedule: ScheduleRequest };
+
+/**
+ * 我的紀錄：請假與排休合成一個清單。
+ * 排序鍵＝請假用 start_date、排休用該月 1 日；
+ * 未來與進行中在上（由近到遠＝日期由小到大），已過去的收進 earlier（最近的在前）。
+ */
+export const buildMyRecords = (
+  leaves: LeaveRequest[],
+  schedules: ScheduleRequest[],
+  userId: string,
+  now: Date = new Date()
+): { upcoming: MyRecord[]; earlier: MyRecord[] } => {
+  const today = toDateString(now);
+  const curYm = yearMonthKey(now.getFullYear(), now.getMonth() + 1);
+  const upcoming: MyRecord[] = [];
+  const earlier: MyRecord[] = [];
+  for (const l of leaves) {
+    if (l.user_id !== userId) continue;
+    const rec: MyRecord = { kind: 'leave', sortKey: l.start_date, leave: l };
+    (l.end_date >= today ? upcoming : earlier).push(rec);
+  }
+  for (const s of schedules) {
+    if (s.user_id !== userId) continue;
+    const ym = yearMonthKey(s.year, s.month);
+    const rec: MyRecord = { kind: 'schedule', sortKey: `${ym}-01`, schedule: s };
+    (ym >= curYm ? upcoming : earlier).push(rec);
+  }
+  upcoming.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+  earlier.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+  return { upcoming, earlier };
+};
+
+/** 摘要卡取一張排休：PENDING 優先，其次 APPROVED，再其次最新的 REJECTED；CANCELLED 視同沒有 */
+export const pickScheduleForCard = (
+  schedules: ScheduleRequest[],
+  userId: string,
+  year: number,
+  month: number
+): ScheduleRequest | null => {
+  const mine = schedules.filter(
+    (s) => s.user_id === userId && s.year === year && s.month === month
+  );
+  return (
+    mine.find((s) => s.status === 'PENDING') ||
+    mine.find((s) => s.status === 'APPROVED') ||
+    [...mine]
+      .filter((s) => s.status === 'REJECTED')
+      .sort((a, b) => (b.submitted_at || '').localeCompare(a.submitted_at || ''))[0] ||
+    null
+  );
+};
+
+/** 預設分頁：審核者且有待審 → 'review'；其餘 → 'mine' */
+export const getDefaultTab = (canApprove: boolean, pendingCount: number): 'mine' | 'review' =>
+  canApprove && pendingCount > 0 ? 'review' : 'mine';

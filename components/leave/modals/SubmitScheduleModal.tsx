@@ -27,7 +27,7 @@ export function SubmitScheduleModal({
         className="bg-white rounded-2xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-2xl font-bold mb-6 text-slate-800">提交月度排班</h2>
+        <h2 className="text-2xl font-bold mb-6 text-slate-800">提交月度排休</h2>
 
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
           <p className="text-sm text-blue-800">
@@ -145,7 +145,7 @@ export function SubmitScheduleModal({
                 : 'bg-blue-600 text-white hover:bg-blue-700'
             }`}
           >
-            提交排班 ({scheduleForm.selectedDays.length}/{scheduleForm.maxDays} 天)
+            提交排休 ({scheduleForm.selectedDays.length}/{scheduleForm.maxDays} 天)
           </button>
           <button
             onClick={() => setShowScheduleModal(false)}

@@ -1537,6 +1537,7 @@ function AppContent() {
     }
     return (
       <button
+        data-testid={id === 'leaves' ? 'nav-leaves' : undefined}
         key={id}
         onClick={() => {
           setCurrentPage(id);

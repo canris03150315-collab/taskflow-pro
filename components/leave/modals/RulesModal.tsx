@@ -22,7 +22,7 @@ export function RulesModal({
         className="bg-white rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-2xl font-bold mb-6 text-slate-800">部門排班規則設定</h2>
+        <h2 className="text-2xl font-bold mb-6 text-slate-800">部門排休規則設定</h2>
 
         <div className="space-y-6">
           {/* Max Days Per Month */}
@@ -59,7 +59,7 @@ export function RulesModal({
               className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
             <p className="text-xs text-slate-500 mt-1">
-              每月幾號前必須提交排班（例如：3 表示每月3號前）
+              每月幾號前必須提交排休（例如：3 表示每月3號前）
             </p>
           </div>
 
@@ -85,7 +85,7 @@ export function RulesModal({
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
             <p className="text-sm text-blue-800">
               <span className="font-bold">💡 提示：</span>
-              這些規則將應用於整個部門的排班管理。修改後將立即生效。
+              這些規則將應用於整個部門的排休管理。修改後將立即生效。
             </p>
           </div>
         </div>

@@ -7,6 +7,33 @@ const policy = require('../dist/utils/leave-policy');
 
 const ROOT = path.join(__dirname, '..', '..');
 
+// ---- 前端靜態抽測的共用工具 ----
+// 只轉譯 components/leave/leaveModel.ts 這一個檔（純函式、零 React 依賴），
+// 不再靠元件原始碼的文字切段；元件怎麼拆都不影響。
+const LEAVE_DIR = path.join(ROOT, 'components', 'leave');
+function loadLeaveModel() {
+  const ts = require('typescript');
+  const code = ts.transpileModule(fs.readFileSync(path.join(LEAVE_DIR, 'leaveModel.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+  }).outputText;
+  const m = { exports: {} };
+  new Function('module', 'exports', 'require', code)(m, m.exports, require);
+  return m.exports;
+}
+// components/leave 底下所有 .ts／.tsx 串成一份（給「不得出現／必須出現某段文字」的全域斷言用）
+function readAllLeaveSrc() {
+  const out = [];
+  const walk = (dir) => {
+    for (const f of fs.readdirSync(dir).sort()) {
+      const p = path.join(dir, f);
+      if (fs.statSync(p).isDirectory()) walk(p);
+      else if (/\.tsx?$/.test(f)) out.push(fs.readFileSync(p, 'utf8'));
+    }
+  };
+  walk(LEAVE_DIR);
+  return out.join('\n');
+}
+
 let E; // 整個檔案共用一個環境（schedules router 是模組層級單例，工廠只能呼叫一次）
 let T;
 const d = (n) => addDays(T, n);
@@ -845,17 +872,27 @@ describe('排假', () => {
   it('SUPERVISOR＋APPROVE_LEAVES 對別的部門（B）存排假規則：後端維持 403；前端目標部門只在 BOSS／MANAGER 時用 selectedDepartment', async () => {
     const r = await E.call('PUT', '/api/schedules/rules/B', 'supAperm', { max_days_per_month: 7 });
     expect(r.status).toBe(403);
-    const view = fs.readFileSync(
-      path.join(ROOT, 'components', 'leave', 'LeaveManagementView.tsx'),
-      'utf8'
-    );
+    // 重組後：判斷搬進 leaveModel.ts 的 canPickRuleDept／getRuleTargetDept，頁面（LeavePage）用它們算 ruleTargetDept
+    const view = readAllLeaveSrc();
+    const modelSrc = fs.readFileSync(path.join(LEAVE_DIR, 'leaveModel.ts'), 'utf8');
     const m = view.match(/const ruleTargetDept = ([^;]+);/);
     expect(m).toBeTruthy();
-    expect(m[1]).toMatch(/canPickRuleDept\s*\?\s*selectedDepartment\s*:\s*currentUser\.department/);
-    expect(view).toMatch(
-      /const canPickRuleDept = currentUser\.role === 'BOSS' \|\| currentUser\.role === 'MANAGER'/
+    expect(m[1]).toMatch(/getRuleTargetDept\(currentUser,\s*selectedDepartment\)/);
+    expect(modelSrc).toMatch(
+      /canPickRuleDept\(currentUser\)\s*\?\s*selectedDepartment\s*:\s*currentUser\.department/
+    );
+    expect(modelSrc).toMatch(
+      /const canPickRuleDept = \(currentUser: User\): boolean =>\s*currentUser\.role === 'BOSS' \|\| currentUser\.role === 'MANAGER'/
     );
     expect(view).toMatch(/updateRules\(ruleTargetDept,/);
+    // 行為驗證（比原本的文字比對更強）：只有 BOSS／MANAGER 用所選部門
+    const model = loadLeaveModel();
+    for (const role of ['BOSS', 'MANAGER', 'SUPERVISOR', 'EMPLOYEE']) {
+      const u = { id: 'me', role, department: 'A', permissions: ['APPROVE_LEAVES'] };
+      expect(model.getRuleTargetDept(u, 'B')).toBe(
+        role === 'BOSS' || role === 'MANAGER' ? 'B' : 'A'
+      );
+    }
   });
 
   it('主管取消「上個月」已批准的排假：後端 400（前端卻顯示刪除鈕，見報告）', async () => {
@@ -1072,56 +1109,25 @@ describe('AI 助理路徑（/api/ai/confirm，不經 LLM：直接寫入待確認
 
 // ======================================================================
 describe('前端靜態抽測（不開瀏覽器）', () => {
-  const ts = require('typescript');
-  const readLeaveSrc = (...p) =>
-    fs.readFileSync(path.join(ROOT, 'components', 'leave', ...p), 'utf8');
-  const modelSrc = readLeaveSrc('leaveModel.ts');
-  const bodySrc = readLeaveSrc('LeaveManagementView.tsx');
-  const src = [
-    bodySrc,
-    modelSrc,
-    readLeaveSrc('views', 'LeaveListView.tsx'),
-    readLeaveSrc('views', 'ScheduleCalendarView.tsx'),
-    readLeaveSrc('views', 'ScheduleListView.tsx'),
-    readLeaveSrc('modals', 'ApplyLeaveModal.tsx'),
-    readLeaveSrc('modals', 'RulesModal.tsx'),
-    readLeaveSrc('modals', 'SubmitScheduleModal.tsx'),
-    readLeaveSrc('modals', 'EditScheduleModal.tsx'),
-    readLeaveSrc('modals', 'RejectModal.tsx'),
-  ].join('\n');
+  const model = loadLeaveModel();
+  const modelSrc = fs.readFileSync(path.join(LEAVE_DIR, 'leaveModel.ts'), 'utf8');
+  // 所有 components/leave 原始碼串成一份（全域「不得出現」斷言與少數文字區段用）
+  const src = readAllLeaveSrc();
 
+  // 前端假別正規化：直接用 leaveModel.ts 轉譯後的 normalizeLeaveType／LEAVE_TYPE_ALIASES
   function loadFrontendNormalize() {
-    const start = src.indexOf('const LEAVE_TYPES');
-    const end = src.indexOf('// 本機日期');
-    const code = ts.transpileModule(
-      src.slice(start, end) + '\nmodule.exports = { normalizeLeaveType, LEAVE_TYPE_ALIASES };',
-      { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 } }
-    ).outputText;
-    const m = { exports: {} };
-    new Function('module', 'exports', code)(m, m.exports);
-    return m.exports;
+    return {
+      normalizeLeaveType: model.normalizeLeaveType,
+      LEAVE_TYPE_ALIASES: model.LEAVE_TYPE_ALIASES,
+    };
   }
+  // 前端審核範圍：getReviewScope／canReviewItem 現在都是 leaveModel.ts 的純函式
   function loadFrontendScope() {
-    // reviewScope 判斷式現在在 leaveModel.ts 的 getReviewScope；canApprove／canReviewItem 仍在本體
-    const scopeFn = modelSrc
-      .slice(
-        modelSrc.indexOf('export const getReviewScope'),
-        modelSrc.indexOf('export const isPendingLeave')
-      )
-      .replace('export const', 'const');
-    const bodyPart = bodySrc.slice(
-      bodySrc.indexOf('const reviewScope'),
-      bodySrc.indexOf('const isPendingLeave') === -1
-        ? bodySrc.indexOf('const pendingLeaveCount')
-        : bodySrc.indexOf('const isPendingLeave')
-    );
-    const body = ts.transpileModule(scopeFn + '\n' + bodyPart, {
-      compilerOptions: { target: ts.ScriptTarget.ES2019 },
-    }).outputText;
-    return new Function(
-      'currentUser',
-      `${body}\nreturn { reviewScope, canApprove, canReviewItem };`
-    );
+    return (currentUser) => ({
+      reviewScope: model.getReviewScope(currentUser),
+      canApprove: model.getReviewScope(currentUser) !== 'NONE',
+      canReviewItem: (ownerId) => model.canReviewItem(currentUser, ownerId),
+    });
   }
 
   it('前後端假別對照表一致', () => {
@@ -1186,19 +1192,38 @@ describe('前端靜態抽測（不開瀏覽器）', () => {
   });
 
   it('排假「待審數」應只算目前清單看得到的（ALL 範圍主管：清單只顯示所選部門）', () => {
-    const count = src.slice(
-      src.indexOf('const pendingScheduleCount'),
-      src.indexOf('// Memoized department users')
+    // 待審數的計算現在是 leaveModel.ts 的 countPendingSchedules（原本寫在元件裡）
+    const count = modelSrc.slice(
+      modelSrc.indexOf('export const countPendingSchedules'),
+      modelSrc.indexOf('export const isPastMonthSchedule')
     );
     // 清單有 department_id === selectedDepartment 的過濾；待審數也要有，否則 (N) 對不上清單
     expect(count).toMatch(/selectedDepartment/);
+    // 行為：給了所選部門就只算該部門；沒給＝全部；自己的單不算（非 BOSS）
+    const boss = { id: 'b', role: 'BOSS', department: 'A' };
+    const sup = { id: 's', role: 'SUPERVISOR', department: 'A' };
+    const rows = [
+      { id: '1', user_id: 'e1', department_id: 'A', status: 'PENDING' },
+      { id: '2', user_id: 'e2', department_id: 'B', status: 'PENDING' },
+      { id: '3', user_id: 's', department_id: 'A', status: 'PENDING' },
+      { id: '4', user_id: 'e1', department_id: 'A', status: 'APPROVED' },
+    ];
+    expect(model.countPendingSchedules(rows, boss, 'A')).toBe(2);
+    expect(model.countPendingSchedules(rows, boss)).toBe(3);
+    expect(model.countPendingSchedules(rows, sup, 'A')).toBe(1);
   });
 
   it('已批准排假的「刪除」鈕應排除過去月份（後端一律 400「無法刪除過去的排班」）', () => {
-    const block = src.slice(
-      src.indexOf('const canManageApproved'),
-      src.indexOf('const isOwnSchedule')
+    // 判斷現在是 leaveModel.ts 的 isPastMonthSchedule（原本是元件內 canManageApproved／isPastMonthSchedule）
+    const block = modelSrc.slice(
+      modelSrc.indexOf('export const isPastMonthSchedule'),
+      modelSrc.indexOf('export const parseSelectedDays')
     );
     expect(block).toMatch(/year|month/);
+    const now = new Date(2026, 11, 7);
+    expect(model.isPastMonthSchedule({ year: 2026, month: 11 }, now)).toBe(true);
+    expect(model.isPastMonthSchedule({ year: 2026, month: 12 }, now)).toBe(false);
+    expect(model.isPastMonthSchedule({ year: 2025, month: 12 }, now)).toBe(true);
+    expect(model.isPastMonthSchedule({ year: 2027, month: 1 }, now)).toBe(false);
   });
 });

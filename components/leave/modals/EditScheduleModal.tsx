@@ -32,13 +32,13 @@ export function EditScheduleModal({
         className="bg-white rounded-2xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-2xl font-bold mb-6 text-slate-800">調整排班</h2>
+        <h2 className="text-2xl font-bold mb-6 text-slate-800">調整排休</h2>
 
         <div className="bg-orange-50 border border-orange-200 rounded-lg p-4 mb-6">
           <p className="text-sm text-orange-800">
             <span className="font-bold">⚠️ 主管調整：</span>
             調整 {users.find((u) => u.id === editingSchedule.user_id)?.name} 的{' '}
-            {editingSchedule.year} 年 {editingSchedule.month} 月排班。 調整後將重新檢查衝突。
+            {editingSchedule.year} 年 {editingSchedule.month} 月排休。 調整後將重新檢查衝突。
           </p>
         </div>
 
