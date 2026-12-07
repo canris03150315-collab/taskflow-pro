@@ -54,7 +54,7 @@ test('B1. 主管進後台預設看到今日總覽；計數卡與名單一致；�
     `att-row-${b.id}`
   );
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('上班中');
-  await expect(page.getByTestId(`att-late-${a.id}`)).toHaveText(/遲到 \d+ 分/);
+  await expect(page.getByTestId(`att-late-${a.id}`)).toHaveText(/遲到 (\d+ 小時( \d+ 分)?|\d+ 分)/);
   await expect(page.getByTestId(`att-first-in-${a.id}`)).toHaveText(/\d{2}:\d{2}/);
   await expect(page.getByTestId(`att-first-in-${b.id}`)).toHaveCount(0); // 沒到的列不再顯示「第一次打卡 —」
 
@@ -127,7 +127,7 @@ test('B3. 上班時間設定：經理可存；存了之後判遲到、沒到；�
   await page.getByTestId(`att-shift-grace-${dept.id}`).fill('0');
   await page.getByTestId('att-shift-save').click();
   await expect(sheet).toHaveCount(0);
-  await expect(page.getByTestId(`att-late-${a.id}`)).toHaveText(/遲到 \d+ 分/);
+  await expect(page.getByTestId(`att-late-${a.id}`)).toHaveText(/遲到 (\d+ 小時( \d+ 分)?|\d+ 分)/);
   await expect(page.getByTestId(`att-state-${b.id}`)).toHaveText('沒到');
   // 乙與經理本人（也在名單裡、也沒打卡）
   await expect(page.getByTestId('att-count-overdue-value')).toHaveText('2');
