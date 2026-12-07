@@ -698,3 +698,46 @@ export const formatStaffingHint = (r: StaffingResult): string => {
   }
   return '無法計算人力';
 };
+
+// ---------------------------------------------------------------------------
+// D：批次批准（寧可少批不可多批）
+// ---------------------------------------------------------------------------
+
+const createdAtOf = (it: StaffingItem): string =>
+  (it.kind === 'leave' ? it.leave?.created_at : it.schedule?.submitted_at) || '';
+
+/**
+ * 挑出可以批次批准的單。資格（全部成立才收）：
+ *  - 待審且沒有疑問：請假只收 PENDING（CONFLICT 與 has_conflict=1 不收）、排休只收 PENDING 且 has_conflict≠1
+ *  - 審核者本人有權審（canReviewItem）、不是自己的單（含老闆自審）
+ *  - 該單的 evaluateStaffingItem 結果為 ok（short／unmeasurable／unknown 一律不收）
+ * 由舊到新逐張評估；每收一張，就把它的日子當成已休（extraOff）再算下一張，
+ * 避免各自足夠、合起來不足。累計對全域生效，但 evaluateApproval 只看申請人部門的成員，
+ * 所以等同以部門為單位各自累計。
+ */
+export const pickBatchApprovable = (
+  items: StaffingItem[],
+  ctx: StaffingContext,
+  opts: { currentUserId: string; canReviewItem: (ownerId: string) => boolean }
+): StaffingItem[] => {
+  const eligible = items.filter((it) => {
+    if (it.ownerId === opts.currentUserId) return false;
+    if (!opts.canReviewItem(it.ownerId)) return false;
+    if (it.kind === 'leave') {
+      return !!it.leave && it.leave.status === 'PENDING' && it.leave.has_conflict !== 1;
+    }
+    return !!it.schedule && it.schedule.status === 'PENDING' && it.schedule.has_conflict !== 1;
+  });
+  eligible.sort(
+    (a, b) => createdAtOf(a).localeCompare(createdAtOf(b)) || a.key.localeCompare(b.key)
+  );
+  const picked: StaffingItem[] = [];
+  const extraOff: { userId: string; dates: string[] }[] = [];
+  for (const it of eligible) {
+    const r = evaluateStaffingItem(it, ctx, extraOff);
+    if (r.state !== 'ok') continue;
+    picked.push(it);
+    extraOff.push({ userId: it.ownerId, dates: r.days.map((d) => d.date) });
+  }
+  return picked;
+};

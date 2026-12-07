@@ -599,3 +599,127 @@ describe('B：審核卡片文字與逐張評估', () => {
     );
   });
 });
+
+describe('D：pickBatchApprovable', () => {
+  const mkU = (id, dept = 'D') => ({ id, department: dept });
+  const mkLeave = (id, owner, date, extra = {}) => ({
+    key: `leave:${id}`,
+    kind: 'leave',
+    ownerId: owner,
+    deptId: extra.dept || 'D',
+    leave: {
+      id,
+      user_id: owner,
+      department_id: extra.dept || 'D',
+      status: extra.status || 'PENDING',
+      has_conflict: extra.has_conflict || 0,
+      start_date: date,
+      end_date: extra.end || date,
+      created_at: extra.created_at || `2026-12-01T00:00:0${id.length}Z`,
+    },
+  });
+  const mkSch = (id, owner, days, extra = {}) => ({
+    key: `schedule:${id}`,
+    kind: 'schedule',
+    ownerId: owner,
+    deptId: 'D',
+    schedule: {
+      id,
+      user_id: owner,
+      department_id: 'D',
+      status: extra.status || 'PENDING',
+      has_conflict: extra.has_conflict || 0,
+      year: 2026,
+      month: 12,
+      selected_days: JSON.stringify(days),
+      submitted_at: extra.submitted_at || '2026-12-01T00:00:00Z',
+    },
+  });
+  const me = 'boss';
+  const opts = { currentUserId: me, canReviewItem: () => true };
+  const members = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => mkU(id));
+  const ctx = (extra = {}) => ({
+    users: members,
+    minByDept: { D: 3 },
+    leaves: [],
+    schedules: [],
+    ...extra,
+  });
+  const keys = (r) => r.map((x) => x.key);
+
+  it('空陣列 → 空', () => {
+    expect(M.pickBatchApprovable([], ctx(), opts)).toEqual([]);
+  });
+
+  it('全部足夠 → 全收', () => {
+    const items = [mkLeave('1', 'a', '2026-12-10'), mkLeave('2', 'b', '2026-12-11')];
+    expect(keys(M.pickBatchApprovable(items, ctx(), opts))).toEqual(['leave:1', 'leave:2']);
+  });
+
+  it('同日兩張各自足夠、合起來不足 → 只收較舊的那張', () => {
+    // 6 人、最少 5：一人休剩 5（夠），兩人休剩 4（不足）
+    const c = ctx({ minByDept: { D: 5 } });
+    const items = [
+      mkLeave('22', 'b', '2026-12-10', { created_at: '2026-12-02T00:00:00Z' }),
+      mkLeave('1', 'a', '2026-12-10', { created_at: '2026-12-01T00:00:00Z' }),
+    ];
+    expect(keys(M.pickBatchApprovable(items, c, opts))).toEqual(['leave:1']);
+  });
+
+  it('自己的單（含老闆自審）、CONFLICT、has_conflict、非待審、無權審的都排除', () => {
+    const items = [
+      mkLeave('1', me, '2026-12-10'),
+      mkLeave('2', 'a', '2026-12-11', { status: 'CONFLICT' }),
+      mkLeave('3', 'b', '2026-12-12', { has_conflict: 1 }),
+      mkLeave('4', 'c', '2026-12-13', { status: 'APPROVED' }),
+      mkLeave('5', 'd', '2026-12-14'),
+      mkSch('6', 'e', [20], { has_conflict: 1 }),
+      mkSch('7', 'f', [21]),
+    ];
+    const r = M.pickBatchApprovable(items, ctx({ users: [...members, mkU(me)] }), {
+      currentUserId: me,
+      canReviewItem: (owner) => owner !== 'd',
+    });
+    expect(keys(r)).toEqual(['schedule:7']);
+  });
+
+  it('非 ok（short／unmeasurable／unknown）一律不收', () => {
+    const item = mkLeave('1', 'a', '2026-12-10');
+    // short：已有 3 人同日已批准休
+    const off = ['b', 'c', 'd'].map((u) => ({
+      user_id: u,
+      status: 'APPROVED',
+      start_date: '2026-12-10',
+      end_date: '2026-12-10',
+    }));
+    expect(M.pickBatchApprovable([item], ctx({ leaves: off }), opts)).toEqual([]);
+    // unmeasurable：部門 3 人、最少 3
+    expect(M.pickBatchApprovable([item], ctx({ users: members.slice(0, 3) }), opts)).toEqual([]);
+    // unknown：規則沒載入、名單為空
+    expect(M.pickBatchApprovable([item], ctx({ minByDept: {} }), opts)).toEqual([]);
+    expect(M.pickBatchApprovable([item], ctx({ users: [] }), opts)).toEqual([]);
+  });
+
+  it('跨部門各自累計：A 部門收滿不影響 B 部門', () => {
+    const users = [
+      ...['a1', 'a2', 'a3', 'a4'].map((id) => mkU(id, 'A')),
+      ...['b1', 'b2', 'b3', 'b4'].map((id) => mkU(id, 'B')),
+    ];
+    const c = { users, minByDept: { A: 3, B: 3 }, leaves: [], schedules: [] };
+    const items = [
+      mkLeave('1', 'a1', '2026-12-10', { dept: 'A' }),
+      mkLeave('22', 'a2', '2026-12-10', { dept: 'A' }), // A：4 人休 2 人剩 2 < 3，不收
+      mkLeave('333', 'b1', '2026-12-10', { dept: 'B' }), // B 不受 A 影響
+    ];
+    expect(keys(M.pickBatchApprovable(items, c, opts))).toEqual(['leave:1', 'leave:333']);
+  });
+
+  it('請假與排休混合時也會累計', () => {
+    const c = ctx({ minByDept: { D: 5 } });
+    const items = [
+      mkSch('1', 'a', [10], { submitted_at: '2026-12-01T00:00:00Z' }),
+      mkLeave('22', 'b', '2026-12-10', { created_at: '2026-12-02T00:00:00Z' }),
+    ];
+    expect(keys(M.pickBatchApprovable(items, c, opts))).toEqual(['schedule:1']);
+  });
+});
