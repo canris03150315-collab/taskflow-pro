@@ -171,7 +171,8 @@ export function TodayBoard({
     const lateInfo = lateInfoText(row, data?.rules, data?.date);
     const firstIn = fmtHm(row.firstClockInAt, data?.date);
     // 沒設定上班時間的人：還沒打卡就不顯示「第一次打卡 —」（沒有東西可比）
-    const showFirstIn = row.hasRule || firstIn !== DASH;
+    // 只有實際有打卡時間的列才顯示（沒到的列已有「應到…」，不再顯示「第一次打卡 —」）
+    const showFirstIn = firstIn !== DASH;
     const canFix =
       row.state === 'MISSING' &&
       !!row.missingRecordId &&

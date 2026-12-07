@@ -56,7 +56,7 @@ test('B1. 主管進後台預設看到今日總覽；計數卡與名單一致；�
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('上班中');
   await expect(page.getByTestId(`att-late-${a.id}`)).toHaveText(/遲到 \d+ 分/);
   await expect(page.getByTestId(`att-first-in-${a.id}`)).toHaveText(/\d{2}:\d{2}/);
-  await expect(page.getByTestId(`att-first-in-${b.id}`)).toHaveText('—');
+  await expect(page.getByTestId(`att-first-in-${b.id}`)).toHaveCount(0); // 沒到的列不再顯示「第一次打卡 —」
 
   // 點「遲到」卡只剩遲到的人；再點一次取消
   await page.getByTestId('att-count-late').click();

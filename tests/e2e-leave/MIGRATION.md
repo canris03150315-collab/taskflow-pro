@@ -442,3 +442,10 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 幫手（helpers.ts）：`openFixBanner(page)`（展開待補登橫幅）、`bottomNavTop(page)`（手機底部導覽列上緣 y）。
 
 新測試的慣例：全公司名單一次只顯示 100 列、測試資料庫會累積，所以凡要數人頭／對文字，一律先 `att-dept-filter` 選這次自己建的部門；A2 的「第一列完整可見」用 `boundingBox()` 判定（桌面底緣 ≤ 視窗高度；手機底緣 ≤ 底部導覽列上緣）。用 `page.route` 中斷請求的測試要 `guard.expectError(/Failed to fetch|ERR_FAILED|Request failed|net::ERR/)`。
+
+## UX 優化（第二梯）新增與改變的 testid／行為
+
+| 項目 | testid／行為 | 說明 |
+|---|---|---|
+| 修正 | `att-first-in-<id>` | 只在該列有實際打卡時間時才出現（沒到的列改只顯示「應到 HH:mm」） |
+| C2 | 狀態 chip 顏色 | 一律 `bg-X-100 text-X-800`；補登 chip 白底描邊；異常 chip（工時與時間不符／時間異常）`bg-red-50 text-red-700 border-red-300` |

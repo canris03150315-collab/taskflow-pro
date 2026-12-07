@@ -262,8 +262,8 @@ export function DayDetail({
       value: `${summary.pendingCount} 筆`,
       tone: 'text-amber-700',
     },
-    { id: 'manual', label: '補登', value: `${summary.manualCount} 筆`, tone: 'text-orange-700' },
-    { id: 'late', label: '遲到', value: `${summary.lateCount} 次`, tone: 'text-red-700' },
+    { id: 'manual', label: '補登', value: `${summary.manualCount} 筆`, tone: 'text-slate-700' },
+    { id: 'late', label: '遲到', value: `${summary.lateCount} 次`, tone: 'text-orange-700' },
   ];
 
   if (rangeError) {
@@ -485,7 +485,7 @@ export function DayDetail({
                       {row.mismatch && (
                         <Chip
                           testId={`att-day-mismatch-${idKey}`}
-                          className="bg-red-100 text-red-800"
+                          className="bg-red-50 text-red-700 border border-red-300"
                         >
                           工時與時間不符
                         </Chip>
@@ -493,7 +493,7 @@ export function DayDetail({
                       {row.timeError && (
                         <Chip
                           testId={`att-day-timeerror-${idKey}`}
-                          className="bg-red-100 text-red-800"
+                          className="bg-red-50 text-red-700 border border-red-300"
                         >
                           時間異常
                         </Chip>
@@ -583,10 +583,14 @@ export function DayDetail({
                                 </Chip>
                               )}
                               {s.mismatch && (
-                                <Chip className="bg-red-100 text-red-800">工時與時間不符</Chip>
+                                <Chip className="bg-red-50 text-red-700 border border-red-300">
+                                  工時與時間不符
+                                </Chip>
                               )}
                               {s.timeError && (
-                                <Chip className="bg-red-100 text-red-800">時間異常</Chip>
+                                <Chip className="bg-red-50 text-red-700 border border-red-300">
+                                  時間異常
+                                </Chip>
                               )}
                               {rec && rec.locationLat != null && rec.locationLng != null && (
                                 <a
