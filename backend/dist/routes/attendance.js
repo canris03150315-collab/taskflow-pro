@@ -2,6 +2,7 @@
 const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const router = express.Router();
+const attendanceStore = require('../utils/attendance-store');
 
 console.log('[Attendance V37.3] Module loading (With History Route)...');
 
@@ -410,6 +411,53 @@ router.post('/manual', authenticateToken, async (req, res) => {
   }
 });
 
+
+// GET /shift-rules - 各部門上班時間設定（遲到判定用）
+// 非 EMPLOYEE 可讀；SUPERVISOR 只回自己的部門（部門為空則回空）。表不存在視為沒有規則。
+router.get('/shift-rules', authenticateToken, (req, res) => {
+  try {
+    const currentUser = req.user;
+    if (currentUser.role === 'EMPLOYEE') {
+      return res.status(403).json({ success: false, error: '權限不足' });
+    }
+    let rules;
+    if (currentUser.role === 'SUPERVISOR') {
+      rules = currentUser.department ? attendanceStore.getShiftRules(req.db, currentUser.department) : [];
+    } else {
+      rules = attendanceStore.getShiftRules(req.db);
+    }
+    res.json({ success: true, rules });
+  } catch (error) {
+    console.error('[Attendance] shift-rules read error:', error.message);
+    res.status(500).json({ success: false, error: '取得上班時間設定失敗' });
+  }
+});
+
+// PUT /shift-rules/:departmentId - 設定或取消（startTime=null）某部門的上班時間；只有 BOSS／MANAGER
+router.put('/shift-rules/:departmentId', authenticateToken, (req, res) => {
+  try {
+    const currentUser = req.user;
+    if (currentUser.role !== 'BOSS' && currentUser.role !== 'MANAGER') {
+      return res.status(403).json({ success: false, error: '只有老闆或經理可以設定上班時間' });
+    }
+    const { departmentId } = req.params;
+    const { startTime, graceMinutes } = req.body || {};
+    const result = attendanceStore.setShiftRule(req.db, { departmentId, startTime, graceMinutes, actor: currentUser });
+    if (!result.ok) {
+      return res.status(400).json({ success: false, error: result.error });
+    }
+    // 稽核失敗不影響主要操作（audit 內部已吞掉錯誤並記錄）
+    attendanceStore.audit(req.db, currentUser, 'ATTENDANCE_RULE_SET', {
+      departmentId,
+      before: result.before,
+      after: result.after,
+    });
+    res.json({ success: true, rule: result.after });
+  } catch (error) {
+    console.error('[Attendance] shift-rules write error:', error.message);
+    res.status(500).json({ success: false, error: '儲存上班時間設定失敗' });
+  }
+});
 
 // PUT /manual/:id - Update manual attendance record
 router.put('/manual/:id', authenticateToken, async (req, res) => {
