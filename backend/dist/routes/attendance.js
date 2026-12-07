@@ -3,19 +3,23 @@ const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const router = express.Router();
 const attendanceStore = require('../utils/attendance-store');
+const calc = require('../utils/attendance-calc');
+const { todayTaipei } = require('../utils/leave-policy');
 
 console.log('[Attendance V37.3] Module loading (With History Route)...');
 
-const getTaiwanToday = () => {
-    const now = new Date();
-    const twTime = new Date(now.getTime() + (8 * 60 * 60 * 1000));
-    return twTime.toISOString().split('T')[0];
-};
+// 「今天」一律是營業時區（UTC+8）的日期，與容器時區無關；重用 leave-policy 的 todayTaipei
+const getTaiwanToday = todayTaipei;
+
+// 營業時區的牆上時間（日期 + HH:mm 或 HH:mm:ss）-> 毫秒；解析不出來回 null
+const wallToMs = (date, hhmm) =>
+    typeof hhmm === 'string' ? calc.parseStored(date + 'T' + hhmm.trim(), date) : null;
+const BAD_TIME_MSG = '\u6642\u9593\u683c\u5f0f\u4e0d\u6b63\u78ba';
 
 // 忘記簽退門檻：公司正常班為 12 小時（10 工作 + 2 休息）。開卡超過此門檻仍未簽退
 // ＝判定「可能忘記簽退」。加 1 小時緩衝（=13h），讓「準時上滿 12h、只是晚幾分鐘按簽退」
 // 或「跨午夜的 12h 班」不會被誤判。要調整判準改這個常數即可。
-const FORGOT_CLOCKOUT_MS = 13 * 60 * 60 * 1000;
+const FORGOT_CLOCKOUT_MS = calc.FORGOT_CLOCKOUT_MS;
 
 // 標記殘留（可能忘記簽退）紀錄：
 // 依 canris 決策——**不補任何工時**（duration = 0），只標記 clockout_missing = 1（前端顯示
@@ -29,19 +33,20 @@ const FORGOT_CLOCKOUT_MS = 13 * 60 * 60 * 1000;
 const flagStaleOpenRecords = async (db, userId) => {
     try {
         const openRecords = await dbCall(db, 'all',
-            'SELECT id, clock_in FROM attendance_records WHERE user_id = ? AND clock_out IS NULL',
+            'SELECT id, clock_in, date FROM attendance_records WHERE user_id = ? AND clock_out IS NULL',
             [userId]
         );
         const now = Date.now();
         for (const rec of openRecords) {
-            const clockInMs = new Date(rec.clock_in).getTime();
-            if (!Number.isFinite(clockInMs) || now - clockInMs > FORGOT_CLOCKOUT_MS) {
+            // 無時區的字串一律當 +8（與容器時區無關）；解析不出來視同損毀
+            const clockInMs = calc.parseStored(rec.clock_in, rec.date);
+            if (clockInMs === null || now - clockInMs > FORGOT_CLOCKOUT_MS) {
                 // clock_out = clock_in → 工時 0；clock_in 損毀時退回用現在時間（仍記 0 工時）
-                const clockOut = Number.isFinite(clockInMs) ? rec.clock_in : new Date(now).toISOString();
-                await dbCall(db, 'run',
-                    "UPDATE attendance_records SET clock_out = ?, duration_minutes = 0, status = 'OFFLINE', clockout_missing = 1 WHERE id = ?",
-                    [clockOut, rec.id]
-                );
+                const clockOut = clockInMs !== null ? rec.clock_in : new Date(now).toISOString();
+                // 同步寫入：不走 dbCall('run')（runAsync 不等待、錯誤會變成沒人接的 rejection）
+                attendanceStore.getRawDb(db).prepare(
+                    "UPDATE attendance_records SET clock_out = ?, duration_minutes = 0, status = 'OFFLINE', clockout_missing = 1 WHERE id = ?"
+                ).run(clockOut, rec.id);
                 console.log(`[Attendance] Flagged missing-clockout record ${rec.id} (clock_in ${rec.clock_in})`);
             }
         }
@@ -82,9 +87,7 @@ router.get('/', authenticateToken, async (req, res) => {
         
         // Return recent records (last 3 months) to avoid overloading
         // This is necessary because the frontend fetches ALL history
-        const threeMonthsAgo = new Date();
-        threeMonthsAgo.setDate(threeMonthsAgo.getDate() - 90);
-        const dateLimit = threeMonthsAgo.toISOString().split('T')[0];
+        const dateLimit = calc.addDaysStr(getTaiwanToday(), -90);
 
         // B1 fix: EMPLOYEE can only see own records; BOSS/MANAGER can see all
         let records;
@@ -135,10 +138,10 @@ router.post('/clock-in', authenticateToken, async (req, res) => {
         const id = 'att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
         const clockInTime = client_timestamp ? new Date(client_timestamp) : new Date();
         
-        await dbCall(db, 'run',
-            "INSERT INTO attendance_records (id, user_id, date, clock_in, status, location_lat, location_lng, location_address, is_offline) VALUES (?, ?, ?, ?, 'ONLINE', ?, ?, ?, ?)",
-            [id, currentUser.id, today, clockInTime.toISOString(), location_lat || null, location_lng || null, location_address || '', is_offline ? 1 : 0]
-        );
+        // 同步寫入（錯誤同步拋出，由下方 try/catch 回 500）
+        attendanceStore.getRawDb(db).prepare(
+            "INSERT INTO attendance_records (id, user_id, date, clock_in, status, location_lat, location_lng, location_address, is_offline) VALUES (?, ?, ?, ?, 'ONLINE', ?, ?, ?, ?)"
+        ).run(id, currentUser.id, today, clockInTime.toISOString(), location_lat || null, location_lng || null, location_address || '', is_offline ? 1 : 0);
         
         console.log(`[Attendance V37.3] Clock-in success for ${currentUser.name}`);
         res.json({
@@ -172,13 +175,12 @@ router.post('/clock-out', authenticateToken, async (req, res) => {
 
         // 若最近一筆開卡已超過 12 小時（+緩衝）＝可能忘記簽退：不記十幾小時工時，
         // 標記「可能未打卡」（0 工時），實際時數由主管手動補登。
-        const activeClockInMs = new Date(activeRecord.clock_in).getTime();
-        if (!Number.isFinite(activeClockInMs) || Date.now() - activeClockInMs > FORGOT_CLOCKOUT_MS) {
-            const flaggedClockOut = Number.isFinite(activeClockInMs) ? activeRecord.clock_in : new Date().toISOString();
-            await dbCall(db, 'run',
-                "UPDATE attendance_records SET clock_out = ?, duration_minutes = 0, status = 'OFFLINE', clockout_missing = 1 WHERE id = ?",
-                [flaggedClockOut, activeRecord.id]
-            );
+        const activeClockInMs = calc.parseStored(activeRecord.clock_in, activeRecord.date);
+        if (activeClockInMs === null || Date.now() - activeClockInMs > FORGOT_CLOCKOUT_MS) {
+            const flaggedClockOut = activeClockInMs !== null ? activeRecord.clock_in : new Date().toISOString();
+            attendanceStore.getRawDb(db).prepare(
+                "UPDATE attendance_records SET clock_out = ?, duration_minutes = 0, status = 'OFFLINE', clockout_missing = 1 WHERE id = ?"
+            ).run(flaggedClockOut, activeRecord.id);
             await flagStaleOpenRecords(db, currentUser.id); // 其他更舊的殘留一併標記
             console.log(`[Attendance] Clock-out on stale record ${activeRecord.id} → flagged missing-clockout`);
             return res.json({
@@ -189,13 +191,11 @@ router.post('/clock-out', authenticateToken, async (req, res) => {
         }
 
         const clockOutTime = client_timestamp ? new Date(client_timestamp) : new Date();
-        const clockInTime = new Date(activeRecord.clock_in);
-        const durationMinutes = Math.round((clockOutTime.getTime() - clockInTime.getTime()) / (1000 * 60));
+        const durationMinutes = calc.minutesBetween(activeClockInMs, clockOutTime.getTime());
 
-        await dbCall(db, 'run',
-            "UPDATE attendance_records SET clock_out = ?, duration_minutes = ?, status = 'OFFLINE', location_lat = ?, location_lng = ?, location_address = ?, is_offline = ? WHERE id = ?",
-            [clockOutTime.toISOString(), durationMinutes, location_lat || activeRecord.location_lat, location_lng || activeRecord.location_lng, location_address || activeRecord.location_address, is_offline ? 1 : 0, activeRecord.id]
-        );
+        attendanceStore.getRawDb(db).prepare(
+            "UPDATE attendance_records SET clock_out = ?, duration_minutes = ?, status = 'OFFLINE', location_lat = ?, location_lng = ?, location_address = ?, is_offline = ? WHERE id = ?"
+        ).run(clockOutTime.toISOString(), durationMinutes, location_lat || activeRecord.location_lat, location_lng || activeRecord.location_lng, location_address || activeRecord.location_address, is_offline ? 1 : 0, activeRecord.id);
         
         console.log(`[Attendance V37.3] Clock-out success for ${currentUser.name}, duration: ${durationMinutes} mins`);
 
@@ -263,9 +263,8 @@ router.get('/status', authenticateToken, async (req, res) => {
             }
         }
         
-        const weekStart = new Date();
-        weekStart.setDate(weekStart.getDate() - weekStart.getDay());
-        const weekStartStr = new Date(weekStart.getTime() + (8 * 60 * 60 * 1000)).toISOString().split('T')[0];
+        // 週日起算（維持現行行為），以營業日計算、不受容器時區影響
+        const weekStartStr = calc.weekStartSunday(today);
         
         const weekStats = await dbCall(db, 'get',
             'SELECT COUNT(DISTINCT date) as total_days, SUM(duration_minutes) as total_minutes FROM attendance_records WHERE user_id = ? AND date >= ?',
@@ -333,18 +332,20 @@ router.post('/manual', authenticateToken, async (req, res) => {
       // Record exists but no clock_out - UPDATE mode
       console.log('[Manual Attendance] Updating existing record:', existing.id);
       
-      const clockOutTime = new Date(date + 'T' + clockOut);
-      const clockInTime = new Date(existing.clock_in);
-      const durationMs = clockOutTime - clockInTime;
-      const durationMinutes = Math.floor(durationMs / 1000 / 60);
+      // 時間一律用營業時區（+8）解析；新寫入存 UTC ISO（計畫 4.1）
+      const clockOutMs = wallToMs(date, clockOut);
+      const clockInMs = calc.parseStored(existing.clock_in, date);
+      if (clockOutMs === null || clockInMs === null) {
+        return res.status(400).json({ error: BAD_TIME_MSG });
+      }
+      const durationMinutes = calc.minutesBetween(clockInMs, clockOutMs);
       const workHours = (durationMinutes / 60).toFixed(2);
       const now = new Date().toISOString();
       
       // Update existing record - status stays as is (ONLINE or OFFLINE)
-      await dbCall(db, 'run', 
-        'UPDATE attendance_records SET clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, is_manual = ?, manual_by = ?, manual_reason = ?, manual_at = ? WHERE id = ?',
-        [date + 'T' + clockOut, durationMinutes, workHours, 'OFFLINE', 1, currentUser.id, reason, now, existing.id]
-      );
+      attendanceStore.getRawDb(db).prepare(
+        'UPDATE attendance_records SET clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, is_manual = ?, manual_by = ?, manual_reason = ?, manual_at = ? WHERE id = ?'
+      ).run(new Date(clockOutMs).toISOString(), durationMinutes, workHours, 'OFFLINE', 1, currentUser.id, reason, now, existing.id);
       
       const updated = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [existing.id]);
       
@@ -369,20 +370,21 @@ router.post('/manual', authenticateToken, async (req, res) => {
     }
     
     // No existing record - CREATE mode
-    const clockInTime = new Date(date + 'T' + clockIn);
-    const clockOutTime = new Date(date + 'T' + clockOut);
-    const durationMs = clockOutTime - clockInTime;
-    const durationMinutes = Math.floor(durationMs / 1000 / 60);
+    const newInMs = wallToMs(date, clockIn);
+    const newOutMs = wallToMs(date, clockOut);
+    if (newInMs === null || newOutMs === null) {
+      return res.status(400).json({ error: BAD_TIME_MSG });
+    }
+    const durationMinutes = calc.minutesBetween(newInMs, newOutMs);
     const workHours = (durationMinutes / 60).toFixed(2);
     
     const id = 'attendance-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
     const now = new Date().toISOString();
     
-    // Insert new record - status must be 'OFFLINE' (manual entry is offline)
-    await dbCall(db, 'run', 
-      'INSERT INTO attendance_records (id, user_id, date, clock_in, clock_out, duration_minutes, work_hours, status, is_manual, manual_by, manual_reason, manual_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [id, userId, date, date + 'T' + clockIn, date + 'T' + clockOut, durationMinutes, workHours, 'OFFLINE', 1, currentUser.id, reason, now, now]
-    );
+    // Insert new record - status must be 'OFFLINE' (manual entry is offline)；時間存 UTC ISO
+    attendanceStore.getRawDb(db).prepare(
+      'INSERT INTO attendance_records (id, user_id, date, clock_in, clock_out, duration_minutes, work_hours, status, is_manual, manual_by, manual_reason, manual_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, userId, date, new Date(newInMs).toISOString(), new Date(newOutMs).toISOString(), durationMinutes, workHours, 'OFFLINE', 1, currentUser.id, reason, now, now);
     
     const record = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [id]);
     
@@ -493,21 +495,22 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
     
     // Calculate new duration
     const date = existing.date;
-    const newClockIn = clockIn ? date + 'T' + clockIn : existing.clock_in;
-    const newClockOut = clockOut ? date + 'T' + clockOut : existing.clock_out;
-    
-    const clockInTime = new Date(newClockIn);
-    const clockOutTime = new Date(newClockOut);
-    const durationMs = clockOutTime - clockInTime;
-    const durationMinutes = Math.floor(durationMs / 1000 / 60);
+    // 有送新時間就用營業時區（+8）解析並存 UTC ISO；沒送就保留原值
+    const inMs = clockIn ? wallToMs(date, clockIn) : calc.parseStored(existing.clock_in, date);
+    const outMs = clockOut ? wallToMs(date, clockOut) : calc.parseStored(existing.clock_out, date);
+    if (inMs === null || outMs === null) {
+      return res.status(400).json({ error: BAD_TIME_MSG });
+    }
+    const newClockIn = clockIn ? new Date(inMs).toISOString() : existing.clock_in;
+    const newClockOut = clockOut ? new Date(outMs).toISOString() : existing.clock_out;
+    const durationMinutes = calc.minutesBetween(inMs, outMs);
     const workHours = (durationMinutes / 60).toFixed(2);
     const now = new Date().toISOString();
     
     // Update record
-    await dbCall(db, 'run', 
-      'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, manual_reason = ?, manual_at = ? WHERE id = ?',
-      [newClockIn, newClockOut, durationMinutes, workHours, 'OFFLINE', reason || existing.manual_reason, now, id]
-    );
+    attendanceStore.getRawDb(db).prepare(
+      'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, work_hours = ?, status = ?, manual_reason = ?, manual_at = ? WHERE id = ?'
+    ).run(newClockIn, newClockOut, durationMinutes, workHours, 'OFFLINE', reason || existing.manual_reason, now, id);
     
     const updated = await dbCall(db, 'get', 'SELECT * FROM attendance_records WHERE id = ?', [id]);
     
@@ -599,24 +602,29 @@ router.put('/:id', authenticateToken, async (req, res) => {
     }
 
     // ??????
+    // 時間字串一律以營業時區（+8）解析（無時區者當 +8），新寫入存 UTC ISO
+    let newIn = existing.clock_in;
+    let newOut = existing.clock_out;
+    let inMs = null;
+    let outMs = null;
+    if (clock_in) {
+      inMs = calc.parseStored(String(clock_in), existing.date);
+      if (inMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
+      newIn = new Date(inMs).toISOString();
+    }
+    if (clock_out) {
+      outMs = calc.parseStored(String(clock_out), existing.date);
+      if (outMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
+      newOut = new Date(outMs).toISOString();
+    }
     let durationMinutes = existing.duration_minutes;
     if (clock_in && clock_out) {
-      const clockInTime = new Date(clock_in);
-      const clockOutTime = new Date(clock_out);
-      durationMinutes = Math.round((clockOutTime.getTime() - clockInTime.getTime()) / (1000 * 60));
+      durationMinutes = calc.minutesBetween(inMs, outMs);
     }
 
-    // ??????
-    await db.run(`
-      UPDATE attendance_records 
-      SET clock_in = ?, clock_out = ?, duration_minutes = ?
-      WHERE id = ?
-    `, [
-      clock_in || existing.clock_in,
-      clock_out || existing.clock_out,
-      durationMinutes,
-      id
-    ]);
+    attendanceStore.getRawDb(db).prepare(
+      'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ? WHERE id = ?'
+    ).run(newIn, newOut, durationMinutes, id);
 
     // ????????????
     const updated = await db.get('SELECT * FROM attendance_records WHERE id = ?', [id]);

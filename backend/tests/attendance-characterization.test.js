@@ -371,7 +371,7 @@ describe('POST /manual 現況', () => {
     expect(ok.status).toBe(200);
   });
 
-  test('新增模式：存無時區字串 YYYY-MM-DDTHH:mm，工時 540 分、work_hours "9.00"、is_manual=1', async () => {
+  test('新增模式：存 UTC ISO（+8 牆上時間轉換；第 4 步前存無時區字串），工時 540 分、work_hours 9、is_manual=1', async () => {
     const r = await t.api('POST', '/api/attendance/manual', U.mgr.token, {
       userId: U.empA.id,
       date: day,
@@ -382,8 +382,9 @@ describe('POST /manual 現況', () => {
     expect(r.status).toBe(200);
     expect(r.body.mode).toBe('create');
     const row = recsOf(U.empA)[0];
-    expect(row.clock_in).toBe(`${day}T09:00`);
-    expect(row.clock_out).toBe(`${day}T18:00`);
+    // 第 4 步改變：09:00／18:00 是營業時區（+8）的牆上時間，存成 UTC ISO（原本存 `${day}T09:00` 無時區字串）
+    expect(row.clock_in).toBe(`${day}T01:00:00.000Z`);
+    expect(row.clock_out).toBe(`${day}T10:00:00.000Z`);
     expect(row.duration_minutes).toBe(540);
     expect(row.work_hours).toBe(9);
     expect(row.status).toBe('OFFLINE');
@@ -456,7 +457,7 @@ describe('POST /manual 現況', () => {
     expect(recsOf(U.empA)[0].clockout_missing).toBe(1);
   });
 
-  test('現況：同日有未簽退紀錄 → 走更新模式；clock_out 存無時區字串、clockout_missing 不動、不改 clock_in', async () => {
+  test('現況：同日有未簽退紀錄 → 走更新模式；clock_out 存 UTC ISO、clockout_missing 不動、不改 clock_in', async () => {
     const ci = `${day}T08:00:00.000Z`;
     const id = insertRecord(U.empA, { date: day, clock_in: ci });
     const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
@@ -470,13 +471,13 @@ describe('POST /manual 現況', () => {
     expect(r.body.mode).toBe('update');
     const row = rec(id);
     expect(row.clock_in).toBe(ci);
-    expect(row.clock_out).toBe(`${day}T17:00`);
+    // 第 4 步改變：下班 17:00 是 +8 牆上時間 = ${day}T09:00Z，存 UTC ISO（原本存 `${day}T17:00` 無時區字串）
+    expect(row.clock_out).toBe(`${day}T09:00:00.000Z`);
     expect(row.is_manual).toBe(1);
     expect(row.manual_by).toBe(U.boss.id);
-    // 現況（時區 bug）：工時用伺服器本地時區解析「無時區的下班字串」與「ISO Z 的上班」相減，
-    // 所以結果隨容器時區改變。這裡只釘住公式本身，不釘具體數字。
-    const expected = Math.floor((new Date(`${day}T17:00`) - new Date(ci)) / 60000);
-    expect(row.duration_minutes).toBe(expected);
+    // 第 4 步改變：工時不再隨容器時區改變。上班 08:00Z（=16:00 +8）到下班 17:00 +8 → 固定 60 分
+    // （原本用伺服器本地時區解析無時區字串，UTC 容器會多算 8 小時）
+    expect(row.duration_minutes).toBe(60);
   });
 
   test('現況：同日兩筆時，POST /manual 任取一筆（沒有 ORDER BY）判斷；兩筆都存在不會新增第三筆', async () => {
@@ -541,7 +542,7 @@ describe('PUT /manual/:id 現況', () => {
     expect(p.body.error).toBe('只能修改補登記錄');
   });
 
-  test('BOSS 修改下班：工時重算（無時區字串同一種解析，結果穩定）、不動 manual_by', async () => {
+  test('BOSS 修改下班：工時重算、下班存 UTC ISO、不動 manual_by', async () => {
     const id = mk(U.empA);
     const r = await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, {
       clockOut: '19:00',
@@ -549,7 +550,8 @@ describe('PUT /manual/:id 現況', () => {
     });
     expect(r.status).toBe(200);
     const row = rec(id);
-    expect(row.clock_out).toBe(`${day}T19:00`);
+    // 第 4 步改變：19:00 是 +8 牆上時間，存 UTC ISO（原本存 `${day}T19:00`）
+    expect(row.clock_out).toBe(`${day}T11:00:00.000Z`);
     expect(row.duration_minutes).toBe(600);
     expect(row.manual_reason).toBe('改');
     expect(row.manual_by).toBe(U.boss.id);
@@ -798,5 +800,155 @@ describe('權限矩陣總表（路由 × 角色）', () => {
       const r = await t.api(m, p, null, {});
       expect(r.status).toBe(401);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 第 4 步（時區收斂與同步寫入）新增的斷言。這些在容器時區為 UTC 時才分得出新舊行為，
+// 所以整個檔案要在 TZ=UTC 與 TZ=Asia/Taipei 都跑過（見 attendance-calc.test.js 的子行程作法）。
+// ---------------------------------------------------------------------------
+describe('第 4 步：時間一律以營業時區（+8）解析', () => {
+  const day = addDays(T, -2);
+
+  test('無時區的上班時間視為 +8：開卡 12 小時前（+8 牆上時間）不標記，14 小時前才標記', async () => {
+    const wall = (msAgo) => new Date(Date.now() + 8 * H - msAgo).toISOString().slice(0, 19);
+    const a = insertRecord(U.empA, { clock_in: wall(12 * H) });
+    const b = insertRecord(U.empA2, { clock_in: wall(14 * H) });
+    await t.api('GET', '/api/attendance/status', U.empA.token);
+    await t.api('GET', '/api/attendance/status', U.empA2.token);
+    expect(rec(a).clockout_missing).toBe(0);
+    expect(rec(b).clockout_missing).toBe(1);
+  });
+
+  test('簽退：無時區的上班時間以 +8 算工時（開卡 120 分前的 +8 牆上時間 → 120）', async () => {
+    const ci = new Date(Date.now() + 8 * H - 120 * MIN).toISOString().slice(0, 19);
+    const id = insertRecord(U.empA, { clock_in: ci });
+    const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(r.status).toBe(200);
+    expect(rec(id).duration_minutes).toBe(120);
+  });
+
+  test('PUT /:id：無時區字串當 +8，存成 UTC ISO，工時 540', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+    });
+    const r = await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: `${day}T09:00:00`,
+      clock_out: `${day}T18:00:00`,
+    });
+    expect(r.status).toBe(200);
+    const row = rec(id);
+    expect(row.clock_in).toBe(`${day}T01:00:00.000Z`);
+    expect(row.clock_out).toBe(`${day}T10:00:00.000Z`);
+    expect(row.duration_minutes).toBe(540);
+  });
+
+  test('PUT /:id、POST /manual、PUT /manual/:id：時間格式壞掉回 400，不寫入', async () => {
+    const id = insertRecord(U.empA, {
+      date: day,
+      clock_in: `${day}T01:00:00.000Z`,
+      clock_out: `${day}T09:00:00.000Z`,
+      duration_minutes: 480,
+      is_manual: true,
+      manual_by: U.boss.id,
+    });
+    const before = rec(id);
+    const a = await t.api('PUT', `/api/attendance/${id}`, U.boss.token, {
+      clock_in: 'garbage',
+      clock_out: 'x',
+    });
+    expect(a.status).toBe(400);
+    const b = await t.api('PUT', `/api/attendance/manual/${id}`, U.boss.token, { clockOut: 'abc' });
+    expect(b.status).toBe(400);
+    const c = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA2.id,
+      date: day,
+      clockIn: 'abc',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(c.status).toBe(400);
+    expect(rec(id)).toEqual(before);
+    expect(recsOf(U.empA2)).toHaveLength(0);
+  });
+
+  test('POST /manual：日期不存在（2026-02-31）回 400', async () => {
+    const r = await t.api('POST', '/api/attendance/manual', U.boss.token, {
+      userId: U.empA.id,
+      date: '2026-02-31',
+      clockIn: '09:00',
+      clockOut: '18:00',
+      reason: 'x',
+    });
+    expect(r.status).toBe(400);
+  });
+
+  test('GET / 的 90 天界線以營業日計算：89 天前包含、91 天前排除', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(H), date: addDays(T, -89) });
+    insertRecord(U.empA, { clock_in: agoIso(2 * H), date: addDays(T, -91) });
+    const r = await t.api('GET', '/api/attendance', U.empA.token);
+    expect(r.body.records.map((x) => x.date)).toEqual([addDays(T, -89)]);
+  });
+});
+
+describe('第 4 步：打卡寫入是同步的，寫入失敗回 500 而不是沒人接的 rejection', () => {
+  let unhandled;
+  let errSpy;
+  beforeEach(() => {
+    unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', unhandled);
+    errSpy.mockRestore();
+    t.db.db.prepare('DROP TRIGGER IF EXISTS boom_insert').run();
+    t.db.db.prepare('DROP TRIGGER IF EXISTS boom_update').run();
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('clock-in 的 INSERT 失敗 → 500 JSON、沒有 unhandled rejection', async () => {
+    t.db.db
+      .prepare(
+        "CREATE TRIGGER boom_insert BEFORE INSERT ON attendance_records BEGIN SELECT RAISE(ABORT, 'boom'); END"
+      )
+      .run();
+    const r = await t.api('POST', '/api/attendance/clock-in', U.empA.token, {});
+    expect(r.status).toBe(500);
+    expect(r.body.success).toBe(false);
+    await settle();
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(recsOf(U.empA)).toHaveLength(0);
+  });
+
+  test('clock-out 的 UPDATE 失敗 → 500 JSON、沒有 unhandled rejection、紀錄維持未簽退', async () => {
+    const id = insertRecord(U.empA, { clock_in: agoIso(2 * H) });
+    t.db.db
+      .prepare(
+        "CREATE TRIGGER boom_update BEFORE UPDATE ON attendance_records BEGIN SELECT RAISE(ABORT, 'boom'); END"
+      )
+      .run();
+    const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
+    expect(r.status).toBe(500);
+    await settle();
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(rec(id).clock_out).toBeNull();
+  });
+
+  test('標記殘留的 UPDATE 失敗 → 被內部 try/catch 接住並記錄，status 仍回 200、沒有 unhandled rejection', async () => {
+    insertRecord(U.empA, { clock_in: agoIso(15 * H) });
+    t.db.db
+      .prepare(
+        "CREATE TRIGGER boom_update BEFORE UPDATE ON attendance_records BEGIN SELECT RAISE(ABORT, 'boom'); END"
+      )
+      .run();
+    const r = await t.api('GET', '/api/attendance/status', U.empA.token);
+    expect(r.status).toBe(200);
+    await settle();
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(errSpy.mock.calls.some((c) => String(c[0]).includes('Stale flag error'))).toBe(true);
   });
 });
