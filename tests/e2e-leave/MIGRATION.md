@@ -241,3 +241,39 @@
 **A 表涵蓋**：A 表共 **87 列**（編號 A01–A87，不含補充的 7 列輔助函式）。每列以「檔:行」宣告所涵蓋的行；用腳本（暫存、未入 repo）對 221 行逐行比對，結果：**未被任何 A 列涵蓋的行 ＝ 0**，被涵蓋的行 ＝ 221 ＝ 163 個選擇器呼叫＋74 個斷言呼叫（同一行有多個呼叫者以行為單位計入，故兩邊總數相同）。同一行被多列涵蓋的情形存在（例如同一行同時含 testid 與文案斷言），這是刻意的。
 
 涵蓋的限度：這是「每個呼叫點都有列」的涵蓋，不是「每種呼叫都有獨立的一列」；60 種之中，同一 testid 在不同情境（員工／審核者）落到不同新版，所以拆成多列（例如 `tab-leave` 拆成 A10–A14 共 5 列、`leave-card` 拆成 2 列）。其他沒有進 A 表的東西：`page.evaluate`、`fetch`（API 輔助）、`page.reload`、`waitForResponse` 等非選擇器動作——只在輔助函式列提及。
+
+## F. A2 選擇器對照（五個面板改成 BottomSheet 之後）
+
+A2 把五個 modal 換成 `parts/BottomSheet`（`role="dialog"`＋`aria-modal`）。**案例數不減**：下列每條現有案例原地改選擇器，另加新案例（見 F3）。
+
+### F1. 會失效的選擇器 → 新對應
+
+| # | 現有寫法（檔:行，A2 前） | 為何失效 | A2 後 |
+|---|---|---|---|
+| F01 | `ep.getByRole('dialog')` 用在排休面板（leave-schedule 12a、characterization C4a/C4b、a1 N16） | **沒失效**：BottomSheet 仍是 `role="dialog"`。但面板多了標題與按鈕，`dlg` 下的名稱比對要改 | 仍可用 `getByRole('dialog')` 當容器；排休面板另有 `schedule-sheet`、請假 `leave-apply-sheet`、規則 `rules-sheet`，駁回維持 `reject-modal` |
+| F02 | `dlg.getByRole('button', { name: '3', exact: true })`（12a、C4a/C4b 點日期） | 日期格改成 `day-<n>`，已請假的格子名稱會多「已請假」，名稱比對不穩 | `dlg.getByTestId('day-3').click()`；選取狀態用 `aria-pressed` |
+| F03 | `/提交排休 \(3\/8 天\)/`（12a）、`/保存調整 \(4 天\)/`（C4a/C4b） | 按鈕文字固定成 `送出`；已選數搬到固定列 | 按鈕 `schedule-submit`；數字用 `schedule-picked-count` 斷言 `已選 3／上限 8 天` |
+| F04 | `input[type="date"]` 的 `nth(0)`／`nth(1)`（employee 8、9） | 日期欄只在選了「自訂」後才出現；預設是今天／明天快捷 | 先點 `leave-date-custom`；開始 `leave-start`、結束 `leave-end`（仍是原生日期欄，`min` 屬性維持：開始＝今天、結束＝開始日） |
+| F05 | `input[type="number"][readonly]` toHaveValue('3')（employee 9） | 改成有 testid 的唯讀欄 | `leave-days`（仍是唯讀 `input type=number`，值為天數） |
+| F06 | 申請假別 `select`（目前沒有 spec 直接選它；supervisor 5 的 `select` 是收件匣假別篩選，**不受影響**） | 申請面板假別改成三顆按鈕＋其他下拉 | `leave-type-ANNUAL`／`leave-type-SICK`／`leave-type-PERSONAL`（`aria-pressed`）；其他假別用 `leave-type-other`（`select`，`selectOption`） |
+| F07 | `page.getByText(/你在這段期間已有假單/)`（employee 9，Toast） | 同一句話現在同時出現在 Toast 與面板內錯誤區，`getByText` 會 strict-mode 多筆 | 斷言 `sheet-error`（`role="alert"`）含該句；Toast 仍保留但不再用文字定位 |
+| F08 | `dlg.locator('input[type="number"]')` 三個數字欄與 `保存規則`（C3 規則面板） | **沒失效**（欄位與按鈕文字不動），只是容器換成 BottomSheet | 不改；若日後要加 testid 另議 |
+| F09 | `expect(dlg).toHaveCount(0)`（面板關閉） | 沒失效 | 不改 |
+| F10 | 標題文字 `toContainText('調整排休')`／`部門排休規則設定`（C4a、C3） | 沒失效（標題文案保留） | 不改 |
+| F11 | `page.keyboard.press('Escape')` 收面板（a1 N16） | BottomSheet 自己處理 Esc（原本是 LeavePage 的全域監聽，已移除） | 不改，行為相同 |
+| F12 | `reject-modal`、`reject-notes`、`reject-confirm`（supervisor 3、schedule 12c） | 沒失效 | 不改（`reject-modal` 掛在 BottomSheet 的 dialog 元素上） |
+| F13 | 申請送出 `leave-apply-submit`、`leave-apply-open`、`schedule-open` | 沒失效 | 不改 |
+| F14 | 「選到哪個月」文字（目前沒有 spec 斷言） | 月份切換鈕改成 `schedule-month-prev`／`schedule-month-next`（`aria-label` 上個月／下個月），超出範圍時 disabled，不再跳 toast | 新案例才用 |
+
+### F2. 新增的 testid（A2）
+
+`day-<n>`、`schedule-submit`、`schedule-picked-count`、`schedule-month-prev`／`schedule-month-next`、`leave-type-ANNUAL`／`-SICK`／`-PERSONAL`／`leave-type-other`、`leave-date-today`／`-tomorrow`／`-custom`、`leave-start`／`leave-end`、`leave-days`、`sheet-error`、`schedule-edit`（待審排休「修改」）、`schedule-resubmit`（已駁回「修改後重送」）、`sheet-close`。另加：`schedule-sheet`、`leave-apply-sheet`、`rules-sheet`、`leave-schedule-hint`（請假面板的本人排休提示）、`day-removed-notice`（帶入時自動剔除已請假日的說明）、`mini-calendar`（≥640px 排休卡的純顯示迷你月曆條）。
+
+### F3. A2 新案例
+
+N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；N25 選日面板已請假日不可選；N26 待審排休「修改」成功（舊單撤回、新單送出）；N27 「修改」時舊單已被主管批准 → 顯示訊息、不送新單、不留半套；N28 「修改後重送」帶入原日子（並剔除已請假日）；N29 重送新單失敗（POST 回 500）→ 面板不關、日子保留、再按一次成功；N30 BottomSheet Esc 關閉與焦點回復、點背景關閉；N31 375px 面板按鈕不被底部導覽遮住、主要按鈕 ≥44px、無橫向捲動。
+
+### F4. 與計畫不同的備註
+
+- 「修改」撤回舊單時，後端對「已被主管批准」的單回 **403**（本人不是審核者，`schedules.js` 的 DELETE 把 400 轉成 403），不是計畫寫的 409／404。前端把 400／403／404／409 一律當成「剛被處理」。
+- 面板不顯示「剩 N／已滿」（B 期）；`schedule-picked-count` 只顯示 `已選 K／上限 M 天`。
