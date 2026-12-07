@@ -11,6 +11,8 @@ interface BottomSheetProps {
   testId?: string;
   /** 桌面寬度：md 約 448px、lg 約 576px、xl 約 768px */
   size?: 'md' | 'lg' | 'xl';
+  /** false＝Esc、點背景、關閉鈕都無效（送出中） */
+  dismissible?: boolean;
 }
 
 const FOCUSABLE =
@@ -31,11 +33,14 @@ export function BottomSheet({
   footer,
   testId,
   size = 'lg',
+  dismissible = true,
 }: BottomSheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const downOnBackdrop = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
   const titleId = useRef(`sheet-title-${++sheetSeq}`).current;
 
   // 開啟時記住原焦點、鎖背景捲動；關閉時還原
@@ -54,12 +59,19 @@ export function BottomSheet({
     };
   }, []);
 
+  // Esc 掛在 document：送出中按鈕被 disabled 後焦點會掉到 body，掛在面板上就收不到了
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // 上面蓋著確認視窗時，Esc 屬於確認視窗
+      if (document.querySelector('[data-testid="confirm-dialog"]')) return;
+      if (dismissibleRef.current) onCloseRef.current();
+    };
+    document.addEventListener('keydown', onEsc);
+    return () => document.removeEventListener('keydown', onEsc);
+  }, []);
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      onCloseRef.current();
-      return;
-    }
     if (e.key !== 'Tab') return;
     const panel = panelRef.current;
     if (!panel) return;
@@ -91,7 +103,8 @@ export function BottomSheet({
       }}
       onClick={(e) => {
         // 按下與放開都在背景上才關（從面板內拖出來不算）；用 click 才不會被點擊後的焦點移動蓋掉還原
-        if (e.target === e.currentTarget && downOnBackdrop.current) onCloseRef.current();
+        if (e.target === e.currentTarget && downOnBackdrop.current && dismissibleRef.current)
+          onCloseRef.current();
         downOnBackdrop.current = false;
       }}
       data-testid="sheet-backdrop"
@@ -114,6 +127,7 @@ export function BottomSheet({
             type="button"
             data-testid="sheet-close"
             aria-label="關閉"
+            disabled={!dismissible}
             onClick={() => onCloseRef.current()}
             className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
           >

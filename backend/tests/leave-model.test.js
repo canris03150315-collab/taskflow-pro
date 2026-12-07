@@ -204,3 +204,69 @@ describe('A2：已請假日判斷、帶入剔除、日期快捷', () => {
     expect(M.getMonthNavBounds(2028, 2, now)).toEqual({ canPrev: true, canNext: false });
   });
 });
+
+describe('終審修正：parseSelectedDays、重送條件、待審 id 比對、過期回應、下個月', () => {
+  it('parseSelectedDays：數字字串也解析成整數；非數字仍丟棄', () => {
+    expect(M.parseSelectedDays('["3","10",17]')).toEqual([3, 10, 17]);
+    expect(M.parseSelectedDays('["3","x","2.5",null,4.5,true]')).toEqual([3]);
+    expect(M.parseSelectedDays('[10,3]')).toEqual([3, 10]);
+    expect(M.parseSelectedDays('not json')).toEqual([]);
+    expect(M.parseSelectedDays(null)).toEqual([]);
+  });
+
+  const S = (id, status, year, month, user_id = 'me') => ({ id, status, year, month, user_id });
+  const now = new Date(2027, 5, 10); // 2027/6
+
+  it('canResubmitSchedule：只有已駁回、不是過去月份、同月沒有待審／已批准才可重送', () => {
+    const rej = S('r', 'REJECTED', 2027, 7);
+    expect(M.canResubmitSchedule(rej, [rej], 'me', now)).toBe(true);
+    expect(M.canResubmitSchedule(S('p', 'PENDING', 2027, 7), [], 'me', now)).toBe(false);
+    expect(M.canResubmitSchedule(S('r2', 'REJECTED', 2027, 5), [], 'me', now)).toBe(false); // 過去月份
+    expect(M.canResubmitSchedule(rej, [rej, S('p', 'PENDING', 2027, 7)], 'me', now)).toBe(false);
+    expect(M.canResubmitSchedule(rej, [rej, S('a', 'APPROVED', 2027, 7)], 'me', now)).toBe(false);
+    // 別人的單、別的月份、已取消的單都不擋
+    expect(
+      M.canResubmitSchedule(
+        rej,
+        [
+          rej,
+          S('x', 'PENDING', 2027, 7, 'other'),
+          S('y', 'PENDING', 2027, 8),
+          S('z', 'CANCELLED', 2027, 7),
+        ],
+        'me',
+        now
+      )
+    ).toBe(true);
+  });
+
+  it('canEditPendingSchedule：待審且不是過去月份', () => {
+    expect(M.canEditPendingSchedule(S('p', 'PENDING', 2027, 6), now)).toBe(true);
+    expect(M.canEditPendingSchedule(S('p', 'PENDING', 2027, 5), now)).toBe(false);
+    expect(M.canEditPendingSchedule(S('a', 'APPROVED', 2027, 7), now)).toBe(false);
+  });
+
+  it('samePendingIds：只比待審 id 集合（與順序無關）', () => {
+    const list = [
+      S('a', 'PENDING', 2027, 7),
+      S('b', 'APPROVED', 2027, 7),
+      S('c', 'PENDING', 2027, 7),
+    ];
+    expect(M.samePendingIds(['c', 'a'], list)).toBe(true);
+    expect(M.samePendingIds(['a'], list)).toBe(false);
+    expect(M.samePendingIds(['a', 'c', 'd'], list)).toBe(false);
+    expect(M.samePendingIds([], [])).toBe(true);
+  });
+
+  it('isStaleResponse：發出請求時的使用者不是現在的使用者（或已登出）→ 丟棄', () => {
+    expect(M.isStaleResponse('u1', 'u1')).toBe(false);
+    expect(M.isStaleResponse('u1', 'u2')).toBe(true);
+    expect(M.isStaleResponse('u1', null)).toBe(true);
+    expect(M.isStaleResponse(null, 'u1')).toBe(true);
+  });
+
+  it('getNextMonth：每次依現在時間算（12 月 → 隔年 1 月）', () => {
+    expect(M.getNextMonth(new Date(2027, 11, 31))).toEqual({ year: 2028, month: 1 });
+    expect(M.getNextMonth(new Date(2027, 0, 1))).toEqual({ year: 2027, month: 2 });
+  });
+});

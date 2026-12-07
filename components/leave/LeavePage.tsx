@@ -23,6 +23,10 @@ import {
   formatRemovedNotice,
   getScheduleDatesInRange,
   getMonthNavBounds,
+  getNextMonth,
+  isPastMonthSchedule,
+  samePendingIds,
+  isStaleResponse,
   parseSelectedDays,
   formatMdRange,
   formatScheduleMonth,
@@ -46,6 +50,10 @@ interface PickerState {
   /** 這張單的主人（本人，或被主管調整的人） */
   ownerId: string;
   ownerName?: string;
+  /** 這張單主人所屬部門：天數上限用它的規則 */
+  ownerDept: string;
+  /** 天數上限；null＝還在載入 */
+  maxDays: number | null;
   scheduleId?: string;
   removedNotice?: string;
   error?: string | null;
@@ -64,7 +72,11 @@ interface LeavePageProps {
   /** 待審總數（由 App 持有，側欄徽章與 tab-review 共用同一個值） */
   pendingTotal: number;
   /** 排休清單抓完或動作後回寫給 App（App 自己過濾待審，不會觸發再抓） */
-  onSchedulesChanged: (list: ScheduleRequest[]) => void;
+  onSchedulesChanged: (list: ScheduleRequest[], requestedBy?: string) => void;
+  /** App 每次更新待審（回前景、60 秒）就 +1；頁內清單落後時才重抓 */
+  refreshTick: number;
+  /** App 目前的待審排休 id */
+  appPendingScheduleIds: string[];
 }
 
 export function LeavePage({
@@ -75,6 +87,8 @@ export function LeavePage({
   onRefresh,
   pendingTotal,
   onSchedulesChanged,
+  refreshTick,
+  appPendingScheduleIds,
 }: LeavePageProps) {
   const toast = useToast();
 
@@ -86,6 +100,14 @@ export function LeavePage({
   );
 
   const [schedules, setSchedules] = useState<ScheduleRequest[]>([]);
+  // 目前登入者 id：非同步回應回來時比對（登出／換人後才到的回應要丟掉）
+  const currentUserIdRef = useRef<string | null>(currentUser.id);
+  useEffect(() => {
+    currentUserIdRef.current = currentUser.id;
+    return () => {
+      currentUserIdRef.current = null;
+    };
+  }, [currentUser.id]);
 
   const [schedulesLoaded, setSchedulesLoaded] = useState(false);
   const [schedulesLoadFailed, setSchedulesLoadFailed] = useState(false);
@@ -197,18 +219,17 @@ export function LeavePage({
   });
 
   // Rules form state（排休規則）
+  // 規則面板的草稿：取消時不汙染 rulesForm（班表規則小字用的）
+  const [rulesDraft, setRulesDraft] = useState({
+    max_days_per_month: 8,
+    submission_deadline: 25,
+    min_on_duty_staff: 3,
+  });
   const [rulesForm, setRulesForm] = useState({
     max_days_per_month: 8,
     submission_deadline: 25,
     min_on_duty_staff: 3,
   });
-
-  // 摘要卡帶的月份：永遠是「下個月」（選日面板內可再切月份）
-  const nextMonthDefault = useMemo(() => {
-    const t = new Date();
-    const d = new Date(t.getFullYear(), t.getMonth() + 1, 1);
-    return { year: d.getFullYear(), month: d.getMonth() + 1 };
-  }, []);
 
   // Permission checks
   const ruleTargetDept = getRuleTargetDept(currentUser, selectedDepartment);
@@ -223,10 +244,10 @@ export function LeavePage({
   // Get user name
   const getUserName = (userId: string) => {
     const user = users.find((u) => u.id === userId);
-    if (user) return user.name;
+    if (user) return user.name || '未知用戶';
     // Fallback: if it's the current user's own ID, show their name
     if (userId === currentUser.id) return currentUser.name;
-    return userId || '未知用戶';
+    return '未知用戶';
   };
 
   // Get department name
@@ -249,6 +270,11 @@ export function LeavePage({
       return true;
     } catch (error: any) {
       console.error('批准失敗:', error);
+      // 409：這張其實已被處理（多半是第一次批准成功了），靜默重新載入
+      if (error?.status === 409) {
+        onRefresh();
+        return false;
+      }
       toast.error(error?.message || '批准失敗');
       return false;
     }
@@ -362,19 +388,35 @@ export function LeavePage({
     }
   };
 
-  const maxDays = rulesForm.max_days_per_month;
   const leaveDaysFor = (userId: string, year: number, month: number) =>
     getLeaveDaysInMonth(leaves, userId, year, month);
 
+  /** 選日面板的天數上限：用「這張單主人所屬部門」的規則，不是班表分頁正在看的部門 */
+  const loadPickerMax = (deptId: string) => {
+    api.schedules
+      .getRules(deptId)
+      .then((r) =>
+        setPicker((p) =>
+          p && p.ownerDept === deptId ? { ...p, maxDays: r?.max_days_per_month ?? 8 } : p
+        )
+      )
+      .catch(() => setPicker((p) => (p && p.ownerDept === deptId ? { ...p, maxDays: 8 } : p)));
+  };
+
   /** 新送：預設下個月，面板內可切月份 */
-  const openSubmitPicker = () =>
+  const openSubmitPicker = () => {
+    const nm = getNextMonth();
     setPicker({
       mode: 'submit',
-      year: nextMonthDefault.year,
-      month: nextMonthDefault.month,
+      year: nm.year,
+      month: nm.month,
       selectedDays: [],
       ownerId: currentUser.id,
+      ownerDept: currentUser.department,
+      maxDays: null,
     });
+    loadPickerMax(currentUser.department);
+  };
 
   /** 修改（待審）與修改後重送（已駁回）：帶入原日子，剔除本人已請假的日子 */
   const openReplacePicker = (mode: 'edit' | 'resubmit', schedule: ScheduleRequest) => {
@@ -388,13 +430,18 @@ export function LeavePage({
       month: schedule.month,
       selectedDays: kept,
       ownerId: currentUser.id,
+      ownerDept: currentUser.department,
+      maxDays: null,
       scheduleId: schedule.id,
       removedNotice: formatRemovedNotice(schedule.month, removed),
     });
+    loadPickerMax(currentUser.department);
   };
 
-  /** 主管調整別人的單（「自己」指被調整的那個人） */
-  const handleEditSchedule = (schedule: ScheduleRequest) =>
+  /** 主管調整別人的單（「自己」指被調整的那個人；上限用被調整者的部門） */
+  const handleEditSchedule = (schedule: ScheduleRequest) => {
+    const ownerDept =
+      users.find((u) => u.id === schedule.user_id)?.department || schedule.department_id;
     setPicker({
       mode: 'adjust',
       year: schedule.year,
@@ -402,8 +449,12 @@ export function LeavePage({
       selectedDays: parseSelectedDays(schedule.selected_days),
       ownerId: schedule.user_id,
       ownerName: getUserName(schedule.user_id),
+      ownerDept,
+      maxDays: null,
       scheduleId: schedule.id,
     });
+    loadPickerMax(ownerDept);
+  };
 
   const togglePickerDay = (day: number) =>
     setPicker((p) =>
@@ -433,6 +484,22 @@ export function LeavePage({
       };
     });
 
+  /** 關閉選日面板：送出中不可關；「原申請已撤回」時要先確認 */
+  const closePicker = async () => {
+    if (submitting) return;
+    if (picker?.oldWithdrawn) {
+      const ok = await showConfirm(
+        '原申請已撤回、新的還沒送出，確定要離開嗎？離開後這個月的排休需要重新提交。'
+      );
+      if (!ok) return;
+      setPicker(null);
+      loadSchedules();
+      onRefresh();
+      return;
+    }
+    setPicker(null);
+  };
+
   /** 「這張單剛被主管處理了」：後端對已被處理的單回 409／404，本人不是審核者時 DELETE 回 403（或 400） */
   const isHandledByOther = (e: any) => [400, 403, 404, 409].includes(e?.status);
 
@@ -442,10 +509,13 @@ export function LeavePage({
     const fail = (msg: string, extra: Partial<PickerState> = {}) =>
       setPicker((cur) => (cur ? { ...cur, ...p, ...extra, error: msg } : cur));
     if (p.selectedDays.length === 0) return fail('請至少選擇一天休息日');
-    if (p.mode !== 'adjust' && p.selectedDays.length > maxDays)
-      return fail(`最多只能選擇 ${maxDays} 天`);
+    if (p.mode !== 'adjust' && p.maxDays != null && p.selectedDays.length > p.maxDays)
+      return fail(`最多只能選擇 ${p.maxDays} 天`);
     // 先做前端驗證，再動任何舊單（修改要先撤回舊單）
     if (p.mode !== 'adjust') {
+      // 後端不收過去月份的新單；先撤回舊單再被擋，舊單就整筆消失了
+      if (isPastMonthSchedule({ year: p.year, month: p.month }))
+        return fail('不可送出已過去月份的排休');
       const taken = leaveDaysFor(p.ownerId, p.year, p.month);
       const bad = p.selectedDays.filter((d) => taken.includes(d));
       if (bad.length)
@@ -496,14 +566,15 @@ export function LeavePage({
         });
       } catch (error: any) {
         console.error('提交失敗:', error);
-        if (p.mode === 'edit') {
-          // 舊單已撤回：面板不關、日子保留，再按一次只送新單
+        if (p.oldWithdrawn) {
+          // 舊單已撤回：面板不關、日子保留，再按一次只送新單；同時用 toast 說清楚（面板之後才被關也看得到）
           fail('原申請已撤回，請再按一次送出', { oldWithdrawn: true });
+          toast.error('原申請已撤回，但新的排休沒有送出，請重新提交');
           loadSchedules();
         } else {
           fail(error?.message || '提交失敗');
+          toast.error(error?.message || '提交失敗');
         }
-        toast.error(error?.message || '提交失敗');
         return;
       }
       toast.success(p.mode === 'edit' ? '排休已修改，等待主管審核' : '排休已提交，等待主管審核');
@@ -518,11 +589,14 @@ export function LeavePage({
   // Load schedules（靜默重抓：不切換成載入畫面，避免卡片閃動）
   const loadSchedules = async () => {
     try {
+      const requestedBy = currentUser.id;
       const data = await api.schedules.getAll();
+      // 回應回來時使用者已登出或換人：丟棄，不寫進頁內也不寫進 App
+      if (isStaleResponse(requestedBy, currentUserIdRef.current)) return;
       setSchedules(data);
       setSchedulesLoaded(true);
       setSchedulesLoadFailed(false);
-      onSchedulesChanged(data);
+      onSchedulesChanged(data, requestedBy);
     } catch (error: any) {
       // 失敗：保留舊資料，顯示可重試的提示，不當成空清單
       console.error('載入排休失敗:', error);
@@ -537,22 +611,26 @@ export function LeavePage({
     try {
       const rules = await api.schedules.getRules(targetDept);
       if (rules) {
-        setRulesForm({
+        const next = {
           max_days_per_month: rules.max_days_per_month ?? 8,
           submission_deadline: rules.submission_deadline ?? 25,
           min_on_duty_staff: rules.min_on_duty_staff ?? 3,
-        });
+        };
+        setRulesForm(next);
+        return next;
       }
     } catch (error: any) {
       console.error('載入規則失敗:', error);
     }
+    return null;
   };
 
   // Save schedule rules
   const handleSaveScheduleRules = async () => {
     try {
       // 只有 BOSS／MANAGER 可選部門；其他人一律存自己部門（後端權限同此）
-      await api.schedules.updateRules(ruleTargetDept, rulesForm);
+      await api.schedules.updateRules(ruleTargetDept, rulesDraft);
+      setRulesForm(rulesDraft);
       toast.success('規則設定已保存');
       setShowRulesModal(false);
     } catch (error: any) {
@@ -629,6 +707,16 @@ export function LeavePage({
   useEffect(() => {
     loadSchedules();
   }, []);
+
+  // App 每次更新待審（回前景、60 秒）：只在 App 的待審 id 與頁內不同時才重抓，
+  // 不是每分鐘無條件重抓整張表；重抓完回寫 App 後兩邊相同，不會形成迴圈
+  const lastTickRef = useRef(refreshTick);
+  useEffect(() => {
+    if (lastTickRef.current === refreshTick) return;
+    lastTickRef.current = refreshTick;
+    if (!samePendingIds(appPendingScheduleIds, schedules)) loadSchedules();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTick]);
 
   // 規則：進頁與所選部門改變時載入（選日上限、班表規則小字都用它）
   useEffect(() => {
@@ -789,7 +877,7 @@ export function LeavePage({
             schedules={schedules}
             canApprove={canApprove}
             canReviewItem={canReviewItem}
-            scheduleMonth={nextMonthDefault}
+            scheduleMonth={getNextMonth()}
             submissionDeadline={rulesForm.submission_deadline}
             newResultKeys={newResultKeys}
             onOpenApply={openApply}
@@ -837,9 +925,11 @@ export function LeavePage({
             selectedMonth={selectedMonth}
             setSelectedMonth={setSelectedMonth}
             rulesForm={rulesForm}
-            onOpenRules={() => {
+            onOpenRules={async () => {
+              setRulesDraft(rulesForm);
               setShowRulesModal(true);
-              loadScheduleRules();
+              const loaded = await loadScheduleRules();
+              if (loaded) setRulesDraft(loaded);
             }}
             getUsersOnDuty={getUsersOnDuty}
             getUsersOffDuty={getUsersOffDuty}
@@ -867,8 +957,8 @@ export function LeavePage({
 
       {showRulesModal && (
         <RulesSheet
-          form={rulesForm}
-          setForm={setRulesForm}
+          form={rulesDraft}
+          setForm={setRulesDraft}
           onSave={handleSaveScheduleRules}
           onClose={() => setShowRulesModal(false)}
         />
@@ -881,7 +971,7 @@ export function LeavePage({
           year={picker.year}
           month={picker.month}
           selectedDays={picker.selectedDays}
-          maxDays={maxDays}
+          maxDays={picker.maxDays}
           leaveDays={leaveDaysFor(picker.ownerId, picker.year, picker.month)}
           removedNotice={picker.removedNotice}
           error={picker.error}
@@ -890,7 +980,8 @@ export function LeavePage({
           onToggleDay={togglePickerDay}
           onChangeMonth={picker.mode === 'submit' ? changePickerMonth : undefined}
           onSubmit={handlePickerSubmit}
-          onClose={() => setPicker(null)}
+          dismissible={!submitting}
+          onClose={closePicker}
         />
       )}
 

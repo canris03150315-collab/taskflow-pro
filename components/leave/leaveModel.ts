@@ -169,7 +169,12 @@ export const isPastMonthSchedule = (
 export const parseSelectedDays = (raw: string | null | undefined): number[] => {
   try {
     const v = JSON.parse(raw || '[]');
-    return Array.isArray(v) ? v.filter((n) => Number.isInteger(n)).sort((a, b) => a - b) : [];
+    if (!Array.isArray(v)) return [];
+    // 數字字串（'["3","10"]'）也接受；其他一律丟棄
+    return v
+      .map((n) => (typeof n === 'string' && /^\d+$/.test(n) ? Number(n) : n))
+      .filter((n) => Number.isInteger(n))
+      .sort((a, b) => a - b);
   } catch {
     return [];
   }
@@ -420,4 +425,55 @@ export const getMonthNavBounds = (
   const idx = year * 12 + (month - 1);
   const cur = now.getFullYear() * 12 + now.getMonth();
   return { canPrev: idx > cur, canNext: idx < cur + 3 };
+};
+
+// ---- 終審修正用的純函式 ----
+
+/** 待審排休可以「修改」：待審，且不是過去月份（後端不收過去月份的新單，先撤回會整筆消失） */
+export const canEditPendingSchedule = (
+  schedule: Pick<ScheduleRequest, 'status' | 'year' | 'month'>,
+  now: Date = new Date()
+): boolean => schedule.status === 'PENDING' && !isPastMonthSchedule(schedule, now);
+
+/** 已駁回的排休可以「修改後重送」：不是過去月份，且同一人同月沒有待審／已批准的單 */
+export const canResubmitSchedule = (
+  schedule: Pick<ScheduleRequest, 'id' | 'status' | 'year' | 'month'>,
+  all: Pick<ScheduleRequest, 'status' | 'year' | 'month' | 'user_id'>[],
+  userId: string,
+  now: Date = new Date()
+): boolean =>
+  schedule.status === 'REJECTED' &&
+  !isPastMonthSchedule(schedule, now) &&
+  !(Array.isArray(all) ? all : []).some(
+    (s) =>
+      s.user_id === userId &&
+      s.year === schedule.year &&
+      s.month === schedule.month &&
+      (s.status === 'PENDING' || s.status === 'APPROVED')
+  );
+
+/** App 的待審排休 id 集合，與頁內清單裡的待審 id 集合是否相同（相同就不必重抓） */
+export const samePendingIds = (
+  appPendingIds: string[],
+  pageSchedules: Pick<ScheduleRequest, 'id' | 'status'>[]
+): boolean => {
+  const page = new Set(
+    (Array.isArray(pageSchedules) ? pageSchedules : [])
+      .filter((s) => s.status === 'PENDING')
+      .map((s) => s.id)
+  );
+  const app = new Set(appPendingIds);
+  return page.size === app.size && [...page].every((id) => app.has(id));
+};
+
+/** 非同步回應回來時：發出請求的使用者已不是現在的使用者（或已登出）→ 丟棄 */
+export const isStaleResponse = (
+  requestedBy: string | null | undefined,
+  currentUserId: string | null | undefined
+): boolean => !requestedBy || !currentUserId || requestedBy !== currentUserId;
+
+/** 下個月（每次依現在時間算，不快取） */
+export const getNextMonth = (now: Date = new Date()): { year: number; month: number } => {
+  const d = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return { year: d.getFullYear(), month: d.getMonth() + 1 };
 };

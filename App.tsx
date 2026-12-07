@@ -46,6 +46,7 @@ import {
   ScheduleRequest,
   getReviewScope,
   pickPendingSchedules,
+  isStaleResponse,
   countPendingTotal,
 } from './components/leave/leaveModel';
 
@@ -142,6 +143,8 @@ function AppContent() {
   const [leaves, setLeaves] = useState<any[]>([]);
   // 待審排休（只存 PENDING；假表頁抓完清單後回寫，側欄徽章與 tab-review 共用）
   const [pendingSchedules, setPendingSchedules] = useState<ScheduleRequest[]>([]);
+  // 每次更新待審（回前景、60 秒）就 +1，讓假表頁決定要不要重抓自己的清單
+  const [refreshTick, setRefreshTick] = useState(0);
   const [backendVersion, setBackendVersion] = useState<string>('載入中...');
 
   // WebSocket Client
@@ -305,7 +308,9 @@ function AppContent() {
   };
 
   // 假表頁回寫排休清單：App 自己過濾出待審，不再觸發重抓
-  const handleSchedulesChanged = useCallback((list: ScheduleRequest[]) => {
+  const handleSchedulesChanged = useCallback((list: ScheduleRequest[], requestedBy?: string) => {
+    // 發出請求的人已登出或換人：丟棄，不寫進 App
+    if (requestedBy && isStaleResponse(requestedBy, currentUserIdRef.current)) return;
     setPendingSchedules(pickPendingSchedules(list));
   }, []);
 
@@ -328,7 +333,7 @@ function AppContent() {
     if (!reviewerUserId) return;
     const tick = () => {
       refreshLeaves(true);
-      refreshPendingSchedules();
+      refreshPendingSchedules().then(() => setRefreshTick((t) => t + 1));
     };
     tick();
     const onVisible = () => {
@@ -2082,6 +2087,8 @@ function AppContent() {
                   onRefresh={() => refreshLeaves()}
                   pendingTotal={pendingReviewTotal}
                   onSchedulesChanged={handleSchedulesChanged}
+                  refreshTick={refreshTick}
+                  appPendingScheduleIds={pendingSchedules.map((s) => s.id)}
                 />
               )}
               {currentPage === 'personnel' && (

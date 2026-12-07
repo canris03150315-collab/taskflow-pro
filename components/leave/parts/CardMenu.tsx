@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 
 // 卡片右上角「⋯」選單。沒有任何選項時呼叫端不要渲染它（已取消的卡沒有選單）。
-export function CardMenu({ children }: { children: ReactNode }) {
+export function CardMenu({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -30,6 +30,7 @@ export function CardMenu({ children }: { children: ReactNode }) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="更多動作"
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
       >

@@ -287,3 +287,41 @@ export async function noHorizontalScroll(page: Page) {
   }));
   expect(r.sw, `scrollWidth ${r.sw} > clientWidth ${r.cw}`).toBeLessThanOrEqual(r.cw);
 }
+
+/** 直接寫測試副本：API 建不出的過去月份排假／指定使用者（含不存在的使用者）的排假。 */
+export function insertSchedule(row: {
+  user_id: string;
+  department_id: string;
+  year: number;
+  month: number;
+  days: number[];
+  status: string;
+}): string {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { timeout: 10_000 });
+  const id = `legacy-sch-${uid()}`;
+  const now = new Date().toISOString();
+  try {
+    db.pragma('foreign_keys = OFF'); // 允許寫入已不存在的使用者（模擬已刪除的帳號）
+    db.prepare(
+      `INSERT INTO schedules (id, user_id, department_id, year, month, selected_days, total_days,
+        status, submitted_at, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      id,
+      row.user_id,
+      row.department_id,
+      row.year,
+      row.month,
+      JSON.stringify(row.days),
+      row.days.length,
+      row.status,
+      now,
+      now,
+      now
+    );
+  } finally {
+    db.close();
+  }
+  return id;
+}

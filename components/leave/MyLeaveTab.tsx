@@ -15,6 +15,8 @@ import {
   formatDayList,
   parseSelectedDays,
   yearMonthKey,
+  canEditPendingSchedule,
+  canResubmitSchedule,
   MyRecord,
 } from './leaveModel';
 import { StatusChip } from './parts/StatusChip';
@@ -73,6 +75,7 @@ export function MyLeaveTab({
     scheduleMonth.year,
     scheduleMonth.month
   );
+  const cardResubmit = !!card && canResubmitSchedule(card, schedules, currentUser.id);
   const cardDays = card ? parseSelectedDays(card.selected_days).length : 0;
   const m = scheduleMonth.month;
   let scheduleText = `${m} 月排休尚未提交（建議每月 ${submissionDeadline} 號前提交）`;
@@ -121,6 +124,8 @@ export function MyLeaveTab({
             canApprove && !canReviewItem(rec.schedule.user_id) && rec.schedule.status === 'PENDING'
           }
           isNew={newResultKeys.includes(`schedule:${rec.schedule.id}`)}
+          canEdit={canEditPendingSchedule(rec.schedule)}
+          canResubmit={canResubmitSchedule(rec.schedule, schedules, currentUser.id)}
           onWithdraw={onWithdrawSchedule}
           onEdit={onEditSchedule}
           onResubmit={onResubmitSchedule}
@@ -161,20 +166,14 @@ export function MyLeaveTab({
             <button
               type="button"
               data-testid="schedule-open"
-              onClick={() =>
-                card?.status === 'REJECTED' ? onResubmitSchedule(card) : onOpenSchedule()
-              }
+              onClick={() => (cardResubmit && card ? onResubmitSchedule(card) : onOpenSchedule())}
               className={`${btnBase} ${
                 card?.status === 'PENDING' || card?.status === 'APPROVED'
                   ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   : 'bg-blue-600 text-white hover:bg-blue-700'
               }`}
             >
-              {card?.status === 'REJECTED'
-                ? '修改後重送'
-                : card
-                  ? '排其他月份的休'
-                  : `排 ${m} 月的休`}
+              {cardResubmit ? '修改後重送' : card ? '排其他月份的休' : `排 ${m} 月的休`}
             </button>
           </div>
         </section>
@@ -330,6 +329,8 @@ function ScheduleRow({
   schedule,
   needsUpperReview,
   isNew,
+  canEdit,
+  canResubmit,
   onWithdraw,
   onEdit,
   onResubmit,
@@ -337,6 +338,10 @@ function ScheduleRow({
   schedule: ScheduleRequest;
   needsUpperReview: boolean;
   isNew: boolean;
+  /** 待審且不是過去月份才能修改（過去月份新單會被後端擋，舊單卻已被撤回） */
+  canEdit: boolean;
+  /** 已駁回、不是過去月份、同月沒有待審／已批准才能重送 */
+  canResubmit: boolean;
   onWithdraw: (s: ScheduleRequest) => void;
   onEdit: (s: ScheduleRequest) => void;
   onResubmit: (s: ScheduleRequest) => void;
@@ -369,14 +374,16 @@ function ScheduleRow({
       </div>
       {schedule.status === 'PENDING' && (
         <div className="flex flex-col sm:flex-row gap-2 shrink-0">
-          <button
-            type="button"
-            data-testid="schedule-edit"
-            onClick={() => onEdit(schedule)}
-            className={`${btnBase} bg-blue-600 text-white hover:bg-blue-700`}
-          >
-            修改
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="schedule-edit"
+              onClick={() => onEdit(schedule)}
+              className={`${btnBase} bg-blue-600 text-white hover:bg-blue-700`}
+            >
+              修改
+            </button>
+          )}
           <button
             type="button"
             data-testid="schedule-withdraw"
@@ -387,7 +394,7 @@ function ScheduleRow({
           </button>
         </div>
       )}
-      {schedule.status === 'REJECTED' && (
+      {schedule.status === 'REJECTED' && canResubmit && (
         <button
           type="button"
           data-testid="schedule-resubmit"

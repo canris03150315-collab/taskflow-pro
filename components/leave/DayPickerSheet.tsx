@@ -11,7 +11,8 @@ interface DayPickerSheetProps {
   year: number;
   month: number;
   selectedDays: number[];
-  maxDays: number;
+  /** null＝上限還在載入 */
+  maxDays: number | null;
   /** 這個人（本人／被調整的人）在本月已請假的日子：灰掉不可選 */
   leaveDays: number[];
   /** 帶入原日子時被自動剔除的說明 */
@@ -21,6 +22,8 @@ interface DayPickerSheetProps {
   /** 送出按鈕鎖住的額外原因（例如原單已被處理） */
   locked?: boolean;
   submitting: boolean;
+  /** 送出中不可關 */
+  dismissible?: boolean;
   onToggleDay: (day: number) => void;
   onChangeMonth?: (direction: 'prev' | 'next') => void;
   onSubmit: () => void;
@@ -49,6 +52,7 @@ export function DayPickerSheet({
   error,
   locked,
   submitting,
+  dismissible = true,
   onToggleDay,
   onChangeMonth,
   onSubmit,
@@ -59,7 +63,7 @@ export function DayPickerSheet({
   const { canPrev, canNext } = getMonthNavBounds(year, month);
   const picked = selectedDays.length;
   // 主管調整別人的單：沿用現況，不在前端卡上限
-  const overMax = mode !== 'adjust' && picked > maxDays;
+  const overMax = mode !== 'adjust' && maxDays != null && picked > maxDays;
   const disabled = picked === 0 || overMax || submitting || !!locked;
   const showMonthNav = mode === 'submit' && !!onChangeMonth;
 
@@ -95,6 +99,7 @@ export function DayPickerSheet({
       title={TITLE[mode]}
       testId="schedule-sheet"
       size="lg"
+      dismissible={dismissible}
       onClose={onClose}
       footer={
         <div className="space-y-2">
@@ -112,7 +117,7 @@ export function DayPickerSheet({
               data-testid="schedule-picked-count"
               className={`text-sm font-bold ${overMax ? 'text-red-700' : 'text-slate-700'}`}
             >
-              已選 {picked}／上限 {maxDays} 天
+              已選 {picked}／上限 {maxDays ?? '—'} 天
             </p>
             <button
               type="button"

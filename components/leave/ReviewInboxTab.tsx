@@ -143,7 +143,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
         if (normalizeLeaveType(it.leave!.leave_type) !== leaveType) return false;
       }
       if (reviewScope === 'ALL' && dept !== 'all' && it.deptId !== dept) return false;
-      if (q && !getUserName(it.ownerId).toLowerCase().includes(q)) return false;
+      if (q && !(getUserName(it.ownerId) || '').toLowerCase().includes(q)) return false;
       return statusView === 'pending'
         ? isPendingItem(it) || handledKeys.has(it.key)
         : isDoneItem(it);
@@ -454,7 +454,7 @@ function LeaveReviewCard({
         sent={fmtSent(leave.created_at)}
         menu={
           canCancelApproved ? (
-            <CardMenu>
+            <CardMenu disabled={busy}>
               <MenuItem testId="leave-cancel-approved" onClick={() => onCancelApproved(leave)}>
                 取消這張假
               </MenuItem>
@@ -520,6 +520,7 @@ function LeaveReviewCard({
           <button
             type="button"
             data-testid="leave-reject"
+            disabled={busy}
             onClick={() => onReject('leave', leave.id)}
             className={`${btn} flex-1 sm:flex-none bg-slate-100 text-slate-700 hover:bg-slate-200`}
           >
@@ -576,7 +577,7 @@ function ScheduleReviewCard({
         sent={fmtSent(schedule.submitted_at)}
         menu={
           hasMenu ? (
-            <CardMenu>
+            <CardMenu disabled={busy}>
               <MenuItem testId="menu-adjust" onClick={() => onEdit(schedule)}>
                 調整日期
               </MenuItem>
@@ -652,6 +653,7 @@ function ScheduleReviewCard({
           <button
             type="button"
             data-testid="schedule-reject"
+            disabled={busy}
             onClick={() => onReject('schedule', schedule.id)}
             className={`${btn} flex-1 sm:flex-none bg-slate-100 text-slate-700 hover:bg-slate-200`}
           >
