@@ -701,6 +701,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
         users={users}
         currentUser={currentUser}
         onSuccess={handleManualAttendanceSuccess}
+        filterDept={filterDept}
       />
     </div>
   );

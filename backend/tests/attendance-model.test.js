@@ -823,3 +823,25 @@ describe('UX：C4 補登面板提醒與快選', () => {
     expect(M.resolveLongShiftWarning(q)).toBeNull();
   });
 });
+
+describe('UX：C5 整天補登的員工名單', () => {
+  const users = [
+    { id: 'b', role: 'BOSS', department: 'd1' },
+    { id: 'm', role: 'MANAGER', department: 'd1' },
+    { id: 's', role: 'SUPERVISOR', department: 'd1' },
+    { id: 'e1', role: 'EMPLOYEE', department: 'd1' },
+    { id: 'e2', role: 'EMPLOYEE', department: 'd2' },
+  ];
+  const ids = (a) => a.map((u) => u.id);
+  test('BOSS／MANAGER：全部非 BOSS；選了部門就只看該部門', () => {
+    const boss = { id: 'b', role: 'BOSS', department: 'd1' };
+    expect(ids(M.manualCandidates(users, boss, 'ALL'))).toEqual(['m', 's', 'e1', 'e2']);
+    expect(ids(M.manualCandidates(users, boss, 'd2'))).toEqual(['e2']);
+    expect(ids(M.manualCandidates(users, boss, 'd1'))).toEqual(['m', 's', 'e1']);
+  });
+  test('SUPERVISOR：同部門且不含自己（沿用原邏輯）；EMPLOYEE：沒有人', () => {
+    expect(ids(M.manualCandidates(users, users[2], 'd1'))).toEqual(['b', 'm', 'e1']);
+    expect(ids(M.manualCandidates(users, users[2], 'd2'))).toEqual([]);
+    expect(M.manualCandidates(users, users[3], 'ALL')).toEqual([]);
+  });
+});

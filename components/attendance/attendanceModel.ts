@@ -552,6 +552,27 @@ export type ResolvePreview =
  * 面板即時預覽「本班 X 小時 Y 分」。只顯示，不當驗證：真正的檢查（16 小時、不可晚於現在…）在後端。
  * clockIn：該筆的上班時間字串；date：該筆的 date；nextDay：勾了「隔天」。
  */
+/**
+ * C5：整天補登可選的員工。BOSS／MANAGER 看得到非 BOSS 的人，SUPERVISOR 只有同部門（不含自己），
+ * 其他角色沒有；再依目前選的部門（'ALL' 不篩，其餘精確比對）縮小。
+ */
+export function manualCandidates<
+  U extends { id: string; role: string; department?: string | null },
+>(
+  users: U[],
+  viewer: { id: string; role: string; department?: string | null },
+  filterDept: string
+): U[] {
+  const base = users.filter((u) => {
+    if (viewer.role === 'BOSS' || viewer.role === 'MANAGER') return u.role !== 'BOSS';
+    if (viewer.role === 'SUPERVISOR')
+      return u.department === viewer.department && u.id !== viewer.id;
+    return false;
+  });
+  if (!filterDept || filterDept === 'ALL') return base;
+  return base.filter((u) => u.department === filterDept);
+}
+
 /** C4：補登原因快選 */
 export const RESOLVE_REASON_CHIPS = ['忘記簽退', '手機沒電', '外出公務'] as const;
 

@@ -183,3 +183,48 @@ test('X5. C4 補登面板：原因快選、超過 13 小時軟警告（不擋）
   await page.getByTestId('att-resolve-submit').click();
   await expect(page.getByTestId('att-resolve-sheet')).toHaveCount(0);
 });
+
+test('X6. C5 整天補登改用底部面板：欄位有標籤、Esc 關閉、底部按鈕固定、員工下拉跟著目前選的部門', async ({
+  page,
+}) => {
+  const d1 = await createDept();
+  const d2 = await createDept();
+  const boss = await createUser({ role: 'MANAGER', department: d1.id, label: '經理' });
+  const e1 = await createUser({ role: 'EMPLOYEE', department: d1.id, label: '甲部員工' });
+  const e2 = await createUser({ role: 'EMPLOYEE', department: d2.id, label: '乙部員工' });
+  await uiLogin(page, boss);
+  await openDataCenter(page);
+
+  // 選了乙部：名單只有乙部員工
+  await page.getByTestId('att-dept-filter').selectOption(d2.id);
+  await page.getByTestId('att-manual-open').click();
+  const sheet = page.getByTestId('att-manual-modal');
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('role', 'dialog');
+  const opts = page.getByTestId('att-manual-user').locator('option');
+  await expect(opts.filter({ hasText: e2.name })).toHaveCount(1);
+  await expect(opts.filter({ hasText: e1.name })).toHaveCount(0);
+  // 欄位有標籤
+  await expect(sheet.getByLabel(/選擇員工/)).toBeVisible();
+  await expect(sheet.getByLabel(/^日期/)).toBeVisible();
+  await expect(sheet.getByLabel(/上班時間/)).toBeVisible();
+  await expect(sheet.getByLabel(/下班時間/)).toBeVisible();
+  await expect(sheet.getByLabel(/補登原因/)).toBeVisible();
+  // 底部按鈕固定（在面板內容外的 footer）、不被擠出面板
+  const sb = (await sheet.boundingBox())!;
+  const sub = (await page.getByTestId('att-manual-submit').boundingBox())!;
+  expect(sub.y + sub.height).toBeLessThanOrEqual(sb.y + sb.height + 1);
+  expect(sub.height).toBeGreaterThanOrEqual(44);
+  // Esc 關閉
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // 切回全部：兩部的員工都有
+  await page.getByTestId('att-dept-filter').selectOption('ALL');
+  await page.getByTestId('att-manual-open').click();
+  const opts2 = page.getByTestId('att-manual-user').locator('option');
+  await expect(opts2.filter({ hasText: e1.name })).toHaveCount(1);
+  await expect(opts2.filter({ hasText: e2.name })).toHaveCount(1);
+  await page.getByTestId('att-manual-cancel').click();
+  await expect(sheet).toHaveCount(0);
+});
