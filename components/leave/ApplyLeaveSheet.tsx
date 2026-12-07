@@ -102,7 +102,7 @@ export function ApplyLeaveSheet({
           <button
             type="button"
             data-testid="leave-apply-submit"
-            disabled={submitting}
+            disabled={submitting || !form.start_date || !form.end_date}
             onClick={handleSubmit}
             className="w-full min-h-[44px] rounded-lg font-bold bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
           >
@@ -253,8 +253,8 @@ export function ApplyLeaveSheet({
           <input
             id="leave-days"
             data-testid="leave-days"
-            type="number"
-            value={form.days}
+            type="text"
+            value={form.start_date && form.end_date ? String(form.days) : '—'}
             readOnly
             className={`${FIELD} bg-slate-100 text-slate-600 cursor-not-allowed`}
           />

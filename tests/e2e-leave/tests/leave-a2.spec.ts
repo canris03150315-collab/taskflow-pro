@@ -43,6 +43,8 @@ test.describe('A2 新增案例', () => {
     await expect(page.getByTestId('tab-mine')).toHaveAttribute('aria-selected', 'true');
 
     await page.getByTestId('leave-apply-open').click(); // 1
+    await expect(page.getByTestId('leave-days')).toHaveValue('—');
+    await expect(page.getByTestId('leave-apply-submit')).toBeDisabled();
     await expect(page.getByTestId('leave-type-ANNUAL')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('leave-date-tomorrow').click(); // 2
     await expect(page.getByTestId('leave-days')).toHaveValue('1');
@@ -76,12 +78,11 @@ test.describe('A2 新增案例', () => {
     await page.getByTestId('leave-start').fill(dayOffset(40));
     await expect(page.getByTestId('leave-end')).toHaveValue(dayOffset(40));
     await expect(page.getByTestId('leave-days')).toHaveValue('1');
-    // 沒選日期就送：欄位錯誤（role=alert）在日期下方，面板不關
+    // 沒選日期：天數顯示「—」、送出鈕 disabled
     await page.getByTestId('leave-date-today').click();
     await page.getByTestId('leave-date-custom').click();
-    await page.getByTestId('leave-apply-submit').click();
-    await expect(page.getByRole('dialog').getByRole('alert')).toContainText('請選擇請假日期');
-    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByTestId('leave-days')).toHaveValue('—');
+    await expect(page.getByTestId('leave-apply-submit')).toBeDisabled();
   });
 
   test('N25. 選日面板：本人已請假的日子灰掉、標「已請假」、不可選', async ({ page }) => {
@@ -171,6 +172,14 @@ test.describe('A2 新增案例', () => {
     await openLeaves(page);
     const row = myScheduleRow(page, old.id);
     await expect(row).toHaveAttribute('data-status', 'REJECTED');
+    // 摘要卡的按鈕與列尾「修改後重送」同一個行為
+    const cardBtn = page.getByTestId('schedule-summary-card').getByTestId('schedule-open');
+    await expect(cardBtn).toHaveText('修改後重送');
+    await cardBtn.click();
+    await expect(page.getByTestId('day-3')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('day-10')).toBeDisabled();
+    await expect(page.getByTestId('day-removed-notice')).toBeVisible();
+    await page.getByTestId('sheet-close').click();
     await row.getByTestId('schedule-resubmit').click();
     await expect(page.getByTestId('day-3')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('day-17')).toHaveAttribute('aria-pressed', 'true');

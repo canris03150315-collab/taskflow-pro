@@ -161,7 +161,9 @@ export function MyLeaveTab({
             <button
               type="button"
               data-testid="schedule-open"
-              onClick={onOpenSchedule}
+              onClick={() =>
+                card?.status === 'REJECTED' ? onResubmitSchedule(card) : onOpenSchedule()
+              }
               className={`${btnBase} ${
                 card?.status === 'PENDING' || card?.status === 'APPROVED'
                   ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -169,7 +171,7 @@ export function MyLeaveTab({
               }`}
             >
               {card?.status === 'REJECTED'
-                ? `重新排 ${m} 月的休`
+                ? '修改後重送'
                 : card
                   ? '排其他月份的休'
                   : `排 ${m} 月的休`}
