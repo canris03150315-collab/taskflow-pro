@@ -286,7 +286,7 @@ function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowM
       nowIso
     );
   const row = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
-  audit(db, actor, 'ATTENDANCE_RESOLVE', {
+  audit(db, actor, 'ATTENDANCE_CREATE', {
     recordId: id,
     userId,
     date,

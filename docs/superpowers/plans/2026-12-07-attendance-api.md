@@ -117,6 +117,6 @@
 - 設定面板上要寫明：跨午夜的夜班部門不要設定。
 
 ## 其他
-- 稽核寫在既有 `system_logs`：`ATTENDANCE_RESOLVE`／`ATTENDANCE_EDIT`／`ATTENDANCE_DELETE`／`ATTENDANCE_RULE_SET`／`ATTENDANCE_SELF_FLAG`，前端不需處理。
+- 稽核寫在既有 `system_logs`：`ATTENDANCE_RESOLVE`／`ATTENDANCE_CREATE`／`ATTENDANCE_EDIT`／`ATTENDANCE_DELETE`／`ATTENDANCE_RULE_SET`／`ATTENDANCE_SELF_FLAG`，前端不需處理。
 - 總部 `GET /api/service/context` 的 `attendanceSummary.today:{total,present,rate}`（rate 0–100、一位小數）。
 - 舊分頁相容：`POST /clock-in` 已在上班中時由 400 變 200（舊前端收到會照常顯示上班中）；補登視窗若是舊的仍會預填 09:00／18:00，部署後請主管重新整理。

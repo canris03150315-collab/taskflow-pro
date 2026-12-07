@@ -243,7 +243,7 @@ router.post('/clock-out', authenticateToken, async (req, res) => {
 
         attendanceStore.getRawDb(db).prepare(
             "UPDATE attendance_records SET clock_out = ?, duration_minutes = ?, status = 'OFFLINE', location_lat = ?, location_lng = ?, location_address = ?, is_offline = ? WHERE id = ?"
-        ).run(clockOutTime.toISOString(), durationMinutes, location_lat || activeRecord.location_lat, location_lng || activeRecord.location_lng, location_address || activeRecord.location_address, is_offline ? 1 : 0, activeRecord.id);
+        ).run(clockOutTime.toISOString(), durationMinutes, activeRecord.location_lat != null ? activeRecord.location_lat : (location_lat || null), activeRecord.location_lng != null ? activeRecord.location_lng : (location_lng || null), activeRecord.location_address || location_address || null, is_offline ? 1 : 0, activeRecord.id);
         
         console.log(`[Attendance V37.3] Clock-out success for ${currentUser.name}, duration: ${durationMinutes} mins`);
 

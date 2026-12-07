@@ -421,8 +421,9 @@ describe('POST /manual 轉補登與驗證', () => {
       reason: 'x',
     });
     expect(r.status).toBe(200);
-    const l = logs('ATTENDANCE_RESOLVE');
+    const l = logs('ATTENDANCE_CREATE');
     expect(l).toHaveLength(1);
+    expect(logs('ATTENDANCE_RESOLVE')).toHaveLength(0);
     expect(JSON.parse(l[0].details)).toMatchObject({
       mode: 'create',
       before: null,

@@ -361,19 +361,30 @@ describe('PATCH /:id/location', () => {
     expect((await patch(U.emp, id, { lat: -90, lng: 180 })).body.updated).toBe(true);
   });
 
-  test('後端 clock-out 有送位置仍會寫入；新前端下班不送位置，所以事後補寫的上班位置保留', async () => {
-    const r = await clockIn(U.emp, { location_lat: 10, location_lng: 20 });
-    const id = r.body.record.id;
+  test('clock-out 只在該筆原本沒有座標時才寫入位置；已有座標不覆蓋', async () => {
+    const id = (await clockIn(U.emp, { location_lat: 10, location_lng: 20 })).body.record.id;
     await t.api('POST', '/api/attendance/clock-out', U.emp.token, {
       location_lat: 30,
       location_lng: 40,
     });
-    // 現有 clock-out 的行為：有送位置就覆蓋。新前端下班不送位置，因此上班位置保留
-    expect(rec(id).location_lat).toBe(30);
+    expect(rec(id)).toMatchObject({ location_lat: 10, location_lng: 20 });
     const id2 = (await clockIn(U.emp2, {})).body.record.id;
     await patch(U.emp2, id2, { lat: 11, lng: 22 });
-    await t.api('POST', '/api/attendance/clock-out', U.emp2.token, {});
+    await t.api('POST', '/api/attendance/clock-out', U.emp2.token, {
+      location_lat: 5,
+      location_lng: 6,
+    });
     expect(rec(id2)).toMatchObject({ location_lat: 11, location_lng: 22 });
+  });
+
+  test('clock-out：該筆原本沒有座標時，下班送的位置會寫入', async () => {
+    const id = (await clockIn(U.emp, {})).body.record.id;
+    expect(rec(id).location_lat).toBeNull();
+    await t.api('POST', '/api/attendance/clock-out', U.emp.token, {
+      location_lat: 30,
+      location_lng: 40,
+    });
+    expect(rec(id)).toMatchObject({ location_lat: 30, location_lng: 40 });
   });
 
   test('寫入失敗 → 500 JSON、沒有 unhandled rejection', async () => {
