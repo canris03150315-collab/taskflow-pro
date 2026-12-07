@@ -18,6 +18,11 @@ import {
   SUBMIT_SLOW_MS,
   SUBMIT_GIVEUP_MS,
   SUBMIT_SLOW_MESSAGE,
+  NETWORK_CONFIRMED_FAILED_MESSAGE,
+  NETWORK_CANNOT_CONFIRM_MESSAGE,
+  CONFIRM_RECHECK_MS,
+  isUncertainFailure,
+  devSwitchMs,
 } from './attendance/attendanceModel';
 
 interface AttendanceWidgetProps {
@@ -182,12 +187,16 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   // 「上一班忘了打下班？」確認框開著的同步鎖：連點只會出現一個確認框
   const confirmingRef = useRef(false);
   const mountedRef = useRef(true);
+  // 網路失敗後的背景確認：每次新的送出都換一個編號，舊的確認結果就不再套用
+  const attemptRef = useRef(0);
+  const recheckTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (cooldownTimer.current) clearTimeout(cooldownTimer.current);
+      recheckTimers.current.forEach((t) => clearTimeout(t));
     };
   }, []);
 
@@ -305,10 +314,33 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
    * 當成網路失敗（伺服器可能已經寫入，之後由 handleNetworkFailure 重抓狀態確認）。
    * 間隔可由 window.__attSlowMs／__attGiveUpMs 縮短（e2e 用）。
    */
+  const switchSlowMs = () =>
+    devSwitchMs((window as any).__attSlowMs, SUBMIT_SLOW_MS, import.meta.env.DEV);
+  const switchGiveUpMs = () =>
+    Math.max(
+      switchSlowMs() + 500,
+      devSwitchMs((window as any).__attGiveUpMs, SUBMIT_GIVEUP_MS, import.meta.env.DEV)
+    );
+
+  /** 確認狀態也套同一個逾時：逾時當成「查不到」（undefined），不會讓按鈕卡住 */
+  const confirmStatus = (): Promise<AttendanceRecord | null | undefined> =>
+    new Promise((resolve) => {
+      const t = setTimeout(() => resolve(undefined), switchGiveUpMs());
+      void refreshStatus(true).then((v) => {
+        clearTimeout(t);
+        resolve(v);
+      });
+    });
+
+  const clearRechecks = () => {
+    recheckTimers.current.forEach((t) => clearTimeout(t));
+    recheckTimers.current = [];
+  };
+
   const withSlowGuard = <T,>(p: Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
-      const slowMs = Number((window as any).__attSlowMs) || SUBMIT_SLOW_MS;
-      const giveUpMs = Number((window as any).__attGiveUpMs) || SUBMIT_GIVEUP_MS;
+      const slowMs = switchSlowMs();
+      const giveUpMs = switchGiveUpMs();
       const t1 = setTimeout(() => {
         if (mountedRef.current) setSlow(true);
       }, slowMs);
@@ -345,24 +377,62 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
    * B1a：打卡請求沒拿到伺服器回應（網路層錯誤）。伺服器可能已經寫入，所以不說「失敗」：
    * 先顯示誠實的訊息，立刻自動重抓狀態；若其實已成功就改顯示成功狀態，否則留著「再試一次」。
    */
-  const handleNetworkFailure = async (info: RetryInfo) => {
+  const confirmedNotice = (info: RetryInfo, latest: AttendanceRecord) =>
+    info.kind === 'in'
+      ? `已確認：你已在 ${fmtHm(latest.clockIn, latest.date)} 上班`
+      : `已確認：你已在 ${fmtHm(latest.clockOut, latest.date)} 下班，本班 ${fmtDurationZh(latest.durationMinutes || 0)}`;
+
+  /**
+   * 背景確認（不卡按鈕）：確認完一定改寫訊息，不再停在「畫面會自動確認」。
+   * 已成功 → 成功狀態；確認沒成功 → 請再按一次；確認本身失敗 → 稍後再試。
+   * 訊息還在時再排 5 秒、15 秒後各重抓一次，接住「放棄等待之後才落地」的請求。
+   */
+  const confirmAfterFailure = async (info: RetryInfo, attempt: number) => {
+    const applyIfDone = (latest: AttendanceRecord | null | undefined): boolean => {
+      if (latest && retryConfirmed(info, latest)) {
+        clearRechecks();
+        setErrorMsg(null);
+        setRetry(null);
+        setNotice(confirmedNotice(info, latest));
+        return true;
+      }
+      return false;
+    };
+    const stale = () => !mountedRef.current || attempt !== attemptRef.current;
+    const latest = await confirmStatus();
+    if (stale()) return;
+    if (applyIfDone(latest)) return;
+    setErrorMsg(
+      latest === undefined ? NETWORK_CANNOT_CONFIRM_MESSAGE : NETWORK_CONFIRMED_FAILED_MESSAGE
+    );
+    for (const ms of CONFIRM_RECHECK_MS) {
+      recheckTimers.current.push(
+        setTimeout(async () => {
+          if (stale() || busyRef.current) return;
+          const l = await confirmStatus();
+          if (stale() || busyRef.current) return;
+          applyIfDone(l);
+        }, ms)
+      );
+    }
+  };
+
+  /**
+   * B1a：打卡請求沒拿到可信的回應。伺服器可能已經寫入，所以不說「失敗」：
+   * 先顯示誠實的訊息並立刻放開按鈕，再在背景確認狀態（見 confirmAfterFailure）。
+   */
+  const handleNetworkFailure = (info: RetryInfo) => {
     setSlow(false);
     setErrorMsg(NETWORK_ERROR_MESSAGE);
     setRetry(info);
-    const latest = await refreshStatus(true);
-    if (!mountedRef.current || !latest || !retryConfirmed(info, latest)) return;
-    setErrorMsg(null);
-    setRetry(null);
-    setNotice(
-      info.kind === 'in'
-        ? `已確認：你已在 ${fmtHm(latest.clockIn, latest.date)} 上班`
-        : `已確認：你已在 ${fmtHm(latest.clockOut, latest.date)} 下班，本班 ${fmtDurationZh(latest.durationMinutes || 0)}`
-    );
+    void confirmAfterFailure(info, attemptRef.current);
   };
 
   const handleClockIn = async (forgotPrevious = false, forgotPreviousId?: string) => {
     if (busyRef.current) return;
     busyRef.current = true;
+    attemptRef.current++;
+    clearRechecks();
     setIsSubmitting(true);
     setErrorMsg(null);
     setNotice(null);
@@ -378,7 +448,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       if (res.forgotPreviousAborted || !res.record) {
         // 別台裝置剛簽退：後端整個放棄，沒有開新班
         setNotice('打卡狀態剛剛已經變更，已為你重新整理，請確認目前狀態');
-        await refreshStatus(true);
+        await confirmStatus();
         return;
       }
       setRecord(res.record);
@@ -395,8 +465,8 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       }
     } catch (e: any) {
       console.error(e);
-      if (isNetworkError(e)) {
-        await handleNetworkFailure({
+      if (isUncertainFailure(e)) {
+        handleNetworkFailure({
           kind: 'in',
           forgot: forgotPrevious,
           prevId: forgotPreviousId,
@@ -404,7 +474,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
         });
       } else {
         setErrorMsg(e?.message || '打卡失敗，請稍後再試');
-        await refreshStatus(true);
+        await confirmStatus();
       }
     } finally {
       busyRef.current = false;
@@ -418,6 +488,8 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   const handleClockOut = async () => {
     if (!record || busyRef.current) return;
     busyRef.current = true;
+    attemptRef.current++;
+    clearRechecks();
     setIsSubmitting(true);
     setErrorMsg(null);
     setNotice(null);
@@ -436,18 +508,21 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
         // B4：剛由上班中轉成已下班，2 秒內「再次上班」鎖住
         setCoolingDown(true);
         if (cooldownTimer.current) clearTimeout(cooldownTimer.current);
-        cooldownTimer.current = setTimeout(() => {
-          if (mountedRef.current) setCoolingDown(false);
-        }, CLOCK_IN_COOLDOWN_MS);
+        cooldownTimer.current = setTimeout(
+          () => {
+            if (mountedRef.current) setCoolingDown(false);
+          },
+          devSwitchMs((window as any).__attCooldownMs, CLOCK_IN_COOLDOWN_MS, import.meta.env.DEV)
+        );
       }
     } catch (e: any) {
       console.error('Clock out failed', e);
-      if (isNetworkError(e)) {
-        await handleNetworkFailure({ kind: 'out', recordId });
+      if (isUncertainFailure(e)) {
+        handleNetworkFailure({ kind: 'out', recordId });
         return;
       }
       const msg: string = e?.message || '簽退失敗';
-      const latest = await refreshStatus(true);
+      const latest = await confirmStatus();
       if (msg.includes('尚未打卡') && latest && latest.clockOut && !latest.clockoutMissing) {
         // 第二台裝置已經下班了：不是錯誤
         setNotice(`你已在 ${fmtHm(latest.clockOut, latest.date)} 下班`);
@@ -486,22 +561,20 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     const info = retry;
     if (!info || busyRef.current) return;
     busyRef.current = true;
+    attemptRef.current++;
+    clearRechecks();
     setIsSubmitting(true);
     setErrorMsg(null);
     let stillOffline = false;
     let confirmed = false;
     try {
-      const latest = await refreshStatus(true);
+      const latest = await confirmStatus();
       if (latest === undefined) {
         stillOffline = true;
       } else if (retryConfirmed(info, latest)) {
         confirmed = true;
         setRetry(null);
-        setNotice(
-          info.kind === 'in'
-            ? `已確認：你已在 ${fmtHm(latest!.clockIn, latest!.date)} 上班`
-            : `已確認：你已在 ${fmtHm(latest!.clockOut, latest!.date)} 下班，本班 ${fmtDurationZh(latest!.durationMinutes || 0)}`
-        );
+        setNotice(confirmedNotice(info, latest!));
       }
     } finally {
       busyRef.current = false;
@@ -512,7 +585,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     }
     if (!mountedRef.current || confirmed) return;
     if (stillOffline) {
-      setErrorMsg(NETWORK_ERROR_MESSAGE);
+      setErrorMsg(NETWORK_CANNOT_CONFIRM_MESSAGE);
       return;
     }
     setRetry(null);

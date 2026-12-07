@@ -872,3 +872,43 @@ describe('UX：D1 首頁今日出勤小卡', () => {
     expect(i).toEqual({ unset: false, overdue: 2, late: 1, missing: 3 });
   });
 });
+
+describe('UX 終審修正：確認訊息、逾時開關、不確定失敗、匯出標籤', () => {
+  test('三種確認後的訊息文字', () => {
+    expect(M.NETWORK_CONFIRMED_FAILED_MESSAGE).toBe('確認過了，這次沒有打成功，請再按一次');
+    expect(M.NETWORK_CANNOT_CONFIRM_MESSAGE).toBe('目前無法確認是否打成功，請稍後按「再試一次」');
+    expect(M.NETWORK_CONFIRMED_FAILED_MESSAGE).not.toContain('自動確認');
+    expect(M.CONFIRM_RECHECK_MS).toEqual([5000, 15000]);
+  });
+  test('devSwitchMs：正式建置一律預設值；開發建置才讀，且不得低於 1000；非數字或非正數用預設', () => {
+    expect(M.devSwitchMs(1500, 60000, false)).toBe(60000);
+    expect(M.devSwitchMs(1500, 60000, true)).toBe(1500);
+    expect(M.devSwitchMs(1, 60000, true)).toBe(1000);
+    expect(M.devSwitchMs(-1, 60000, true)).toBe(60000);
+    expect(M.devSwitchMs(0, 60000, true)).toBe(60000);
+    expect(M.devSwitchMs('abc', 60000, true)).toBe(60000);
+    expect(M.devSwitchMs(undefined, 60000, true)).toBe(60000);
+    expect(M.devSwitchMs(NaN, 8000, true)).toBe(8000);
+  });
+  test('isUncertainFailure：沒回應、HTML 錯誤頁（SyntaxError）、代理層 5xx 算不確定；後端中文錯誤不算', () => {
+    expect(M.isUncertainFailure(new TypeError('Failed to fetch'))).toBe(true);
+    expect(M.isUncertainFailure(new SyntaxError("Unexpected token '<'"))).toBe(true);
+    for (const st of [502, 503, 504, 520, 524]) {
+      expect(M.isUncertainFailure(Object.assign(new Error('x'), { status: st }))).toBe(true);
+    }
+    expect(M.isUncertainFailure(Object.assign(new Error('尚未打卡'), { status: 400 }))).toBe(false);
+    expect(M.isUncertainFailure(Object.assign(new Error('伺服器錯誤'), { status: 500 }))).toBe(
+      false
+    );
+    expect(M.isUncertainFailure(null)).toBe(false);
+  });
+  test('autoRefreshDecision 可注入安靜門檻', () => {
+    const i = { visible: true, dialogOpen: false, lastInteractionMs: 99500, nowMs: 100000 };
+    expect(M.autoRefreshDecision(i)).toBe('defer');
+    expect(M.autoRefreshDecision(i, 400)).toBe('refresh');
+  });
+  test('匯出鈕文字', () => {
+    expect(M.exportButtonLabel(12, false)).toBe('匯出 12 列');
+    expect(M.exportButtonLabel(3, true)).toBe('匯出篩選後 3 列');
+  });
+});

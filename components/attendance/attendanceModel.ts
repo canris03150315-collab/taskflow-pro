@@ -629,6 +629,11 @@ export function dayHasProblem(row: DayRow): boolean {
   return row.pending || row.late === true || row.mismatch || row.timeError;
 }
 
+/** M4：匯出鈕文字。有篩選時寫明是篩選後的列數，免得以為匯出的是全部 */
+export function exportButtonLabel(count: number, filtered: boolean): string {
+  return filtered ? `匯出篩選後 ${count} 列` : `匯出 ${count} 列`;
+}
+
 /** C3b：明細統計卡可點的篩選（待補登、遲到） */
 export type DayCardFilter = 'pending' | 'late';
 
@@ -709,9 +714,12 @@ export interface AutoRefreshInput {
 }
 
 /** A6：到點時該做什麼。refresh 更新／defer 延到下一輪（剛操作過）／skip 略過（背景分頁或有視窗開著） */
-export function autoRefreshDecision(i: AutoRefreshInput): 'refresh' | 'defer' | 'skip' {
+export function autoRefreshDecision(
+  i: AutoRefreshInput,
+  quietMs: number = AUTO_REFRESH_QUIET_MS
+): 'refresh' | 'defer' | 'skip' {
   if (!i.visible || i.dialogOpen) return 'skip';
-  if (i.lastInteractionMs !== null && i.nowMs - i.lastInteractionMs < AUTO_REFRESH_QUIET_MS) {
+  if (i.lastInteractionMs !== null && i.nowMs - i.lastInteractionMs < quietMs) {
     return 'defer';
   }
   return 'refresh';
@@ -781,6 +789,36 @@ export function isNetworkError(e: unknown): boolean {
   return /Failed to fetch|NetworkError|Load failed|Network request failed/i.test(
     String(err.message || '')
   );
+}
+
+export const NETWORK_CONFIRMED_FAILED_MESSAGE = '確認過了，這次沒有打成功，請再按一次';
+export const NETWORK_CANNOT_CONFIRM_MESSAGE = '目前無法確認是否打成功，請稍後按「再試一次」';
+/** 網路失敗後，錯誤訊息還在時，另外延後重抓的時間點（毫秒），接住「放棄等待之後才落地」的請求 */
+export const CONFIRM_RECHECK_MS = [5000, 15000];
+
+/**
+ * 小工具把這些失敗當成「結果不確定」走網路失敗流程：沒拿到回應（isNetworkError）、
+ * 回應不是 JSON（反向代理的 HTML 錯誤頁，JSON.parse 丟 SyntaxError）、或代理層錯誤碼 502／503／504／520–524。
+ * 後端自己回的中文錯誤（帶 JSON）不算。
+ */
+export function isUncertainFailure(e: unknown): boolean {
+  if (isNetworkError(e)) return true;
+  if (e instanceof SyntaxError) return true;
+  const st = e && typeof e === 'object' ? (e as { status?: unknown }).status : undefined;
+  return (
+    typeof st === 'number' && (st === 502 || st === 503 || st === 504 || (st >= 520 && st <= 524))
+  );
+}
+
+/**
+ * 測試用開關（window.__att*）的取值：只有開發建置（isDev）才讀，而且不得低於 minMs；
+ * 不是有限數字就用預設值。正式建置一律用預設值。
+ */
+export function devSwitchMs(raw: unknown, def: number, isDev: boolean, minMs = 1000): number {
+  if (!isDev) return def;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return def;
+  return Math.max(minMs, n);
 }
 
 export const NETWORK_ERROR_MESSAGE =

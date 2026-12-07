@@ -15,12 +15,13 @@ import {
 
 /**
  * 打卡＋後台出勤 UI／UX 優化（第二梯）：A6 自動更新。
- * 間隔用 window.__attRefreshMs 縮短成 1 秒；「10 秒內操作過就延後」的門檻是固定值，
- * 所以要等到最後一次操作之後 10 秒才會看到更新。
+ * 間隔與「剛操作過」門檻都用 window.__att* 縮成 1 秒（只有開發建置讀得到，且不得低於 1 秒）；
+ * 10 秒的正式門檻由 jest 的 autoRefreshDecision 驗。等待一律用 expect 的條件逾時，不用固定秒數 sleep。
  */
 
 const FAST = () => {
   (window as any).__attRefreshMs = 1000;
+  (window as any).__attQuietMs = 1000; // 「剛操作過」門檻也縮成 1 秒（正式是 10 秒，由 jest 驗）
 };
 
 test('X1. A6 自動更新：別人打卡後，不必操作就會更新', async ({ page }) => {
@@ -35,10 +36,10 @@ test('X1. A6 自動更新：別人打卡後，不必操作就會更新', async (
 
   expect((await clockInApi(a)).status).toBe(200);
   // 最後一次操作後要靜止 10 秒才會自動更新
-  await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('上班中', { timeout: 25000 });
+  await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('上班中', { timeout: 15000 });
 });
 
-test('X2. A6 剛操作過不更新；開著視窗時不更新；關掉視窗之後才更新', async ({ page }) => {
+test('X2. A6 開著視窗時不更新；關掉視窗之後才更新', async ({ page }) => {
   await page.addInitScript(FAST);
   const dept = await createDept();
   const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
@@ -48,24 +49,21 @@ test('X2. A6 剛操作過不更新；開著視窗時不更新；關掉視窗之�
   await page.getByTestId('att-dept-filter').selectOption(dept.id);
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('尚未打卡');
 
+  await page.getByTestId('att-shift-btn').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  // 開窗之後才開始數請求：視窗開著時，連續好幾個間隔（1 秒）都不該有今日總覽請求
   let reqs = 0;
   page.on('request', (r) => {
     if (r.url().includes('/attendance/today')) reqs++;
   });
-  await page.getByTestId('att-shift-btn').click();
-  await expect(page.getByRole('dialog')).toBeVisible();
   expect((await clockInApi(a)).status).toBe(200);
-  // 視窗開著：超過 10 秒也不更新
-  await page.waitForTimeout(12000);
+  await page.waitForTimeout(3500);
   expect(reqs).toBe(0);
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('尚未打卡');
 
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  // 剛按過鍵盤：10 秒內不更新
-  await page.waitForTimeout(3000);
-  expect(reqs).toBe(0);
-  await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('上班中', { timeout: 20000 });
+  await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('上班中', { timeout: 15000 });
 });
 
 test('X3. A6 更新失敗：沿用原本的錯誤提示，名單不會被清掉', async ({ page, guard }) => {
@@ -80,7 +78,7 @@ test('X3. A6 更新失敗：沿用原本的錯誤提示，名單不會被清掉'
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('尚未打卡');
 
   await page.route('**/attendance/today**', (route) => route.abort());
-  await expect(page.getByTestId('att-today-stale-error')).toBeVisible({ timeout: 25000 });
+  await expect(page.getByTestId('att-today-stale-error')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId(`att-state-${a.id}`)).toHaveText('尚未打卡');
 });
 
@@ -324,4 +322,93 @@ test('X9. D1 員工首頁沒有「今日出勤」小卡', async ({ page }) => {
   await uiLogin(page, emp);
   await expect(page.getByTestId('att-widget')).toBeVisible();
   await expect(page.getByTestId('att-dash-card')).toHaveCount(0);
+});
+
+test('X10. M4 匯出鈕寫明列數；有篩選時寫「匯出篩選後 N 列」', async ({ page }) => {
+  const dept = await createDept();
+  await setShiftRuleApi(dept.id, '09:00', 0);
+  const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
+  const a = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工甲' });
+  const b = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工乙' });
+  const dA = twDayOffset(-2);
+  const dB = twDayOffset(-3);
+  insertAttendance({
+    user_id: a.id,
+    date: dA,
+    clock_in: twIso(dA, '09:00'),
+    clock_out: twIso(dA, '09:00'),
+    clockout_missing: 1,
+  });
+  insertAttendance({
+    user_id: b.id,
+    date: dB,
+    clock_in: twIso(dB, '08:50'),
+    clock_out: twIso(dB, '17:50'),
+    duration_minutes: 540,
+  });
+  await uiLogin(page, mgr);
+  await openDataCenter(page);
+  await page.getByTestId('att-dept-filter').selectOption(dept.id);
+  await page.getByTestId('att-subtab-detail').click();
+  await expect(page.getByTestId('att-export')).toContainText('匯出 2 列');
+  await expect(page.getByTestId('att-export')).not.toContainText('篩選後');
+  await page.getByTestId('att-sum-pending').click();
+  await expect(page.getByTestId('att-export')).toContainText('匯出篩選後 1 列');
+  await page.getByTestId('att-sum-pending').click();
+  await expect(page.getByTestId('att-export')).toContainText('匯出 2 列');
+  await page.getByTestId('att-filter-problem').check();
+  await expect(page.getByTestId('att-export')).toContainText('匯出篩選後 1 列');
+});
+
+test('X11. M5–M8 文字與對比：首頁小卡「—」夠深、待補登標 30 天；補登整天面板標題與鈕名一致；沒設定的計數卡不整張半透明', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  const sup = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管' });
+  await uiLogin(page, sup);
+  await expect(page.getByTestId('att-dash-card')).toContainText('待補登（30 天）');
+  // 「—」用 slate-500（對比 4.76）而不是 slate-400
+  await expect(page.getByTestId('att-dash-overdue')).toHaveText('—');
+  await expect(page.getByTestId('att-dash-overdue')).toHaveClass(/text-slate-500/);
+
+  await page.getByTestId('att-dash-card').click();
+  await expect(page.getByTestId('att-tab')).toBeVisible();
+  // 沒設定上班時間的計數卡：不用 opacity 降低文字對比
+  const card = page.getByTestId('att-count-overdue');
+  await expect(card).toHaveAttribute('aria-disabled', 'true');
+  await expect(card).not.toHaveClass(/opacity-/);
+  await expect(page.getByTestId('att-count-overdue-note')).toHaveText('未設定上班時間');
+
+  // 補登整天：入口鈕名與面板標題一致
+  await expect(page.getByTestId('att-manual-open')).toContainText('補登整天紀錄');
+  await page.getByTestId('att-manual-open').click();
+  await expect(page.getByTestId('att-manual-modal').getByRole('heading')).toHaveText(
+    '補登整天紀錄'
+  );
+});
+
+test('X12. M13 「重新整理」按下去有回饋：請求期間轉圈並暫時 disabled，結束後恢復', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
+  await uiLogin(page, mgr);
+  await openDataCenter(page);
+  await page.getByTestId('att-dept-filter').selectOption(dept.id);
+  await expect(page.getByTestId('att-updated-at')).toBeVisible();
+
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route('**/attendance/today**', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const btn = page.getByTestId('att-today-refresh');
+  await btn.click();
+  await expect(btn).toBeDisabled();
+  await expect(btn).toHaveAttribute('aria-busy', 'true');
+  await expect(btn.locator('svg')).toHaveClass(/animate-spin/);
+  release();
+  await expect(btn).toBeEnabled();
+  await expect(btn.locator('svg')).not.toHaveClass(/animate-spin/);
 });

@@ -461,3 +461,21 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 | C3b | `att-sum-pending`／`att-sum-late` | 明細統計卡改成按鈕：點了篩名單（`aria-pressed`），再點取消；數量為 0 時 `aria-disabled` 不可點。其他統計卡不變 |
 | C3b | `att-filter-problem` 的標籤 | 「只看有問題（N）」，N＝目前員工範圍內有問題的天數 |
 | D1 | `att-dash-card`（`att-dash-overdue`／`-late`／`-missing`／`att-dash-unset`） | 主管（BOSS／MANAGER／SUPERVISOR）首頁「今日出勤」小卡，載入時抓一次、不輪詢；範圍內沒有任何一列 `hasRule===true` 時沒到／遲到顯示「—」並出現「尚未設定上班時間」；點卡片進部門資料（今日總覽）；員工看不到 |
+
+## 終審修正（第三輪）新增與改變的 testid／行為
+
+| 項目 | 說明 |
+|---|---|
+| I1 | 網路失敗後背景確認一定改寫 `att-widget-error`：已成功→`att-widget-notice`「已確認…」；確認沒成功→「確認過了，這次沒有打成功，請再按一次」；確認失敗→「目前無法確認是否打成功，請稍後按「再試一次」」。訊息還在時另在 5 秒、15 秒後各重抓一次。W1 的訊息斷言已改成最終訊息 |
+| I2 | 放棄等待（25 秒）後立刻放開按鈕，確認在背景進行；確認用的狀態請求也套同一個逾時 |
+| M1 | `window.__attRefreshMs`／`__attQuietMs`／`__attSlowMs`／`__attGiveUpMs`／`__attCooldownMs` 只在 `import.meta.env.DEV` 讀取，且不得低於 1000 ms（giveUp 至少 slow+500）；正式建置忽略。e2e 跑 vite dev（3000），所以測試仍可用 |
+| M2 | 小工具把 SyntaxError（HTML 錯誤頁）與代理層 502／503／504／520–524 當成「結果不確定」，走網路失敗流程（W12） |
+| M4 | `att-export` 文字：「匯出 N 列」／有篩選（員工、只看有問題、統計卡）時「匯出篩選後 N 列」；匯出內容規則不變 |
+| M5/M6 | 首頁小卡的「—」改 slate-500；未設定／為 0 的計數卡不再整張 opacity，改虛線框＋slate-50 底 |
+| M7/M8 | 首頁小卡標「待補登（30 天）」；整天補登面板標題改「補登整天紀錄」 |
+| M13 | `att-today-refresh` 請求期間 disabled＋`aria-busy`＋圖示轉動 |
+
+### e2e 限流（429）的根因與作法
+
+- 根因：`helpers.ts` 的 `call()`（createUser／登入／打卡等 API 輔助呼叫）整個 worker 只用一個假來源位址（`API_IP` 在模組載入時決定一次），整套 e2e 約 16 分鐘所有輔助呼叫落在同一個後端限流桶（1000 次／15 分鐘／IP），後半段（leave-*）撞到 429（`建使用者失敗 429`、`登入失敗 429`）。瀏覽器請求本來就每個 context 一個假位址，不是原因。
+- 作法（只動測試）：`fixtures.ts` 的 auto fixture 在每個測試開始時呼叫 `rotateApiIp()`，輔助呼叫每個測試換一個新位址；瀏覽器 context 沿用每測試一個假位址。設 `E2E_COUNT_FILE` 環境變數可在結束時寫出請求量統計（輔助呼叫、瀏覽器 API 請求、單一測試最大值）。

@@ -13,7 +13,12 @@ import { useToast } from './Toast';
 import { flattenDepartments, getDepartmentFullPath } from '../utils/departmentUtils';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
 import { AttendanceSection, AttendanceSubTab } from './attendance/AttendanceSection';
-import { DATE_PRESETS, DatePresetKey, datePresetRange } from './attendance/attendanceModel';
+import {
+  DATE_PRESETS,
+  DatePresetKey,
+  datePresetRange,
+  exportButtonLabel,
+} from './attendance/attendanceModel';
 
 declare global {
   interface Window {
@@ -67,6 +72,9 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
     currentUser.role === Role.EMPLOYEE ? 'detail' : 'today'
   );
   const [attReloadKey, setAttReloadKey] = useState(0);
+  const [attExportInfo, setAttExportInfo] = useState<{ count: number; filtered: boolean } | null>(
+    null
+  );
   const attExportRef = useRef<(() => Record<string, string | number>[]) | null>(null);
 
   const isBoss = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
@@ -306,7 +314,9 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                   d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
                 ></path>
               </svg>
-              匯出 Excel 報表
+              {isAtt && attExportInfo
+                ? exportButtonLabel(attExportInfo.count, attExportInfo.filtered)
+                : '匯出 Excel 報表'}
             </button>
           )}
         </div>
@@ -440,6 +450,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             reloadKey={attReloadKey}
             getDeptName={getDeptName}
             exportRef={attExportRef}
+            onExportInfo={setAttExportInfo}
           />
         )}
         {isLoading && activeTab !== 'ATTENDANCE' && (

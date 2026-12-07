@@ -18,6 +18,7 @@ interface AttendanceSectionProps {
   reloadKey: number;
   getDeptName: (deptId: string) => string;
   exportRef: MutableRefObject<(() => Record<string, string | number>[]) | null>;
+  onExportInfo?: (info: { count: number; filtered: boolean } | null) => void;
 }
 
 /**
@@ -35,6 +36,7 @@ export function AttendanceSection({
   reloadKey,
   getDeptName,
   exportRef,
+  onExportInfo,
 }: AttendanceSectionProps) {
   const isEmployee = currentUser.role === Role.EMPLOYEE;
   const canSetRules = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
@@ -99,6 +101,7 @@ export function AttendanceSection({
             canEdit={canEdit}
             blockedUserId={blockedUserId}
             exportRef={exportRef}
+            onExportInfo={onExportInfo}
           />
         )}
       </div>

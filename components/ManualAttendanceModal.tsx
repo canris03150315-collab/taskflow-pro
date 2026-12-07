@@ -127,7 +127,7 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
 
   return (
     <BottomSheet
-      title="補登打卡記錄"
+      title="補登整天紀錄"
       testId="att-manual-modal"
       size="md"
       onClose={onClose}

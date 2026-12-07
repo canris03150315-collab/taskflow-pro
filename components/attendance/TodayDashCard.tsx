@@ -37,7 +37,7 @@ export function TodayDashCard({ onOpen }: TodayDashCardProps) {
   const items: { id: string; label: string; value: number; tone: string }[] = [
     { id: 'overdue', label: '沒到', value: info.overdue, tone: 'text-red-700' },
     { id: 'late', label: '遲到', value: info.late, tone: 'text-orange-700' },
-    { id: 'missing', label: '待補登', value: info.missing, tone: 'text-amber-700' },
+    { id: 'missing', label: '待補登（30 天）', value: info.missing, tone: 'text-amber-700' },
   ];
 
   return (
@@ -58,7 +58,7 @@ export function TodayDashCard({ onOpen }: TodayDashCardProps) {
                 <span>{it.label} </span>
                 <span
                   data-testid={`att-dash-${it.id}`}
-                  className={`font-bold ${unsetItem ? 'text-slate-400' : it.tone}`}
+                  className={`font-bold ${unsetItem ? 'text-slate-500' : it.tone}`}
                 >
                   {unsetItem ? '—' : it.value}
                 </span>

@@ -39,6 +39,8 @@ import {
   unsetDeptCount,
   AUTO_REFRESH_MS,
   autoRefreshDecision,
+  AUTO_REFRESH_QUIET_MS,
+  devSwitchMs,
   sameBoardData,
 } from './attendanceModel';
 
@@ -85,6 +87,7 @@ export function TodayBoard({
   const [scrollTick, setScrollTick] = useState(0);
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [checkedIso, setCheckedIso] = useState<string | null>(null);
   const dataRef = useRef<TodayResponse | null>(null);
   const lastInteraction = useRef<number | null>(null);
@@ -139,14 +142,19 @@ export function TodayBoard({
     };
     const evts = ['pointerdown', 'touchstart', 'wheel', 'scroll', 'keydown'];
     evts.forEach((e) => window.addEventListener(e, mark, { passive: true, capture: true }));
-    const ms = Number((window as any).__attRefreshMs) || AUTO_REFRESH_MS;
+    const isDev = import.meta.env.DEV;
+    const ms = devSwitchMs((window as any).__attRefreshMs, AUTO_REFRESH_MS, isDev);
+    const quietMs = devSwitchMs((window as any).__attQuietMs, AUTO_REFRESH_QUIET_MS, isDev);
     const timer = window.setInterval(() => {
-      const d = autoRefreshDecision({
-        visible: document.visibilityState === 'visible',
-        dialogOpen: !!document.querySelector('[role="dialog"]'),
-        lastInteractionMs: lastInteraction.current,
-        nowMs: Date.now(),
-      });
+      const d = autoRefreshDecision(
+        {
+          visible: document.visibilityState === 'visible',
+          dialogOpen: !!document.querySelector('[role="dialog"]'),
+          lastInteractionMs: lastInteraction.current,
+          nowMs: Date.now(),
+        },
+        quietMs
+      );
       if (d === 'refresh') void load(true);
     }, ms);
     return () => {
@@ -395,10 +403,22 @@ export function TodayBoard({
             type="button"
             data-testid="att-today-refresh"
             aria-label="重新整理"
-            onClick={() => void load(true)}
-            className="min-h-[44px] min-w-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
+            disabled={refreshing}
+            aria-busy={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await load(true);
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+            className="min-h-[44px] min-w-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-70 inline-flex items-center justify-center gap-1.5"
           >
-            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <RefreshCw
+              className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
             <span className="hidden sm:inline">重新整理</span>
           </button>
           {canSetRules && (
@@ -476,7 +496,7 @@ export function TodayBoard({
               onClick={onClick}
               className={`min-h-[48px] md:min-h-[60px] rounded-lg border px-1.5 py-1.5 md:p-2 text-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 disabled
-                  ? 'cursor-default opacity-60 border-slate-200 bg-slate-50'
+                  ? 'cursor-default border-dashed border-slate-300 bg-slate-50'
                   : active
                     ? 'cursor-pointer border-blue-600 bg-blue-50 ring-2 ring-blue-200 active:bg-blue-100'
                     : 'cursor-pointer border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100'

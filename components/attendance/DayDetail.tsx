@@ -52,6 +52,8 @@ interface DayDetailProps {
   blockedUserId?: string;
   /** 外層「匯出 Excel」按下時取目前畫面上（含篩選）的匯出列 */
   exportRef: MutableRefObject<(() => Record<string, string | number>[]) | null>;
+  /** 目前畫面上要匯出的列數與是否篩選過（外層匯出鈕的文字用） */
+  onExportInfo?: (info: { count: number; filtered: boolean } | null) => void;
 }
 
 const PAGE = 100;
@@ -96,6 +98,7 @@ export function DayDetail({
   canEdit,
   blockedUserId,
   exportRef,
+  onExportInfo,
 }: DayDetailProps) {
   const toast = useToast();
   const [data, setData] = useState<DaysResponse | null>(null);
@@ -195,6 +198,13 @@ export function DayDetail({
     if (!data) return EMPTY_SUMMARY;
     return userId === 'ALL' ? data.summary : data.byUser[userId] || EMPTY_SUMMARY;
   }, [data, userId]);
+
+  // 匯出鈕要寫明匯出幾列、是不是篩選後的
+  const isFiltered = userId !== 'ALL' || onlyProblems || cardFilter !== null;
+  useEffect(() => {
+    onExportInfo?.({ count: filtered.length, filtered: isFiltered });
+    return () => onExportInfo?.(null);
+  }, [onExportInfo, filtered.length, isFiltered]);
 
   // 匯出用：目前畫面上的（含篩選）全部列，不受「顯示更多」分頁影響
   useEffect(() => {
