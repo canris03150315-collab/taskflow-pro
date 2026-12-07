@@ -8,6 +8,10 @@ import {
   parseStored,
   fmtHm,
   fmtDurationZh,
+  fmtClock24,
+  elapsedMinutes,
+  isNetworkError,
+  NETWORK_ERROR_MESSAGE,
   clockedInMessage,
   clockedOutMessage,
 } from './attendance/attendanceModel';
@@ -15,6 +19,21 @@ import {
 interface AttendanceWidgetProps {
   currentUser: User;
 }
+
+/** B1a：網路失敗後等使用者按「再試一次」時要記住的事（含失敗前的狀態，用來判斷其實有沒有成功） */
+type RetryInfo =
+  | { kind: 'in'; forgot: boolean; prevId?: string; beforeOpenId: string | null }
+  | { kind: 'out'; recordId: string };
+
+/** 重抓狀態後，判斷剛才「網路失敗」的那次打卡其實已經成功了嗎 */
+function retryConfirmed(info: RetryInfo, latest: AttendanceRecord | null): boolean {
+  if (!latest) return false;
+  if (info.kind === 'in') return !latest.clockOut && latest.id !== info.beforeOpenId;
+  return latest.id === info.recordId && !!latest.clockOut && !latest.clockoutMissing;
+}
+
+/** B4：本頁簽退後，「再次上班」鎖住的毫秒數 */
+const CLOCK_IN_COOLDOWN_MS = 2000;
 
 // Capture current GPS — best-effort. Never throws; resolves null if blocked / timeout / unsupported.
 // (Log-only mode: clock-in always succeeds even without GPS.)
@@ -144,6 +163,11 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
+  // B4：本頁剛由「上班中」簽退成「已下班」後 2 秒內，「再次上班」不能按（重新整理、回前景、隔天載入都不套用）
+  const [coolingDown, setCoolingDown] = useState(false);
+  const cooldownTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // B1a：網路失敗後，錯誤訊息旁的「再試一次」
+  const [retry, setRetry] = useState<RetryInfo | null>(null);
   // 錯誤顯示在小工具內（role=alert）；一般提示（你已在 08:32 上班…）用 notice
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -157,6 +181,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (cooldownTimer.current) clearTimeout(cooldownTimer.current);
     };
   }, []);
 
@@ -278,12 +303,32 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       });
   };
 
+  /**
+   * B1a：打卡請求沒拿到伺服器回應（網路層錯誤）。伺服器可能已經寫入，所以不說「失敗」：
+   * 先顯示誠實的訊息，立刻自動重抓狀態；若其實已成功就改顯示成功狀態，否則留著「再試一次」。
+   */
+  const handleNetworkFailure = async (info: RetryInfo) => {
+    setErrorMsg(NETWORK_ERROR_MESSAGE);
+    setRetry(info);
+    const latest = await refreshStatus(true);
+    if (!mountedRef.current || !latest || !retryConfirmed(info, latest)) return;
+    setErrorMsg(null);
+    setRetry(null);
+    setNotice(
+      info.kind === 'in'
+        ? `已確認：你已在 ${fmtHm(latest.clockIn, latest.date)} 上班`
+        : `已確認：你已在 ${fmtHm(latest.clockOut, latest.date)} 下班，本班 ${fmtDurationZh(latest.durationMinutes || 0)}`
+    );
+  };
+
   const handleClockIn = async (forgotPrevious = false, forgotPreviousId?: string) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setIsSubmitting(true);
     setErrorMsg(null);
     setNotice(null);
+    setRetry(null);
+    const beforeOpenId = record && !record.clockOut ? record.id : null;
     try {
       const res = await api.attendance.clockInEx(
         currentUser.id,
@@ -309,8 +354,17 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       }
     } catch (e: any) {
       console.error(e);
-      setErrorMsg(e?.message || '打卡失敗，請稍後再試');
-      await refreshStatus(true);
+      if (isNetworkError(e)) {
+        await handleNetworkFailure({
+          kind: 'in',
+          forgot: forgotPrevious,
+          prevId: forgotPreviousId,
+          beforeOpenId,
+        });
+      } else {
+        setErrorMsg(e?.message || '打卡失敗，請稍後再試');
+        await refreshStatus(true);
+      }
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setIsSubmitting(false);
@@ -323,6 +377,8 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     setIsSubmitting(true);
     setErrorMsg(null);
     setNotice(null);
+    setRetry(null);
+    const recordId = record.id;
     try {
       const data = await api.attendance.clockOut(record.id, null);
       setRecord(data);
@@ -333,9 +389,19 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       } else {
         toast.success(clockedOutMessage(data.durationMinutes));
         locateInBackground(data.id);
+        // B4：剛由上班中轉成已下班，2 秒內「再次上班」鎖住
+        setCoolingDown(true);
+        if (cooldownTimer.current) clearTimeout(cooldownTimer.current);
+        cooldownTimer.current = setTimeout(() => {
+          if (mountedRef.current) setCoolingDown(false);
+        }, CLOCK_IN_COOLDOWN_MS);
       }
     } catch (e: any) {
       console.error('Clock out failed', e);
+      if (isNetworkError(e)) {
+        await handleNetworkFailure({ kind: 'out', recordId });
+        return;
+      }
       const msg: string = e?.message || '簽退失敗';
       const latest = await refreshStatus(true);
       if (msg.includes('尚未打卡') && latest && latest.clockOut && !latest.clockoutMissing) {
@@ -368,26 +434,47 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     await handleClockIn(true, prevId);
   };
 
-  const formatTime = (date: Date) => {
-    return date.toLocaleTimeString('zh-TW', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+  /** B1a「再試一次」：先重抓狀態，確認仍未打卡才重送（其實已成功就只顯示成功） */
+  const handleRetry = async () => {
+    const info = retry;
+    if (!info || busyRef.current) return;
+    busyRef.current = true;
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    let stillOffline = false;
+    let confirmed = false;
+    try {
+      const latest = await refreshStatus(true);
+      if (latest === undefined) {
+        stillOffline = true;
+      } else if (retryConfirmed(info, latest)) {
+        confirmed = true;
+        setRetry(null);
+        setNotice(
+          info.kind === 'in'
+            ? `已確認：你已在 ${fmtHm(latest!.clockIn, latest!.date)} 上班`
+            : `已確認：你已在 ${fmtHm(latest!.clockOut, latest!.date)} 下班，本班 ${fmtDurationZh(latest!.durationMinutes || 0)}`
+        );
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setIsSubmitting(false);
+    }
+    if (!mountedRef.current || confirmed) return;
+    if (stillOffline) {
+      setErrorMsg(NETWORK_ERROR_MESSAGE);
+      return;
+    }
+    setRetry(null);
+    if (info.kind === 'in') await handleClockIn(info.forgot, info.prevId);
+    else await handleClockOut();
   };
 
-  const getDuration = () => {
-    if (!record) return '00:00';
+  /** 上班中已過的時間：「7 小時 1 分」 */
+  const workedText = () => {
+    if (!record) return fmtDurationZh(0);
     const startMs = parseStored(record.clockIn, record.date);
-    if (startMs === null) return '00:00';
-    const endMs = record.clockOut
-      ? (parseStored(record.clockOut, record.date) ?? currentTime.getTime())
-      : currentTime.getTime();
-    // Ensure positive calculation even if system clocks drift slightly
-    const diffMs = Math.max(0, endMs - startMs);
-    const hours = Math.floor(diffMs / 1000 / 60 / 60);
-    const mins = Math.floor((diffMs / 1000 / 60) % 60);
-    return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
+    return fmtDurationZh(elapsedMinutes(startMs, currentTime.getTime()));
   };
 
   if (isLoading)
@@ -404,11 +491,88 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   const isOffline = !!record && !!record.clockOut;
   const isPending = !!record && !!record.clockoutMissing;
 
+  // B2：定位被封鎖時的說明，放在打卡鈕下方、預設收成一行
+  const permissionGuide = permissionDenied
+    ? (() => {
+        const guide = getPermissionInstructions();
+        return (
+          <details
+            data-testid="att-widget-permission-guide"
+            className="w-full mt-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 text-left"
+          >
+            <summary
+              data-testid="att-widget-permission-summary"
+              className="min-h-[44px] text-xs font-bold text-amber-800 cursor-pointer list-none flex items-center gap-1.5"
+            >
+              <MapPin className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+              <span>定位未開啟，仍可打卡｜怎麼開啟</span>
+            </summary>
+            <div className="pb-2.5 pt-2 border-t border-amber-200">
+              <div className="text-xs font-bold text-slate-600 uppercase mb-1.5">
+                {guide.platform}
+              </div>
+              <div className="text-xs text-slate-600 bg-white border border-amber-200 rounded p-2 mb-2">
+                <span className="font-bold text-amber-800">要找的圖示：</span>
+                {guide.iconHint}
+              </div>
+              <ol className="space-y-1 text-xs text-slate-700 mb-2">
+                {guide.steps.map((step, i) => (
+                  <li key={i} className="flex gap-1.5">
+                    <span className="font-black text-amber-800 flex-shrink-0">{i + 1}.</span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+              {guide.fallbackUrl && (
+                <button
+                  onClick={async () => {
+                    const url = guide.fallbackUrl!;
+                    try {
+                      await navigator.clipboard.writeText(url);
+                      toast.success(`已複製 ${url}，請貼到新分頁網址列`);
+                    } catch {
+                      toast.error(`請手動複製：${url}`);
+                    }
+                  }}
+                  className="w-full min-h-[44px] py-1 mb-1.5 bg-white border border-amber-300 hover:bg-amber-100 active:bg-amber-200 text-amber-800 rounded text-xs font-bold transition inline-flex items-center justify-center gap-1"
+                >
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                  複製設定頁網址（{guide.fallbackUrl}）
+                </button>
+              )}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={handleRetryPermission}
+                  className="min-h-[44px] py-1.5 bg-amber-700 hover:bg-amber-800 active:bg-amber-900 text-white rounded text-xs font-bold transition"
+                >
+                  我已開啟，重試
+                </button>
+                <button
+                  onClick={handleReloadPage}
+                  className="min-h-[44px] py-1.5 bg-white border border-amber-400 hover:bg-amber-50 active:bg-amber-100 text-amber-800 rounded text-xs font-bold transition inline-flex items-center justify-center gap-1"
+                >
+                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                  重新整理頁面
+                </button>
+              </div>
+              <div className="text-xs text-slate-600 mt-1.5 text-center leading-relaxed">
+                <span className="font-bold">為什麼瀏覽器不會再問我？</span>
+                <br />
+                你之前對此網站點過「封鎖」、瀏覽器記住了、永遠不會再彈出詢問。
+                <br />
+                必須去網站設定把「位置」改成「允許」才能恢復。
+              </div>
+            </div>
+          </details>
+        );
+      })()
+    : null;
+
   return (
     <div
       data-testid="att-widget"
       data-state={isOnline ? 'working' : isPending ? 'pending' : isOffline ? 'done' : 'idle'}
-      className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col items-center justify-between relative overflow-hidden"
+      className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 flex flex-col items-center justify-between relative overflow-hidden"
     >
       {/* Background Status Indicator */}
       <div
@@ -416,115 +580,50 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       ></div>
 
       <div className="text-center w-full mb-4">
-        <h3 className="text-slate-400 font-bold text-xs uppercase mb-1">現在時間</h3>
-        <div className="text-3xl font-black font-mono text-slate-800 tracking-tight">
-          {formatTime(currentTime)}
+        <h3 className="text-slate-500 font-bold text-xs uppercase mb-1">現在時間</h3>
+        <div
+          data-testid="att-widget-clock"
+          className="text-3xl font-black font-mono text-slate-800 tracking-tight"
+        >
+          {fmtClock24(currentTime.getTime())}
         </div>
         {isOnline && (
           <div
             data-testid="att-widget-status"
-            className="mt-2 text-xs font-bold text-emerald-700 bg-emerald-50 inline-flex items-center gap-1 px-2 py-0.5 rounded"
+            className="mt-3 rounded-xl bg-green-50 border border-green-200 px-3 py-2 text-green-900"
           >
-            <span
-              className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
-              aria-hidden="true"
-            />
-            上班中（{fmtHm(record!.clockIn, record!.date)} 上班，本次已上 {getDuration()}）
+            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-green-800">
+              <span
+                className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
+                aria-hidden="true"
+              />
+              上班中
+            </div>
+            <div className="text-xl font-black">已上班 {fmtHm(record!.clockIn, record!.date)}</div>
+            <div className="text-sm font-bold">已上班 {workedText()}</div>
           </div>
         )}
         {isOffline && !isPending && (
           <div
             data-testid="att-widget-status"
-            className="mt-2 text-xs font-bold text-slate-600 bg-slate-100 inline-flex items-center gap-1 px-2 py-0.5 rounded"
+            className="mt-3 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-slate-800"
           >
-            <Moon className="w-3.5 h-3.5" aria-hidden="true" />
-            已下班，本班 {fmtDurationZh(record!.durationMinutes || 0)}
+            <div className="flex items-center justify-center gap-1.5 text-lg font-black">
+              <Moon className="w-5 h-5" aria-hidden="true" />
+              已下班，本班 {fmtDurationZh(record!.durationMinutes || 0)}
+            </div>
           </div>
         )}
         {isPending && (
           <div
             data-testid="att-widget-status"
-            className="mt-2 text-xs font-bold text-amber-800 bg-amber-100 inline-flex items-center gap-1 px-2 py-0.5 rounded"
+            className="mt-3 rounded-xl bg-amber-100 border border-amber-200 px-3 py-2 text-amber-900 text-base font-bold inline-flex items-center justify-center gap-1.5"
           >
-            <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
             待補登：上一班沒有下班紀錄，請聯絡主管補登
           </div>
         )}
       </div>
-
-      {/* 軟性提醒：位置權限被封鎖時引導開啟（不擋打卡） */}
-      {permissionDenied &&
-        (() => {
-          const guide = getPermissionInstructions();
-          return (
-            <details
-              data-testid="att-widget-permission-guide"
-              className="w-full bg-amber-50 border border-amber-200 rounded-lg p-2.5 mb-3 text-left"
-              open
-            >
-              <summary className="text-xs font-bold text-amber-700 cursor-pointer list-none flex items-start gap-1">
-                <MapPin className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
-                <span>瀏覽器已封鎖位置權限（不會再彈出詢問）— 點此查看手動開啟方式</span>
-              </summary>
-              <div className="mt-2 pt-2 border-t border-amber-200">
-                <div className="text-xs font-bold text-slate-500 uppercase mb-1.5">
-                  {guide.platform}
-                </div>
-                <div className="text-xs text-slate-600 bg-white border border-amber-200 rounded p-2 mb-2">
-                  <span className="font-bold text-amber-700">要找的圖示：</span>
-                  {guide.iconHint}
-                </div>
-                <ol className="space-y-1 text-xs text-slate-700 mb-2">
-                  {guide.steps.map((step, i) => (
-                    <li key={i} className="flex gap-1.5">
-                      <span className="font-black text-amber-600 flex-shrink-0">{i + 1}.</span>
-                      <span>{step}</span>
-                    </li>
-                  ))}
-                </ol>
-                {guide.fallbackUrl && (
-                  <button
-                    onClick={async () => {
-                      const url = guide.fallbackUrl!;
-                      try {
-                        await navigator.clipboard.writeText(url);
-                        toast.success(`已複製 ${url}，請貼到新分頁網址列`);
-                      } catch {
-                        toast.error(`請手動複製：${url}`);
-                      }
-                    }}
-                    className="w-full min-h-[44px] py-1 mb-1.5 bg-white border border-amber-300 hover:bg-amber-100 active:bg-amber-200 text-amber-700 rounded text-xs font-bold transition inline-flex items-center justify-center gap-1"
-                  >
-                    <Copy className="w-4 h-4" aria-hidden="true" />
-                    複製設定頁網址（{guide.fallbackUrl}）
-                  </button>
-                )}
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    onClick={handleRetryPermission}
-                    className="min-h-[44px] py-1.5 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white rounded text-xs font-bold transition"
-                  >
-                    我已開啟，重試
-                  </button>
-                  <button
-                    onClick={handleReloadPage}
-                    className="min-h-[44px] py-1.5 bg-white border border-amber-400 hover:bg-amber-50 active:bg-amber-100 text-amber-700 rounded text-xs font-bold transition inline-flex items-center justify-center gap-1"
-                  >
-                    <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                    重新整理頁面
-                  </button>
-                </div>
-                <div className="text-[10px] text-slate-500 mt-1.5 text-center leading-relaxed">
-                  <span className="font-bold">為什麼瀏覽器不會再問我？</span>
-                  <br />
-                  你之前對此網站點過「封鎖」、瀏覽器記住了、永遠不會再彈出詢問。
-                  <br />
-                  必須去網站設定把「位置」改成「允許」才能恢復。
-                </div>
-              </div>
-            </details>
-          );
-        })()}
 
       {loadFailed && (
         <div
@@ -550,9 +649,20 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
         <div
           role="alert"
           data-testid="att-widget-error"
-          className="w-full mb-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700"
+          className="w-full mb-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-center justify-between gap-2"
         >
-          {errorMsg}
+          <span>{errorMsg}</span>
+          {retry && (
+            <button
+              type="button"
+              data-testid="att-widget-retry"
+              onClick={() => void handleRetry()}
+              disabled={isSubmitting}
+              className="min-h-[44px] px-3 rounded-lg border border-red-300 bg-white font-bold text-red-700 whitespace-nowrap disabled:opacity-50"
+            >
+              再試一次
+            </button>
+          )}
         </div>
       )}
 
@@ -589,7 +699,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
             data-testid="att-forgot-prev-link"
             onClick={handleForgotPrevious}
             disabled={isSubmitting}
-            className="mt-2 min-h-[44px] px-3 text-sm font-bold text-slate-500 underline underline-offset-2 hover:text-slate-700 disabled:opacity-50"
+            className="mt-2 min-h-[44px] px-3 text-sm font-bold text-slate-600 underline underline-offset-2 hover:text-slate-800 disabled:opacity-50"
           >
             上一班忘了打下班？
           </button>
@@ -599,8 +709,12 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
           type="button"
           data-testid="att-clock-in-btn"
           onClick={() => handleClockIn(false)}
-          disabled={isSubmitting}
-          className="w-full min-h-[48px] py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-lg shadow-emerald-200 transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={isSubmitting || coolingDown}
+          className={`w-full min-h-[48px] py-3 rounded-xl font-bold transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
+            record && !isPending
+              ? 'bg-white text-green-700 border border-green-600 hover:bg-green-50'
+              : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-200'
+          }`}
         >
           {isSubmitting ? (
             '處理中...'
@@ -613,10 +727,12 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
         </button>
       )}
 
+      {permissionGuide}
+
       {record && (
         <div
           data-testid="att-widget-times"
-          className="mt-4 text-xs text-slate-500 font-mono w-full flex justify-between border-t border-slate-100 pt-2"
+          className="mt-4 text-xs text-slate-600 font-mono w-full flex justify-between border-t border-slate-100 pt-2"
         >
           <span>上班 {fmtHm(record.clockIn, record.date)}</span>
           {record.clockOut && !isPending && <span>下班 {fmtHm(record.clockOut, record.date)}</span>}

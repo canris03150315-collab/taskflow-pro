@@ -133,7 +133,7 @@ test('A6. 昨天忘了下班（未滿 13 小時的跨午夜班）：畫面顯示
   });
   await uiLogin(page, emp);
   await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'working');
-  await expect(page.getByTestId('att-widget-status')).toContainText('本次已上 03:');
+  await expect(page.getByTestId('att-widget-status')).toContainText('已上班 3 小時');
 });
 
 test('A7. 已標記待補登的上一班：小工具顯示待補登說明，仍可重新上班', async ({ page }) => {
