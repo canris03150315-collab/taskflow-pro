@@ -43,22 +43,6 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
     return false;
   });
 
-  // Debug logging
-  useEffect(() => {
-    console.log('[ManualAttendanceModal] Total users:', users.length);
-    console.log('[ManualAttendanceModal] Current user role:', currentUser.role);
-    console.log('[ManualAttendanceModal] Current user department:', currentUser.department);
-    console.log(
-      '[ManualAttendanceModal] All users departments:',
-      users.map((u) => ({ id: u.id, name: u.name, role: u.role, dept: u.department }))
-    );
-    console.log('[ManualAttendanceModal] Available users:', availableUsers.length);
-    console.log(
-      '[ManualAttendanceModal] Available users list:',
-      availableUsers.map((u) => ({ id: u.id, name: u.name, role: u.role, dept: u.department }))
-    );
-  }, [users, currentUser, availableUsers]);
-
   // Check for existing attendance record when user and date are selected
   useEffect(() => {
     // 換員工或換日期：上下班欄一律重設為空白（不能留著上一個日期／員工預填的值，等於系統代填）
@@ -151,7 +135,7 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
             onClick={onClose}
             aria-label="關閉"
             data-testid="att-manual-close"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-400 hover:text-slate-600 transition"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-700 transition"
           >
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path

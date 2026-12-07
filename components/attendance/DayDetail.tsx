@@ -242,13 +242,13 @@ export function DayDetail({
       id: 'days',
       label: '出勤天數',
       value: `${summary.attendanceDays} 天`,
-      tone: 'text-blue-600',
+      tone: 'text-blue-700',
     },
     {
       id: 'total',
       label: '總工時',
       value: fmtDuration(summary.totalMinutes),
-      tone: 'text-emerald-600',
+      tone: 'text-emerald-700',
     },
     {
       id: 'avg',
@@ -260,10 +260,10 @@ export function DayDetail({
       id: 'pending',
       label: '待補登',
       value: `${summary.pendingCount} 筆`,
-      tone: 'text-amber-600',
+      tone: 'text-amber-700',
     },
-    { id: 'manual', label: '補登', value: `${summary.manualCount} 筆`, tone: 'text-orange-600' },
-    { id: 'late', label: '遲到', value: `${summary.lateCount} 次`, tone: 'text-red-600' },
+    { id: 'manual', label: '補登', value: `${summary.manualCount} 筆`, tone: 'text-orange-700' },
+    { id: 'late', label: '遲到', value: `${summary.lateCount} 次`, tone: 'text-red-700' },
   ];
 
   if (rangeError) {
@@ -477,7 +477,7 @@ export function DayDetail({
                       {row.hasManual && (
                         <Chip
                           testId={`att-day-manual-${idKey}`}
-                          className="bg-orange-50 text-orange-700"
+                          className="bg-white text-slate-700 border border-slate-300"
                         >
                           補登{row.manualCount > 1 ? ` ${row.manualCount}` : ''}
                         </Chip>
@@ -534,7 +534,7 @@ export function DayDetail({
                           type="button"
                           data-testid={`att-resolve-btn-${firstPending.id}`}
                           onClick={() => openResolve(row, firstPending)}
-                          className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600 whitespace-nowrap"
+                          className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-700 text-white hover:bg-amber-800 whitespace-nowrap"
                         >
                           補登下班
                         </button>
@@ -578,7 +578,9 @@ export function DayDetail({
                                 <Chip className="bg-amber-100 text-amber-800">待補登</Chip>
                               )}
                               {s.manual && (
-                                <Chip className="bg-orange-50 text-orange-700">補登</Chip>
+                                <Chip className="bg-white text-slate-700 border border-slate-300">
+                                  補登
+                                </Chip>
                               )}
                               {s.mismatch && (
                                 <Chip className="bg-red-100 text-red-800">工時與時間不符</Chip>
@@ -610,7 +612,7 @@ export function DayDetail({
                                   type="button"
                                   data-testid={`att-day-shift-resolve-${s.id}`}
                                   onClick={() => openResolve(row, s)}
-                                  className="min-h-[44px] px-3 rounded-lg text-sm font-bold bg-amber-500 text-white hover:bg-amber-600"
+                                  className="min-h-[44px] px-3 rounded-lg text-sm font-bold bg-amber-700 text-white hover:bg-amber-800"
                                 >
                                   補登下班
                                 </button>
