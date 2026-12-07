@@ -76,7 +76,7 @@ export function ResolveSheet({ target, onClose, onDone, onStale }: ResolveSheetP
 
   return (
     <BottomSheet
-      title="補登下班"
+      title={`補登下班：${target.userName} ${fmtDayLabel(target.date).split('（')[0]}`}
       testId="att-resolve-sheet"
       size="md"
       onClose={onClose}

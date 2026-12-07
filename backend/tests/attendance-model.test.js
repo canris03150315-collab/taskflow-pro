@@ -547,3 +547,186 @@ describe('終審修正：匯出混合日、已刪除使用者、canManage', () =
     expect(M.canManageRow({ userId: 'me', canManage: true }, 'me')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// UX 優化（核心層）：A1 未設定部門、A3 名單列資訊、C3a 日期快選（營業日）、B1a/B3 小工具
+// ---------------------------------------------------------------------------
+describe('UX：A1 未設定上班時間', () => {
+  const r = (department, hasRule) => ({ department, hasRule });
+
+  test('N＝hasRule===false 的列所屬「不重複部門」數；已設定的部門不算', () => {
+    expect(M.unsetDeptCount([])).toBe(0);
+    expect(M.unsetDeptCount([r('A', true), r('B', true)])).toBe(0);
+    expect(M.unsetDeptCount([r('A', false), r('A', false), r('B', false), r('C', true)])).toBe(2);
+  });
+
+  test('全部沒設定＝名單非空且每列都 hasRule===false', () => {
+    expect(M.allRulesUnset([])).toBe(false);
+    expect(M.allRulesUnset([r('A', false), r('B', false)])).toBe(true);
+    expect(M.allRulesUnset([r('A', false), r('B', true)])).toBe(false);
+  });
+
+  test('「目前沒有人沒到或遲到」只在每列都有設定、且沒到與遲到都是 0 時才顯示', () => {
+    const zero = { overdue: 0, late: 0 };
+    expect(M.showAllClear([r('A', true), r('B', true)], zero)).toBe(true);
+    expect(M.showAllClear([r('A', true), r('B', false)], zero)).toBe(false); // 有部門沒設定
+    expect(M.showAllClear([r('A', true)], { overdue: 1, late: 0 })).toBe(false);
+    expect(M.showAllClear([r('A', true)], { overdue: 0, late: 2 })).toBe(false);
+    expect(M.showAllClear([], zero)).toBe(false);
+  });
+});
+
+describe('UX：A3 名單列資訊與分組小標', () => {
+  const rules = {
+    A: { startTime: '09:00', graceMinutes: 10 },
+    B: { startTime: '08:30', graceMinutes: 0 },
+  };
+
+  test('沒到列：寬限大於 0 才有括號；沒設定規則的列沒有應到', () => {
+    expect(M.dueInfoText({ hasRule: true, department: 'A' }, rules)).toBe(
+      '應到 09:00（寬限到 09:10）'
+    );
+    expect(M.dueInfoText({ hasRule: true, department: 'B' }, rules)).toBe('應到 08:30');
+    expect(M.dueInfoText({ hasRule: false, department: 'A' }, rules)).toBeNull();
+    expect(M.dueInfoText({ hasRule: true, department: 'Z' }, rules)).toBeNull();
+    expect(M.dueInfoText({ hasRule: true, department: 'A' }, null)).toBeNull();
+  });
+
+  test('寬限跨整點與跨午夜也算得對', () => {
+    const r2 = {
+      A: { startTime: '08:55', graceMinutes: 10 },
+      B: { startTime: '23:55', graceMinutes: 10 },
+    };
+    expect(M.dueInfoText({ hasRule: true, department: 'A' }, r2)).toBe(
+      '應到 08:55（寬限到 09:05）'
+    );
+    expect(M.dueInfoText({ hasRule: true, department: 'B' }, r2)).toBe(
+      '應到 23:55（寬限到 00:05）'
+    );
+  });
+
+  test('遲到列：「09:00 上班　09:42 打卡」（全形空白）、不寫寬限；非遲到或沒規則回 null', () => {
+    const row = {
+      hasRule: true,
+      department: 'A',
+      late: true,
+      firstClockInAt: '2026-12-07T01:42:00.000Z',
+    };
+    expect(M.lateInfoText(row, rules, '2026-12-07')).toBe('09:00 上班\u3000' + '09:42 打卡');
+    expect(M.lateInfoText({ ...row, late: false }, rules, '2026-12-07')).toBeNull();
+    expect(M.lateInfoText({ ...row, hasRule: false }, rules, '2026-12-07')).toBeNull();
+    expect(M.lateInfoText(row, {}, '2026-12-07')).toBeNull();
+  });
+
+  test('分組小標：「沒到 2」「待補登 1」…', () => {
+    expect(M.groupHeading('overdue', 2)).toBe('沒到 2');
+    expect(M.groupHeading('missing', 1)).toBe('待補登 1');
+    expect(M.groupHeading('late', 3)).toBe('遲到 3');
+    expect(M.groupHeading('notyet', 4)).toBe('尚未打卡 4');
+    expect(M.groupHeading('working', 5)).toBe('上班中 5');
+    expect(M.groupHeading('done', 6)).toBe('已下班 6');
+  });
+
+  test('A4：待補登卡標籤是「待補登（30 天）」，其餘卡的標籤不變', () => {
+    expect(M.COUNT_CARDS.map((c) => c.label)).toEqual([
+      '沒到',
+      '遲到',
+      '上班中',
+      '已下班',
+      '待補登（30 天）',
+      '休假',
+    ]);
+  });
+});
+
+describe('UX：C3a 日期快選（一律營業日 UTC+8，與瀏覽器時區無關）', () => {
+  const at = (iso) => Date.parse(iso);
+
+  test('一般日子', () => {
+    // 2026-12-07（一）10:00 +08:00
+    const now = at('2026-12-07T10:00:00+08:00');
+    expect(M.datePresetRange('today', now)).toEqual({ from: '2026-12-07', to: '2026-12-07' });
+    expect(M.datePresetRange('last7', now)).toEqual({ from: '2026-12-01', to: '2026-12-07' });
+    expect(M.datePresetRange('month', now)).toEqual({ from: '2026-12-01', to: '2026-12-07' });
+    expect(M.datePresetRange('lastMonth', now)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
+  });
+
+  test('營業日換日以 UTC+8 為準：UTC 還是 12/06 16:30，台灣已是 12/07 00:30', () => {
+    const now = at('2026-12-06T16:30:00Z');
+    expect(M.datePresetRange('today', now).from).toBe('2026-12-07');
+    // 台灣 12/06 23:30＝UTC 12/06 15:30：仍是 12/06
+    expect(M.datePresetRange('today', at('2026-12-06T15:30:00Z')).from).toBe('2026-12-06');
+  });
+
+  test('跨月、跨年、閏年', () => {
+    expect(M.datePresetRange('month', at('2026-03-01T00:10:00+08:00'))).toEqual({
+      from: '2026-03-01',
+      to: '2026-03-01',
+    });
+    expect(M.datePresetRange('lastMonth', at('2026-03-01T00:10:00+08:00'))).toEqual({
+      from: '2026-02-01',
+      to: '2026-02-28',
+    });
+    expect(M.datePresetRange('lastMonth', at('2028-03-15T12:00:00+08:00'))).toEqual({
+      from: '2028-02-01',
+      to: '2028-02-29',
+    });
+    expect(M.datePresetRange('lastMonth', at('2027-01-05T12:00:00+08:00'))).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-31',
+    });
+    expect(M.datePresetRange('last7', at('2027-01-03T12:00:00+08:00'))).toEqual({
+      from: '2026-12-28',
+      to: '2027-01-03',
+    });
+  });
+
+  test('四顆快選的順序與文字；每個範圍都在 93 天內', () => {
+    expect(M.DATE_PRESETS.map((p) => p.label)).toEqual(['今天', '近 7 天', '本月', '上個月']);
+    const now = at('2026-12-31T12:00:00+08:00');
+    for (const p of M.DATE_PRESETS) {
+      const { from, to } = M.datePresetRange(p.key, now);
+      expect(M.rangeDays(from, to)).toBeLessThanOrEqual(M.DAY_PRESET_RANGE_MAX);
+    }
+  });
+});
+
+describe('UX：員工小工具的顯示與網路錯誤判斷（B1a、B3）', () => {
+  test('現在時間 24 小時制（UTC+8）', () => {
+    expect(M.fmtClock24(Date.parse('2026-12-07T13:05:09+08:00'))).toBe('13:05:09');
+    expect(M.fmtClock24(Date.parse('2026-12-07T00:00:00+08:00'))).toBe('00:00:00');
+    expect(M.fmtClock24(Date.parse('2026-12-07T23:59:59+08:00'))).toBe('23:59:59');
+  });
+
+  test('已上班多久：無條件捨去到分、時鐘倒退或解析失敗回 0；配 fmtDurationZh 是「7 小時 1 分」', () => {
+    const start = Date.parse('2026-12-07T08:32:00+08:00');
+    expect(M.elapsedMinutes(start, start + (7 * 60 + 1) * 60000 + 59000)).toBe(421);
+    expect(M.fmtDurationZh(M.elapsedMinutes(start, start + 421 * 60000))).toBe('7 小時 1 分');
+    expect(M.elapsedMinutes(start, start - 5000)).toBe(0);
+    expect(M.elapsedMinutes(null, Date.now())).toBe(0);
+    expect(M.elapsedMinutes(NaN, Date.now())).toBe(0);
+  });
+
+  test('網路錯誤：fetch 拋的 TypeError／Failed to fetch 算；後端回的錯誤（有 status）不算', () => {
+    expect(M.isNetworkError(new TypeError('Failed to fetch'))).toBe(true);
+    expect(M.isNetworkError(new Error('NetworkError when attempting to fetch resource.'))).toBe(
+      true
+    );
+    expect(M.isNetworkError(new Error('Load failed'))).toBe(true);
+    const server = new Error('已經打過卡了');
+    server.status = 400;
+    expect(M.isNetworkError(server)).toBe(false);
+    const server500 = new TypeError('x');
+    server500.status = 500;
+    expect(M.isNetworkError(server500)).toBe(false);
+    expect(M.isNetworkError(new Error('尚未打卡'))).toBe(false);
+    expect(M.isNetworkError(null)).toBe(false);
+    expect(M.isNetworkError('Failed to fetch')).toBe(false);
+  });
+
+  test('網路錯誤文案不說「失敗」也不說「沒送出」', () => {
+    expect(M.NETWORK_ERROR_MESSAGE).toBe(
+      '網路不穩，這次可能沒有打成功。請先不要重複按，畫面會自動確認。'
+    );
+  });
+});

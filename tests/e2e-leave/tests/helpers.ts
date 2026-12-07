@@ -419,3 +419,19 @@ export function deleteUserRowOnly(userId: string) {
     db.close();
   }
 }
+
+/** 今日總覽的待補登橫幅預設收成一行；要點補登鈕或看明細列前先展開（已展開就不動）。 */
+export async function openFixBanner(page: Page) {
+  const toggle = page.getByTestId('att-fix-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
+/** 手機底部導覽列上緣（y）；找不到（桌面）回 null。 */
+export async function bottomNavTop(page: Page): Promise<number | null> {
+  const nav = page.locator('nav.fixed.bottom-0');
+  if (!(await nav.count())) return null;
+  const box = await nav.first().boundingBox();
+  return box ? box.y : null;
+}

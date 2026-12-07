@@ -10,6 +10,7 @@ import {
   deleteUserRowOnly,
   twDayOffset,
   twIso,
+  openFixBanner,
 } from './helpers';
 
 /** 終審修正輪：I1 匯出混合日、I2 已刪除使用者、N2 連點確認框、N3 補登視窗換日期、N4 主管看不到非員工的補登鈕。 */
@@ -181,6 +182,7 @@ test('F5. 主管看不到同部門其他主管（非一般員工）紀錄的補�
 
   await uiLogin(page, sup);
   await openDataCenter(page);
+  await openFixBanner(page);
   await expect(page.getByTestId(`att-resolve-btn-${pEmp}`)).toBeVisible();
   await expect(page.getByTestId(`att-resolve-btn-${pSup2}`)).toHaveCount(0);
 

@@ -384,12 +384,12 @@ export interface CountCard {
 }
 
 export const COUNT_CARDS: CountCard[] = [
-  { key: 'overdue', label: '沒到', tone: 'text-red-600' },
-  { key: 'late', label: '遲到', tone: 'text-orange-600' },
-  { key: 'working', label: '上班中', tone: 'text-green-600' },
+  { key: 'overdue', label: '沒到', tone: 'text-red-700' },
+  { key: 'late', label: '遲到', tone: 'text-orange-700' },
+  { key: 'working', label: '上班中', tone: 'text-green-700' },
   { key: 'done', label: '已下班', tone: 'text-slate-700' },
-  { key: 'missing', label: '待補登', tone: 'text-amber-600' },
-  { key: 'leave', label: '休假', tone: 'text-blue-600' },
+  { key: 'missing', label: '待補登（30 天）', tone: 'text-amber-700' },
+  { key: 'leave', label: '休假', tone: 'text-blue-700' },
 ];
 
 /** 計數卡上的數字：全部取後端 summary（待補登＝近 30 天筆數） */
@@ -432,6 +432,96 @@ export function matchesCount(row: TodayRow, key: CountKey): boolean {
 export function lateText(row: { late: boolean | null; lateMinutes: number }): string | null {
   if (row.late !== true) return null;
   return `遲到 ${Math.max(1, Math.round(row.lateMinutes))} 分`;
+}
+
+// ---------------------------------------------------------------------------
+// 今日總覽：未設定上班時間、分組小標、名單列資訊（UX 優化 A1、A3）
+// ---------------------------------------------------------------------------
+
+/**
+ * A1：名單中 hasRule===false 的列所屬的「不重複部門數」。
+ * 不能用 TodayResponse.rules 反推（rules 只含已設定的部門）。
+ */
+export function unsetDeptCount(rows: Array<{ hasRule: boolean; department: string }>): number {
+  const set = new Set<string>();
+  for (const r of rows) if (r.hasRule === false) set.add(r.department || '');
+  return set.size;
+}
+
+/** A1：名單非空且每一列都沒設定上班時間（「沒到」「遲到」兩張卡顯示「—」） */
+export function allRulesUnset(rows: Array<{ hasRule: boolean }>): boolean {
+  return rows.length > 0 && rows.every((r) => r.hasRule === false);
+}
+
+/** A2：「目前沒有人沒到或遲到」只在每一列都 hasRule===true 且沒到與遲到都是 0 時顯示 */
+export function showAllClear(
+  rows: Array<{ hasRule: boolean }>,
+  summary: { overdue: number; late: number }
+): boolean {
+  return (
+    rows.length > 0 &&
+    rows.every((r) => r.hasRule === true) &&
+    summary.overdue === 0 &&
+    summary.late === 0
+  );
+}
+
+const GROUP_LABEL: Record<RosterGroup, string> = {
+  overdue: '沒到',
+  missing: '待補登',
+  late: '遲到',
+  notyet: '尚未打卡',
+  working: '上班中',
+  done: '已下班',
+  leave: '休假',
+};
+
+/** A3：分組小標，例如「沒到 2」 */
+export function groupHeading(group: RosterGroup, n: number): string {
+  return `${GROUP_LABEL[group]} ${n}`;
+}
+
+export type DayRule = { startTime: string; graceMinutes: number };
+
+/** 全形空白（遲到列「上班」與「打卡」之間；用碼位寫，避免 lint 的 irregular-whitespace） */
+const FULL_WIDTH_SPACE = String.fromCharCode(0x3000);
+
+/** 分鐘（超過一天就繞回當天）-> 'HH:mm' */
+function hmOfMinutes(total: number): string {
+  const n = ((Math.round(total) % 1440) + 1440) % 1440;
+  return `${pad2(Math.floor(n / 60))}:${pad2(n % 60)}`;
+}
+
+/** A3 沒到列：「應到 09:00（寬限到 09:10）」；寬限 0 不顯示括號；沒設定（或設定壞掉）回 null */
+export function dueInfoText(
+  row: { hasRule: boolean; department: string },
+  rules: Record<string, DayRule> | null | undefined
+): string | null {
+  if (!row.hasRule) return null;
+  const rule = rules ? rules[row.department] : undefined;
+  const start = rule ? parseHm(rule.startTime) : null;
+  if (!rule || start === null) return null;
+  const base = `應到 ${hmOfMinutes(start)}`;
+  const grace = Math.round(Number(rule.graceMinutes) || 0);
+  return grace > 0 ? `${base}（寬限到 ${hmOfMinutes(start + grace)}）` : base;
+}
+
+/** A3 遲到列：「09:00 上班 09:42 打卡」（全形空白隔開；不寫寬限） */
+export function lateInfoText(
+  row: {
+    hasRule: boolean;
+    department: string;
+    late: boolean | null;
+    firstClockInAt: string | null;
+  },
+  rules: Record<string, DayRule> | null | undefined,
+  dateFallback?: string | null
+): string | null {
+  if (!row.hasRule || row.late !== true) return null;
+  const rule = rules ? rules[row.department] : undefined;
+  const start = rule ? parseHm(rule.startTime) : null;
+  if (!rule || start === null) return null;
+  return `${hmOfMinutes(start)} 上班${FULL_WIDTH_SPACE}${fmtHm(row.firstClockInAt, dateFallback)} 打卡`;
 }
 
 // ---------------------------------------------------------------------------
@@ -493,8 +583,68 @@ export function rangeDays(from: string, to: string): number | null {
 }
 
 // ---------------------------------------------------------------------------
+// 紀錄明細：日期快選（UX 優化 C3a；一律用營業日 UTC+8，不看瀏覽器本地時區）
+// ---------------------------------------------------------------------------
+
+export type DatePresetKey = 'today' | 'last7' | 'month' | 'lastMonth';
+
+export const DATE_PRESETS: { key: DatePresetKey; label: string }[] = [
+  { key: 'today', label: '今天' },
+  { key: 'last7', label: '近 7 天' },
+  { key: 'month', label: '本月' },
+  { key: 'lastMonth', label: '上個月' },
+];
+
+/** 快選對應的起訖日（含頭尾）。近 7 天＝今天往前 6 天到今天；本月＝本月 1 日到今天；上個月＝上月 1 日到上月最後一天 */
+export function datePresetRange(
+  key: DatePresetKey,
+  nowMs: number = Date.now()
+): { from: string; to: string } {
+  const today = bizToday(nowMs);
+  const monthStart = `${today.slice(0, 8)}01`;
+  switch (key) {
+    case 'today':
+      return { from: today, to: today };
+    case 'last7':
+      return { from: addDaysStr(today, -6), to: today };
+    case 'month':
+      return { from: monthStart, to: today };
+    default: {
+      const lastDay = addDaysStr(monthStart, -1);
+      return { from: `${lastDay.slice(0, 8)}01`, to: lastDay };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 員工打卡小工具
 // ---------------------------------------------------------------------------
+
+/** 現在時間（24 小時制 HH:mm:ss，營業日 UTC+8） */
+export function fmtClock24(ms: number): string {
+  const d = new Date(ms + TW_OFFSET_MS);
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+/** 上班中已過幾分鐘（無法解析或時鐘倒退回 0） */
+export function elapsedMinutes(startMs: number | null, nowMs: number): number {
+  if (startMs === null || !Number.isFinite(startMs) || !Number.isFinite(nowMs)) return 0;
+  return Math.max(0, Math.floor((nowMs - startMs) / 60000));
+}
+
+/** B1a：fetch 層級的網路錯誤（沒拿到伺服器回應）。後端回的中文錯誤訊息（帶 status）不算 */
+export function isNetworkError(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const err = e as { message?: string; status?: number };
+  if (typeof err.status === 'number') return false;
+  if (e instanceof TypeError) return true;
+  return /Failed to fetch|NetworkError|Load failed|Network request failed/i.test(
+    String(err.message || '')
+  );
+}
+
+export const NETWORK_ERROR_MESSAGE =
+  '網路不穩，這次可能沒有打成功。請先不要重複按，畫面會自動確認。';
 
 /** 上班成功訊息：已上班打卡 08:32 */
 export function clockedInMessage(clockInIso: string | null | undefined): string {

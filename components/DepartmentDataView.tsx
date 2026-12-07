@@ -13,6 +13,7 @@ import { useToast } from './Toast';
 import { flattenDepartments, getDepartmentFullPath } from '../utils/departmentUtils';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
 import { AttendanceSection, AttendanceSubTab } from './attendance/AttendanceSection';
+import { DATE_PRESETS, DatePresetKey, datePresetRange } from './attendance/attendanceModel';
 
 declare global {
   interface Window {
@@ -69,7 +70,14 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
   const attExportRef = useRef<(() => Record<string, string | number>[]) | null>(null);
 
   const isBoss = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
-  const hideDates = activeTab === 'ATTENDANCE' && attSubTab === 'today';
+  const isAtt = activeTab === 'ATTENDANCE';
+  const hideDates = isAtt && attSubTab === 'today';
+  // 日期快選（營業日 UTC+8）：點了直接套用起訖日，明細自動重查
+  const applyPreset = (key: DatePresetKey) => {
+    const r = datePresetRange(key);
+    setStartDate(r.from);
+    setEndDate(r.to);
+  };
   const canManualAttendance =
     currentUser.role === Role.BOSS ||
     currentUser.role === Role.MANAGER ||
@@ -160,10 +168,6 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
 
     switch (activeTab) {
       case 'ATTENDANCE':
-        if (attSubTab === 'today' && currentUser.role !== Role.EMPLOYEE) {
-          toast.info('匯出的是「紀錄明細」，請先切到「紀錄明細」分頁');
-          return;
-        }
         // 匯出「紀錄明細」目前畫面上的列（一人一天一列、含篩選）
         data = attExportRef.current ? attExportRef.current() : [];
         break;
@@ -238,21 +242,39 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6 pb-20 animate-fade-in">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-end gap-4 border-b border-slate-200 pb-4">
-        <div className="w-full md:w-auto">
-          <h2 className="text-2xl font-black text-slate-800 tracking-tight flex items-center gap-2">
+    <div
+      className={`max-w-7xl mx-auto pb-20 animate-fade-in ${isAtt ? 'space-y-2 md:space-y-4' : 'space-y-6'}`}
+    >
+      {/* Header（出勤分頁在手機寬度壓縮：拿掉副標、兩顆鈕縮小同一列；其他分頁不變） */}
+      <div
+        className={`flex justify-between border-b border-slate-200 ${
+          isAtt
+            ? 'flex-row flex-wrap md:flex-nowrap items-center md:items-end gap-2 md:gap-4 pb-2 md:pb-4'
+            : 'flex-col md:flex-row items-end gap-4 pb-4'
+        }`}
+      >
+        <div className={isAtt ? 'md:w-auto' : 'w-full md:w-auto'}>
+          <h2
+            className={`font-black text-slate-800 tracking-tight flex items-center gap-2 ${
+              isAtt ? 'text-lg md:text-2xl' : 'text-2xl'
+            }`}
+          >
             <span>📥</span> 部門數據中心
           </h2>
-          <p className="text-sm text-slate-500 font-bold mt-1">匯出部門各項營運數據與報表</p>
+          <p className={`text-sm text-slate-500 font-bold mt-1 ${isAtt ? 'hidden md:block' : ''}`}>
+            匯出部門各項營運數據與報表
+          </p>
         </div>
-        <div className="flex gap-3">
+        <div className={`flex ${isAtt ? 'gap-2 md:gap-3' : 'gap-3'}`}>
           {canManualAttendance && (
             <button
               data-testid="att-manual-open"
               onClick={() => setIsManualAttendanceModalOpen(true)}
-              className="w-full md:w-auto bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg font-bold shadow-lg shadow-blue-200 transition transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
+              className={
+                isAtt
+                  ? 'min-h-[44px] bg-white hover:bg-blue-50 text-blue-700 border border-blue-600 px-3 md:px-6 py-2 md:py-2.5 text-sm md:text-base rounded-lg font-bold transition flex items-center justify-center gap-2'
+                  : 'w-full md:w-auto bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg font-bold shadow-lg shadow-blue-200 transition transform hover:-translate-y-0.5 flex items-center justify-center gap-2'
+              }
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path
@@ -262,33 +284,44 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                   d="M12 6v6m0 0v6m0-6h6m-6 0H6"
                 ></path>
               </svg>
-              補登打卡
+              {isAtt ? '補登整天紀錄' : '補登打卡'}
             </button>
           )}
-          <button
-            data-testid={activeTab === 'ATTENDANCE' ? 'att-export' : undefined}
-            onClick={handleExport}
-            className="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-lg font-bold shadow-lg shadow-emerald-200 transition transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-              ></path>
-            </svg>
-            匯出 Excel 報表
-          </button>
+          {/* 出勤的今日總覽沒有東西可匯（匯出的是紀錄明細），所以只在今日總覽隱藏 */}
+          {!hideDates && (
+            <button
+              data-testid={isAtt ? 'att-export' : undefined}
+              onClick={handleExport}
+              className={`bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold transition flex items-center justify-center gap-2 ${
+                isAtt
+                  ? 'min-h-[44px] px-3 md:px-6 py-2 md:py-2.5 text-sm md:text-base'
+                  : 'w-full md:w-auto px-6 py-2.5 shadow-lg shadow-emerald-200 transform hover:-translate-y-0.5'
+              }`}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
+                ></path>
+              </svg>
+              匯出 Excel 報表
+            </button>
+          )}
         </div>
       </div>
 
       {/* Filters - Stack on mobile, Row on Desktop */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center gap-4">
+      <div
+        className={`bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center ${
+          isAtt ? 'p-2 md:p-4 gap-2 md:gap-4 md:flex-wrap' : 'p-4 gap-4'
+        }`}
+      >
         <div
           className={`flex flex-col sm:flex-row items-start sm:items-center gap-2 w-full md:w-auto ${hideDates ? 'hidden' : ''}`}
         >
-          <span className="text-xs font-bold text-slate-400 uppercase whitespace-nowrap">
+          <span className="text-xs font-bold text-slate-500 uppercase whitespace-nowrap">
             日期範圍
           </span>
           <div className="flex gap-2 w-full sm:w-auto">
@@ -310,12 +343,46 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
           </div>
         </div>
 
+        {/* C3a 日期快選：手機緊接在日期下方；桌面獨立一列放在最後 */}
+        {isAtt && !hideDates && (
+          <div
+            role="group"
+            aria-label="日期快選"
+            className="w-full flex flex-wrap gap-2 md:order-last"
+          >
+            {DATE_PRESETS.map((p) => {
+              const r = datePresetRange(p.key);
+              const on = r.from === startDate && r.to === endDate;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  data-testid={`att-preset-${p.key}`}
+                  aria-pressed={on}
+                  onClick={() => applyPreset(p.key)}
+                  className={`min-h-[44px] px-3 rounded-lg border text-sm font-bold transition ${
+                    on
+                      ? 'border-blue-600 bg-blue-50 text-blue-700'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div
           className={`w-full h-px bg-slate-200 md:w-px md:h-6 ${hideDates ? 'hidden' : ''}`}
         ></div>
 
-        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 w-full md:w-auto">
-          <span className="text-xs font-bold text-slate-400 uppercase whitespace-nowrap">部門</span>
+        <div
+          className={`flex items-start sm:items-center gap-2 w-full md:w-auto ${
+            isAtt ? 'flex-row items-center' : 'flex-col sm:flex-row'
+          }`}
+        >
+          <span className="text-xs font-bold text-slate-500 uppercase whitespace-nowrap">部門</span>
           {isBoss ? (
             <select
               value={filterDept}

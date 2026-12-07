@@ -342,7 +342,7 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 
 ### 後台出勤（`components/DepartmentDataView.tsx` 的「出勤打卡」分頁）
 
-頁面層（只在出勤分頁掛 testid）：`att-tab`（分頁鈕）、`att-manual-open`（補登打卡）、`att-export`（匯出 Excel；只匯出「紀錄明細」，在今日總覽按會出 toast 提示）、`att-date-from`／`att-date-to`（日期範圍，只在「紀錄明細」顯示）、`att-dept-filter`（部門，BOSS／MANAGER 才有）。
+頁面層（只在出勤分頁掛 testid）：`att-tab`（分頁鈕）、`att-manual-open`（補登整天紀錄）、`att-export`（匯出 Excel；只匯出「紀錄明細」，UX 優化後只在紀錄明細顯示）、`att-date-from`／`att-date-to`（日期範圍，只在「紀錄明細」顯示）、`att-dept-filter`（部門，BOSS／MANAGER 才有）。
 
 | testid | 說明 |
 |---|---|
@@ -397,7 +397,7 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 ### 舊測試是否受影響
 （出勤 e2e 為第 10 步新增，見上節。）既有假表 e2e 不碰出勤。`上班打卡`／`下班簽退` 的文字還在，但按鈕多了圖示（lucide，不是 emoji）；舊的「再次上班」文字仍保留給已有紀錄的人。
 
-### 出勤 e2e（`tests/attendance-*.spec.ts`，21 個）
+### 出勤 e2e（`tests/attendance-*.spec.ts`；原 21 個＋UX 優化核心層 `attendance-ux` 12 個＋`attendance-widget-ux` 7 個）
 - `attendance-widget`（A1–A7）：員工打卡小工具（連點、第二台裝置提示、下班時數、忘了打下班確認、跨午夜、待補登）。
 - `attendance-board`（B1–B4）：今日總覽計數卡與名單、上班時間設定、員工看不到總覽。
 - `attendance-resolve`（R1–R4）：待補登橫幅→補登下班面板、隔天跨日、主管權限邊界、補登打卡面板。
@@ -413,3 +413,32 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 
 ### 終審修正輪 e2e（`attendance-fixes.spec.ts`，F1–F5）
 - F1 已刪除使用者（`deleteUserRowOnly()` 只刪 users 那一列，模擬 BOSS 強制刪除）；F2 匯出混合日；F3 連點確認框（用 `page.evaluate` 同一瞬間點兩下）；F4 補登視窗換日期／換員工清空；F5 主管看不到同部門其他主管的補登／刪除鈕（需要後端有 `canManage` 欄位，後端改完要重啟才會綠）。
+
+### UX 優化（核心層）新增與改變的 testid／行為（`attendance-ux.spec.ts` U1–U9 後台、`attendance-widget-ux.spec.ts` W1–W7 員工小工具）
+
+員工小工具：
+- `att-widget-clock`：現在時間，24 小時制 `HH:mm:ss`。
+- `att-widget-status`：狀態區（大區塊）。上班中＝「上班中」「已上班 HH:mm」「已上班 X 小時 Y 分」（**不再有「本次已上 07:01」**）；已下班＝「已下班，本班 X 小時 Y 分」。
+- `att-widget-retry`：網路斷線後的「再試一次」（只在 `att-widget-error` 裡、同一列、高度至少 44px）；網路錯誤的訊息固定為「網路不穩，這次可能沒有打成功。請先不要重複按，畫面會自動確認。」，隨後自動重抓狀態，其實已成功就清掉錯誤並在 `att-widget-notice` 顯示「已確認：你已在 HH:mm 上班／下班…」。
+- `att-widget-permission-guide`：改成**預設收合**（`<details>`，在打卡鈕下方），`att-widget-permission-summary` 是那一行「定位未開啟，仍可打卡｜怎麼開啟」。
+- `att-clock-in-btn`：「再次上班」降為次要樣式（`bg-white … border-green-600`）；本頁剛簽退後 2 秒內 `disabled`（重新整理、回前景、隔天載入都不套冷卻）。
+
+今日總覽：
+- `att-updated-at`：「更新於 HH:mm」（取自後端 `nowIso`）。
+- `att-rules-hint`：有部門沒設定上班時間時的提示（「有 N 個部門還沒設定上班時間，這些部門不會判定沒到與遲到」）；`att-rules-hint-set`＝「去設定」（只有 BOSS／MANAGER）。N＝名單中 `hasRule===false` 的列所屬的不重複部門數。
+- `att-count-overdue`／`att-count-late`：整個範圍都沒設定上班時間時，數字（`-value`）是「—」、另有 `att-count-<key>-note`＝「未設定上班時間」，且 `aria-disabled="true"`、不可點。**數字為 0 的卡一律 `aria-disabled="true"`、不可點**。
+- `att-count-missing`：標籤改「待補登（30 天）」；點了**不再篩名單**，改成展開待補登橫幅並捲到橫幅（用 `aria-expanded`，沒有 `aria-pressed`）。
+- `att-filter-note`：「篩選中：遲到（N 人）｜清除」，裡面的清除鈕仍是 `att-filter-clear`（文字由「顯示全部」改「清除」）。
+- `att-fix-banner`：**預設收成一行**，只有標題（`att-fix-banner-title`）與 `att-fix-toggle`（展開／收起，`aria-expanded`）；展開後才有 `att-fix-<recordId>`、`att-resolve-btn-<recordId>`、`att-fix-more`。既有 e2e 點補登鈕前要先 `openFixBanner(page)`（helpers.ts）。
+- `att-group-overdue`／`missing`／`late`／`notyet`／`working`／`done`：分組小標（「沒到 2」…），渲染在**該組第一位 `li` 內部最上方**，不新增 `li`；`att-roster > li` 的第一個元素仍是名單第一位。**對整列做 `toHaveText`／`textContent` 比對的斷言要改成對 `att-state-…`、`att-first-in-…` 等內層 testid 斷言**（整列文字會多出小標）。休假折疊區沒有小標。
+- `att-due-<userId>`：沒到列「應到 09:00（寬限到 09:10）」（`graceMinutes===0` 沒有括號）；`att-late-info-<userId>`：遲到列「09:00 上班　09:42 打卡」。`hasRule===false` 的列沒有這兩個，也**不顯示 `att-first-in-<userId>`（沒打過卡時）**。只選單一部門時，列上不再顯示部門名。
+- `att-all-clear`：「目前沒有人沒到或遲到」，只在範圍內每一列都 `hasRule===true` 且沒到與遲到都是 0 時出現。
+- 補登下班面板標題：「補登下班：王小明 12/05」。
+
+頁首與明細：
+- `att-export`：**只在紀錄明細顯示**（今日總覽沒有這顆鈕，不再用 toast 拒絕）。`att-manual-open` 文字改「補登整天紀錄」、次要樣式。出勤分頁在手機寬度（<md）會拿掉頁首副標、壓縮間距；其他分頁不變。
+- `att-preset-today`／`last7`／`month`／`lastMonth`：明細的日期快選（高度至少 44px，`aria-pressed` 表示目前範圍剛好等於該快選）；一律用營業日（UTC+8），U9 用夏威夷時區的瀏覽器驗證。
+
+幫手（helpers.ts）：`openFixBanner(page)`（展開待補登橫幅）、`bottomNavTop(page)`（手機底部導覽列上緣 y）。
+
+新測試的慣例：全公司名單一次只顯示 100 列、測試資料庫會累積，所以凡要數人頭／對文字，一律先 `att-dept-filter` 選這次自己建的部門；A2 的「第一列完整可見」用 `boundingBox()` 判定（桌面底緣 ≤ 視窗高度；手機底緣 ≤ 底部導覽列上緣）。用 `page.route` 中斷請求的測試要 `guard.expectError(/Failed to fetch|ERR_FAILED|Request failed|net::ERR/)`。

@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, Settings } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Info,
+  RefreshCw,
+  Settings,
+} from 'lucide-react';
 import { DepartmentDef } from '../../types';
 import { api } from '../../services/api';
 import { LEAVE_TYPES, normalizeLeaveType } from '../leave/leaveModel';
@@ -8,19 +16,27 @@ import { ShiftRulesSheet } from './ShiftRulesSheet';
 import {
   COUNT_CARDS,
   CountKey,
+  DASH,
   PendingFix,
+  RosterGroup,
   TodayResponse,
   TodayRow,
+  allRulesUnset,
   countValue,
+  dueInfoText,
   fmtDayLabel,
   fmtHm,
+  groupHeading,
+  lateInfoText,
   lateText,
   matchesCount,
   rosterGroup,
   rowStatus,
+  showAllClear,
   sortRoster,
   canManageRow,
   displayName,
+  unsetDeptCount,
 } from './attendanceModel';
 
 interface TodayBoardProps {
@@ -61,10 +77,13 @@ export function TodayBoard({
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<CountKey | null>(null);
   const [leaveOpen, setLeaveOpen] = useState(false);
+  const [bannerOpen, setBannerOpen] = useState(false);
   const [bannerAll, setBannerAll] = useState(false);
+  const [scrollTick, setScrollTick] = useState(0);
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const seq = useRef(0);
+  const bannerRef = useRef<HTMLElement | null>(null);
 
   const load = useCallback(
     async (silent: boolean) => {
@@ -102,6 +121,11 @@ export function TodayBoard({
     };
   }, [load]);
 
+  // 點「待補登」卡：展開橫幅後捲到橫幅（等橫幅畫出來才捲）
+  useEffect(() => {
+    if (scrollTick > 0) bannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [scrollTick]);
+
   const sorted = useMemo(() => (data ? sortRoster(data.rows) : []), [data]);
   const shown = useMemo(
     () => (filter ? sorted.filter((r) => matchesCount(r, filter)) : sorted),
@@ -110,6 +134,14 @@ export function TodayBoard({
   const mainRows = shown.filter((r) => rosterGroup(r) !== 'leave');
   const leaveRows = shown.filter((r) => rosterGroup(r) === 'leave');
   const leaveExpanded = leaveOpen || filter === 'leave';
+  const groupCounts = useMemo(() => {
+    const m: Partial<Record<RosterGroup, number>> = {};
+    for (const r of mainRows) {
+      const g = rosterGroup(r);
+      m[g] = (m[g] || 0) + 1;
+    }
+    return m;
+  }, [mainRows]);
 
   const openResolveForRow = (row: TodayRow) => {
     if (!row.missingRecordId || !data) return;
@@ -131,83 +163,123 @@ export function TodayBoard({
       clockIn: fix.clockIn || fix.clockInAt,
     });
 
-  const renderRow = (row: TodayRow) => {
+  const renderRow = (row: TodayRow, heading: { group: RosterGroup; text: string } | null) => {
     const st = rowStatus(row);
     const late = lateText(row);
     const leaveType = row.state === 'ON_LEAVE' ? leaveLabel(row.leave?.type) : null;
+    const due = row.state === 'NOT_YET' && row.overdue ? dueInfoText(row, data?.rules) : null;
+    const lateInfo = lateInfoText(row, data?.rules, data?.date);
+    const firstIn = fmtHm(row.firstClockInAt, data?.date);
+    // 沒設定上班時間的人：還沒打卡就不顯示「第一次打卡 —」（沒有東西可比）
+    const showFirstIn = row.hasRule || firstIn !== DASH;
+    const canFix =
+      row.state === 'MISSING' &&
+      !!row.missingRecordId &&
+      canResolve &&
+      canManageRow(row, blockedUserId);
     return (
       <li
         key={row.userId}
         data-testid={`att-row-${row.userId}`}
         data-state={row.state}
         data-group={rosterGroup(row)}
-        className="px-4 py-3 border-b border-slate-100 last:border-b-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+        className="px-3 md:px-4 py-2.5 border-b border-slate-100 last:border-b-0"
       >
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2 flex-wrap">
-            <span className="font-bold text-slate-800">{displayName(row.name)}</span>
-            <span className="text-xs text-slate-500">
-              {row.department ? getDeptName(row.department) : ''}
-            </span>
+        {heading && (
+          <div
+            data-testid={`att-group-${heading.group}`}
+            className="text-sm font-bold text-slate-700 pb-1.5 mb-1.5 border-b border-slate-100"
+          >
+            {heading.text}
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <span
-              data-testid={`att-state-${row.userId}`}
-              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap ${st.chip}`}
-            >
-              {st.label}
-            </span>
-            {late && (
+        )}
+        <div className="flex items-start sm:items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="font-bold text-slate-800">{displayName(row.name)}</span>
+              {filterDept === 'ALL' && row.department && (
+                <span className="text-xs text-slate-500">{getDeptName(row.department)}</span>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
               <span
-                data-testid={`att-late-${row.userId}`}
-                className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap bg-orange-100 text-orange-800"
+                data-testid={`att-state-${row.userId}`}
+                className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap ${st.chip}`}
               >
-                {late}
+                {st.label}
               </span>
-            )}
-            {row.halfLeave && (
-              <span
-                data-testid={`att-half-${row.userId}`}
-                className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap bg-blue-100 text-blue-800"
-              >
-                半天假
-              </span>
-            )}
-            {row.fromPrevDay && (
-              <span
-                data-testid={`att-prevday-${row.userId}`}
-                className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap bg-purple-100 text-purple-800"
-              >
-                跨日班
-              </span>
-            )}
-            {leaveType && (
-              <span className="text-xs text-slate-500" data-testid={`att-leave-type-${row.userId}`}>
-                {leaveType}
-              </span>
-            )}
+              {late && (
+                <span
+                  data-testid={`att-late-${row.userId}`}
+                  className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap bg-orange-100 text-orange-800"
+                >
+                  {late}
+                </span>
+              )}
+              {row.halfLeave && (
+                <span
+                  data-testid={`att-half-${row.userId}`}
+                  className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap bg-blue-100 text-blue-800"
+                >
+                  半天假
+                </span>
+              )}
+              {row.fromPrevDay && (
+                <span
+                  data-testid={`att-prevday-${row.userId}`}
+                  className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold whitespace-nowrap bg-purple-100 text-purple-800"
+                >
+                  跨日班
+                </span>
+              )}
+              {leaveType && (
+                <span
+                  className="text-xs text-slate-500"
+                  data-testid={`att-leave-type-${row.userId}`}
+                >
+                  {leaveType}
+                </span>
+              )}
+              {due && (
+                <span data-testid={`att-due-${row.userId}`} className="text-sm text-slate-700">
+                  {due}
+                </span>
+              )}
+              {lateInfo && (
+                <span
+                  data-testid={`att-late-info-${row.userId}`}
+                  className="text-sm text-slate-700"
+                >
+                  {lateInfo}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-        <div className="flex items-center justify-between sm:justify-end gap-3">
-          <div className="text-sm text-slate-600">
-            <span className="text-xs text-slate-500 mr-1">第一次打卡</span>
-            <span data-testid={`att-first-in-${row.userId}`} className="font-mono font-bold">
-              {fmtHm(row.firstClockInAt, data?.date)}
-            </span>
-          </div>
-          {row.state === 'MISSING' &&
-            row.missingRecordId &&
-            canResolve &&
-            canManageRow(row, blockedUserId) && (
-              <button
-                type="button"
-                data-testid={`att-row-resolve-${row.userId}`}
-                onClick={() => openResolveForRow(row)}
-                className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600"
-              >
-                補登下班
-              </button>
-            )}
+          {(showFirstIn || canFix) && (
+            <div className="shrink-0 flex flex-col items-end sm:flex-row sm:items-center gap-1 sm:gap-3">
+              {showFirstIn && (
+                <div className="text-sm text-slate-600">
+                  <span className="text-xs text-slate-600 mr-1">
+                    <span className="sm:hidden">打卡</span>
+                    <span className="hidden sm:inline">第一次打卡</span>
+                  </span>
+                  <span data-testid={`att-first-in-${row.userId}`} className="font-mono font-bold">
+                    {firstIn}
+                  </span>
+                </div>
+              )}
+              {canFix && (
+                <button
+                  type="button"
+                  data-testid={`att-row-resolve-${row.userId}`}
+                  onClick={() => openResolveForRow(row)}
+                  className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-700 text-white hover:bg-amber-800"
+                >
+                  補登下班
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </li>
     );
@@ -257,33 +329,55 @@ export function TodayBoard({
 
   const fixes = data.pendingFixes;
   const visibleFixes = bannerAll ? fixes : fixes.slice(0, BANNER_PREVIEW);
+  const unsetN = unsetDeptCount(data.rows);
+  const unsetAll = allRulesUnset(data.rows);
+  const clearMsg = showAllClear(data.rows, data.summary);
+
+  const openBannerFromCard = () => {
+    setBannerOpen(true);
+    setScrollTick((n) => n + 1);
+  };
+
+  let prevGroup: RosterGroup | null = null;
 
   return (
-    <div data-testid="att-board" className="p-4 space-y-4">
-      {/* 標題列 */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 data-testid="att-today-title" className="text-lg font-bold text-slate-800">
-          今天 {fmtDayLabel(data.date)}
-        </h3>
-        <div className="flex gap-2">
+    <div data-testid="att-board" className="p-3 md:p-4 space-y-2 md:space-y-3">
+      {/* 標題列：日期、更新時間、重新整理、上班時間設定 */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex flex-col sm:flex-row sm:items-baseline sm:gap-3">
+          <h3
+            data-testid="att-today-title"
+            className="text-base md:text-lg font-bold text-slate-800"
+          >
+            今天 {fmtDayLabel(data.date)}
+          </h3>
+          <span data-testid="att-updated-at" className="text-xs text-slate-500">
+            更新於 {fmtHm(data.nowIso)}
+          </span>
+        </div>
+        <div className="flex gap-2 shrink-0">
           <button
             type="button"
             data-testid="att-today-refresh"
+            aria-label="重新整理"
             onClick={() => void load(true)}
-            className="min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+            className="min-h-[44px] min-w-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
           >
             <RefreshCw className="w-4 h-4" aria-hidden="true" />
-            重新整理
+            <span className="hidden sm:inline">重新整理</span>
           </button>
           {canSetRules && (
             <button
               type="button"
               data-testid="att-shift-btn"
+              aria-label="上班時間設定"
               onClick={() => setRulesOpen(true)}
-              className="min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              className="min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
             >
               <Settings className="w-4 h-4" aria-hidden="true" />
-              上班時間設定
+              <span>
+                上班時間<span className="hidden sm:inline">設定</span>
+              </span>
             </button>
           )}
         </div>
@@ -299,103 +393,174 @@ export function TodayBoard({
         </div>
       )}
 
+      {/* A1：有部門沒設定上班時間，要講明白（這些部門不會判沒到與遲到） */}
+      {unsetN > 0 && (
+        <div
+          role="note"
+          data-testid="att-rules-hint"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 flex items-center justify-between gap-2"
+        >
+          <span className="flex items-start gap-2">
+            <Info className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+            <span>有 {unsetN} 個部門還沒設定上班時間，這些部門不會判定沒到與遲到</span>
+          </span>
+          {canSetRules && (
+            <button
+              type="button"
+              data-testid="att-rules-hint-set"
+              onClick={() => setRulesOpen(true)}
+              className="min-h-[44px] md:min-h-[36px] px-3 rounded-lg border border-amber-400 bg-white font-bold text-amber-900 whitespace-nowrap hover:bg-amber-100"
+            >
+              去設定
+            </button>
+          )}
+        </div>
+      )}
+
       {/* 計數卡 */}
       <div role="group" aria-label="今日出勤計數" className="grid grid-cols-3 sm:grid-cols-6 gap-2">
         {COUNT_CARDS.map((c) => {
           const active = filter === c.key;
+          const isMissing = c.key === 'missing';
+          const noRuleCard = unsetAll && (c.key === 'overdue' || c.key === 'late');
+          const value = countValue(data.summary, c.key);
+          const disabled = noRuleCard || value === 0;
+          const onClick = disabled
+            ? undefined
+            : isMissing
+              ? openBannerFromCard
+              : () => setFilter(active ? null : c.key);
           return (
             <button
               key={c.key}
               type="button"
               data-testid={`att-count-${c.key}`}
-              aria-pressed={active}
-              onClick={() => setFilter(active ? null : c.key)}
-              className={`min-h-[64px] rounded-lg border p-2 text-center transition ${
-                active
-                  ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-200'
-                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              aria-pressed={isMissing ? undefined : active}
+              aria-expanded={isMissing ? bannerOpen : undefined}
+              aria-disabled={disabled ? 'true' : undefined}
+              onClick={onClick}
+              className={`min-h-[48px] md:min-h-[60px] rounded-lg border px-1.5 py-1.5 md:p-2 text-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                disabled
+                  ? 'cursor-default opacity-60 border-slate-200 bg-slate-50'
+                  : active
+                    ? 'cursor-pointer border-blue-600 bg-blue-50 ring-2 ring-blue-200 active:bg-blue-100'
+                    : 'cursor-pointer border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100'
               }`}
             >
               <div className="text-xs font-bold text-slate-600">{c.label}</div>
               <div
                 data-testid={`att-count-${c.key}-value`}
-                className={`text-2xl font-black ${c.tone}`}
+                className={`text-xl md:text-2xl font-black leading-tight ${c.tone}`}
               >
-                {countValue(data.summary, c.key)}
+                {noRuleCard ? DASH : value}
               </div>
+              {noRuleCard && (
+                <div
+                  data-testid={`att-count-${c.key}-note`}
+                  className="text-xs text-slate-600 leading-tight"
+                >
+                  未設定上班時間
+                </div>
+              )}
             </button>
           );
         })}
       </div>
       {filter && (
-        <div className="flex items-center gap-2 text-sm text-slate-600">
-          <span data-testid="att-filter-note">
-            只顯示「{COUNT_CARDS.find((c) => c.key === filter)?.label}」
-            {filter === 'missing' ? '（今天的；近 30 天全部見下方橫幅）' : ''}
+        <div
+          data-testid="att-filter-note"
+          className="flex items-center flex-wrap gap-x-1 text-sm text-slate-700"
+        >
+          <span>
+            篩選中：{COUNT_CARDS.find((c) => c.key === filter)?.label}（{shown.length} 人）
           </span>
+          <span aria-hidden="true">｜</span>
           <button
             type="button"
             data-testid="att-filter-clear"
             onClick={() => setFilter(null)}
-            className="min-h-[44px] px-3 text-sm font-bold text-blue-700 underline underline-offset-2"
+            className="min-h-[44px] px-2 text-sm font-bold text-blue-700 underline underline-offset-2"
           >
-            顯示全部
+            清除
           </button>
         </div>
       )}
 
-      {/* 待補登橫幅（近 30 天） */}
+      {/* 待補登橫幅（近 30 天）：預設單行，點右邊或「待補登」卡才展開 */}
       {fixes.length > 0 && (
         <section
+          ref={bannerRef}
           data-testid="att-fix-banner"
           aria-label="待補登"
-          className="rounded-lg border border-amber-300 bg-amber-50 p-3"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 scroll-mt-2"
         >
-          <div className="flex items-center gap-2 font-bold text-amber-900">
-            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span data-testid="att-fix-banner-title">
-              有 {fixes.length} 筆忘記簽退待補登（近 30 天）
-            </span>
-          </div>
-          <ul className="mt-2 space-y-2">
-            {visibleFixes.map((f) => (
-              <li
-                key={f.recordId}
-                data-testid={`att-fix-${f.recordId}`}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white rounded-lg border border-amber-200 px-3 py-2"
-              >
-                <span className="text-sm text-slate-800">
-                  <span className="font-bold">{displayName(f.name)}</span>
-                  <span className="text-slate-500 text-xs ml-2">
-                    {f.department ? getDeptName(f.department) : ''}
-                  </span>
-                  <span className="ml-2 font-mono">
-                    {fmtDayLabel(f.date).split('（')[0]} {fmtHm(f.clockIn || f.clockInAt, f.date)}{' '}
-                    上班
-                  </span>
-                </span>
-                {canResolve && canManageRow(f, blockedUserId) && (
-                  <button
-                    type="button"
-                    data-testid={`att-resolve-btn-${f.recordId}`}
-                    onClick={() => openResolveForFix(f)}
-                    className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-500 text-white hover:bg-amber-600"
-                  >
-                    補登下班
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          {fixes.length > BANNER_PREVIEW && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-amber-900 min-w-0">
+              <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span data-testid="att-fix-banner-title" className="text-sm md:text-base">
+                有 {fixes.length} 筆忘記簽退待補登（近 30 天）
+              </span>
+            </div>
             <button
               type="button"
-              data-testid="att-fix-more"
-              onClick={() => setBannerAll((v) => !v)}
-              className="mt-2 min-h-[44px] px-3 text-sm font-bold text-amber-900 underline underline-offset-2"
+              data-testid="att-fix-toggle"
+              aria-expanded={bannerOpen}
+              aria-controls="att-fix-list"
+              aria-label={bannerOpen ? '收起待補登清單' : '展開待補登清單'}
+              onClick={() => setBannerOpen((v) => !v)}
+              className="min-h-[44px] min-w-[44px] px-2 shrink-0 inline-flex items-center justify-center gap-1 text-sm font-bold text-amber-900 sm:underline sm:underline-offset-2"
             >
-              {bannerAll ? '收合' : `顯示全部 ${fixes.length} 筆`}
+              <span className="hidden sm:inline">{bannerOpen ? '收起' : '展開'}</span>
+              {bannerOpen ? (
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              )}
             </button>
+          </div>
+          {bannerOpen && (
+            <>
+              <ul id="att-fix-list" className="mt-1 mb-1.5 space-y-2">
+                {visibleFixes.map((f) => (
+                  <li
+                    key={f.recordId}
+                    data-testid={`att-fix-${f.recordId}`}
+                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white rounded-lg border border-amber-200 px-3 py-2"
+                  >
+                    <span className="text-sm text-slate-800">
+                      <span className="font-bold">{displayName(f.name)}</span>
+                      <span className="text-slate-500 text-xs ml-2">
+                        {f.department ? getDeptName(f.department) : ''}
+                      </span>
+                      <span className="ml-2 font-mono">
+                        {fmtDayLabel(f.date).split('（')[0]}{' '}
+                        {fmtHm(f.clockIn || f.clockInAt, f.date)} 上班
+                      </span>
+                    </span>
+                    {canResolve && canManageRow(f, blockedUserId) && (
+                      <button
+                        type="button"
+                        data-testid={`att-resolve-btn-${f.recordId}`}
+                        onClick={() => openResolveForFix(f)}
+                        className="min-h-[44px] px-4 rounded-lg font-bold bg-amber-700 text-white hover:bg-amber-800"
+                      >
+                        補登下班
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {fixes.length > BANNER_PREVIEW && (
+                <button
+                  type="button"
+                  data-testid="att-fix-more"
+                  onClick={() => setBannerAll((v) => !v)}
+                  className="mb-1 min-h-[44px] px-3 text-sm font-bold text-amber-900 underline underline-offset-2"
+                >
+                  {bannerAll ? '收合' : `顯示全部 ${fixes.length} 筆`}
+                </button>
+              )}
+            </>
           )}
         </section>
       )}
@@ -407,17 +572,32 @@ export function TodayBoard({
         </div>
       ) : shown.length === 0 ? (
         <div data-testid="att-today-filter-empty" className="py-8 text-center text-slate-500">
-          {filter === 'missing' ? '今天沒有待補登的人；近 30 天待補登請看上方橫幅' : '沒有符合的人'}
+          沒有符合的人
         </div>
       ) : (
         <>
+          {clearMsg && !filter && (
+            <div
+              data-testid="att-all-clear"
+              className="flex items-center gap-2 text-sm font-bold text-green-800"
+            >
+              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+              目前沒有人沒到或遲到
+            </div>
+          )}
           {mainRows.length > 0 && (
             <ul
               data-testid="att-roster"
               aria-label="今日名單"
               className="rounded-lg border border-slate-200 bg-white overflow-hidden"
             >
-              {mainRows.map(renderRow)}
+              {mainRows.map((row) => {
+                const g = rosterGroup(row);
+                const heading =
+                  g !== prevGroup ? { group: g, text: groupHeading(g, groupCounts[g] || 0) } : null;
+                prevGroup = g;
+                return renderRow(row, heading);
+              })}
             </ul>
           )}
           {leaveRows.length > 0 && (
@@ -442,7 +622,7 @@ export function TodayBoard({
                   aria-label="休假與排休名單"
                   className="rounded-lg border border-slate-200 bg-white overflow-hidden"
                 >
-                  {leaveRows.map(renderRow)}
+                  {leaveRows.map((row) => renderRow(row, null))}
                 </ul>
               )}
             </div>

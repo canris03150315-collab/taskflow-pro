@@ -86,7 +86,8 @@ test('B2. 部門沒設上班時間只顯示「尚未打卡」；還沒到上班�
   await expect(page.getByTestId(`att-state-${c.id}`)).toHaveText('尚未打卡');
   await expect(page.getByTestId(`att-row-${c.id}`)).toHaveAttribute('data-group', 'notyet');
   await expect(page.getByTestId(`att-late-${c.id}`)).toHaveCount(0);
-  await expect(page.getByTestId('att-count-overdue-value')).toHaveText('0');
+  // UX A1：整個範圍都沒設定上班時間，「沒到」不顯示 0 而是「—」（0 會讓人以為全員準時）
+  await expect(page.getByTestId('att-count-overdue-value')).toHaveText('—');
 
   await page.getByTestId('att-dept-filter').selectOption(late.id);
   await expect(page.getByTestId(`att-state-${d.id}`)).toHaveText('還沒到上班時間');

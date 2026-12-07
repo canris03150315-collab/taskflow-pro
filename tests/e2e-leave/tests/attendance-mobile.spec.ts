@@ -11,6 +11,7 @@ import {
   noHorizontalScroll,
   twDayOffset,
   twIso,
+  openFixBanner,
 } from './helpers';
 
 /** 手機寬度 390px：今日總覽、補登面板、明細、員工打卡都能操作，頁面沒有水平捲動。 */
@@ -47,7 +48,8 @@ test('M1. 手機：主管看今日總覽、點補登下班面板填完送出，�
   await expect(page.getByTestId('att-count-overdue')).toBeInViewport();
   await noHorizontalScroll(page);
 
-  // 名單與橫幅按鈕在畫面內、高度至少 44
+  // 名單與橫幅按鈕在畫面內、高度至少 44（橫幅預設收成一行，先展開）
+  await openFixBanner(page);
   const fixBtn = page.getByTestId(`att-resolve-btn-${recId}`);
   await expect(fixBtn).toBeVisible();
   const box = await fixBtn.boundingBox();

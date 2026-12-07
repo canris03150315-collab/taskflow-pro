@@ -9,6 +9,7 @@ import {
   attendanceOf,
   twDayOffset,
   twIso,
+  openFixBanner,
 } from './helpers';
 
 /** 待補登橫幅 → 補登下班面板（計畫 4.4、4.9），以及主管權限邊界。 */
@@ -40,6 +41,7 @@ test('R1. 待補登橫幅 → 補登下班：下班欄空白、缺欄位與下�
   const banner = page.getByTestId('att-fix-banner');
   await expect(banner).toBeVisible();
   await expect(page.getByTestId('att-fix-banner-title')).toContainText('有 1 筆忘記簽退待補登');
+  await openFixBanner(page);
   await expect(page.getByTestId(`att-fix-${recId}`)).toContainText(emp.name);
   await expect(page.getByTestId('att-count-missing-value')).toHaveText('1');
 
@@ -109,6 +111,7 @@ test('R2. 跨日的班：勾「下班在隔天」才算得出時數', async ({ p
 
   await uiLogin(page, sup);
   await openDataCenter(page);
+  await openFixBanner(page);
   await page.getByTestId(`att-resolve-btn-${recId}`).click();
   await page.getByTestId('att-resolve-out-time').fill('02:00');
   await expect(page.getByTestId('att-resolve-preview')).toContainText('下班要晚於上班');
@@ -146,6 +149,7 @@ test('R3. 主管不能補登別部門、不能處理自己或其他主管的紀�
   await openDataCenter(page);
 
   // 橫幅只有本部門；別部門的看不到
+  await openFixBanner(page);
   await expect(page.getByTestId(`att-fix-${outId}`)).toHaveCount(0);
   // 自己的：看得到那筆待補登，但沒有補登入口
   await expect(page.getByTestId(`att-fix-${ownId}`)).toBeVisible();
