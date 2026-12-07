@@ -32,11 +32,17 @@ async function createTestApp(opts = {}) {
     /* 已存在 */
   }
 
+  // 可注入的假 wsServer；預設 null（與既有測試行為相同）
+  let injectedWs = null;
+  const setWsServer = (ws) => {
+    injectedWs = ws;
+  };
+
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
     req.db = db;
-    req.wsServer = null;
+    req.wsServer = injectedWs;
     next();
   });
 
@@ -190,6 +196,7 @@ async function createTestApp(opts = {}) {
   return {
     api,
     makeUser,
+    setWsServer,
     setDepartment,
     deactivate,
     insertLeave,

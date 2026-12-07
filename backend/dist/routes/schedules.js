@@ -43,6 +43,23 @@ function formatSchedule(row) {
   return { ...rest, department_id: owner_dept ? owner_dept : rest.department_id };
 }
 
+// 排休即時推播：只送 id／部門／狀態／時間，不含個資；失敗不影響請求
+function notifySchedule(req, type, row) {
+  try {
+    const ws = req.wsServer;
+    if (ws && typeof ws.broadcastToAll === 'function') {
+      ws.broadcastToAll(type, {
+        scheduleId: row.id,
+        departmentId: row.department_id,
+        status: row.status,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  } catch (e) {
+    console.error('Schedule notify error:', e);
+  }
+}
+
 function schedulesRoutes(db, wsServer) {
   const { authenticateToken } = require('../middleware/auth');
 
@@ -136,9 +153,7 @@ function schedulesRoutes(db, wsServer) {
 
       const schedule = await getFormattedSchedule(id);
 
-      if (wsServer) {
-        wsServer.broadcast('SCHEDULE_CREATED', schedule);
-      }
+      notifySchedule(req, 'SCHEDULE_CREATED', schedule);
 
       res.json({ success: true, schedule });
     } catch (error) {
@@ -208,9 +223,7 @@ function schedulesRoutes(db, wsServer) {
 
       const updatedSchedule = await getFormattedSchedule(id);
 
-      if (wsServer) {
-        wsServer.broadcast('SCHEDULE_UPDATED', updatedSchedule);
-      }
+      notifySchedule(req, 'SCHEDULE_UPDATED', updatedSchedule);
 
       res.json({ success: true, schedule: updatedSchedule });
     } catch (error) {
@@ -254,9 +267,7 @@ function schedulesRoutes(db, wsServer) {
 
       const updatedSchedule = await getFormattedSchedule(id);
 
-      if (wsServer) {
-        wsServer.broadcast('SCHEDULE_UPDATED', updatedSchedule);
-      }
+      notifySchedule(req, 'SCHEDULE_UPDATED', updatedSchedule);
 
       res.json({ success: true, schedule: updatedSchedule });
     } catch (error) {
@@ -335,7 +346,7 @@ function schedulesRoutes(db, wsServer) {
       }
 
       const updatedSchedule = await getFormattedSchedule(id);
-      if (wsServer) wsServer.broadcast('SCHEDULE_UPDATED', updatedSchedule);
+      notifySchedule(req, 'SCHEDULE_UPDATED', updatedSchedule);
       res.json({ success: true, schedule: updatedSchedule });
     } catch (error) {
       console.error('Update schedule error:', error);
@@ -467,6 +478,7 @@ function schedulesRoutes(db, wsServer) {
           db.logAction(currentUser.id, currentUser.name, 'WITHDRAW_SCHEDULE',
             `撤回排班: ${schedule.year}年${schedule.month}月`, 'INFO');
         }
+        notifySchedule(req, 'SCHEDULE_DELETED', { ...schedule, status: 'DELETED' });
         return res.json({ success: true, message: '排班已撤回' });
       }
 
@@ -505,6 +517,7 @@ function schedulesRoutes(db, wsServer) {
           `刪除排班: ${schedule.year}年${schedule.month}月`, 'INFO');
       }
 
+      notifySchedule(req, 'SCHEDULE_DELETED', { ...schedule, status: 'CANCELLED' });
       console.log(`Schedule deleted: ${id} by ${currentUser.name}`);
       res.json({ success: true, message: '排班已刪除' });
     } catch (error) {
