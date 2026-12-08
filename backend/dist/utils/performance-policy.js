@@ -29,7 +29,7 @@ const NO = (reason) => ({ ok: false, reason });
 
 // 能寫（新增或更新）這個人的考核嗎？回 { ok, reason? }。
 //  existing：同一（對象、月份）最新的一列，沒有就 null。
-//  ctx.existingReviewer：existing 的評核人（users 的列）；existing 有值但查不到評核人時視為上級。
+//  ctx.existingReviewer：existing 的評核人（users 的列）；existing 的 reviewer_id 有值但查不到該評核人時視為上級（reviewer_id 為空的舊考核不受此限）。
 //  ctx.nextStatus：這次要寫入的狀態（用來擋「已發布改回草稿」）。
 function canWriteReview(viewer, target, existing, ctx = {}) {
   if (!viewer) return NO('請先登入');
@@ -46,7 +46,8 @@ function canWriteReview(viewer, target, existing, ctx = {}) {
     if (target.department !== viewer.department || target.role !== 'EMPLOYEE') {
       return NO('主管只能評核本部門的一般員工');
     }
-    if (existing) {
+    // reviewer_id 是 NULL 或空字串的舊考核不算上級寫的；有值但該使用者已不存在才視為上級
+    if (existing && existing.reviewer_id) {
       const reviewer = ctx.existingReviewer;
       if (!reviewer || reviewer.role === 'BOSS' || reviewer.role === 'MANAGER') {
         return NO('這份考核由上級評核，主管不能修改');

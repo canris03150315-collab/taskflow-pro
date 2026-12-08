@@ -91,6 +91,14 @@ describe('canWriteReview', () => {
     expect(ok(boss, empA, ex, { existingReviewer: mgr })).toBe(true);
     expect(ok(mgr, empA, ex, { existingReviewer: boss })).toBe(true);
   });
+  test('reviewer_id 是 NULL 或空字串的舊考核不算上級寫的，主管可以改；有值但查不到人才視為上級', () => {
+    for (const rid of [null, '']) {
+      expect(ok(supA, empA, { ...pub, reviewer_id: rid }, { existingReviewer: null })).toBe(true);
+    }
+    expect(
+      ok(supA, empA, { ...pub, reviewer_id: 'deleted-user' }, { existingReviewer: null })
+    ).toBe(false);
+  });
   test('已發布改回草稿：只有 BOSS、MANAGER', () => {
     const ex = { status: 'PUBLISHED', reviewer_id: 'supA' };
     const c = { existingReviewer: supA, nextStatus: 'DRAFT' };

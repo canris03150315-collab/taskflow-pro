@@ -280,6 +280,17 @@ describe('POST /reviews', () => {
     expect(rows()).toHaveLength(2);
   });
 
+  test('評核人是 NULL 的舊考核：主管可以改；評核人已被刪除的則不行', async () => {
+    const legacy = insertReview(U.empA, { comment: '舊', status: 'PUBLISHED' }); // reviewer_id = NULL
+    const r = await post(U.supA, frontendBody(U.empA, { managerComment: '主管改' }));
+    expect(r.status).toBe(200);
+    expect(rowById(legacy).manager_comment).toBe('主管改');
+    t.db.db
+      .prepare('UPDATE performance_reviews SET reviewer_id = ? WHERE id = ?')
+      .run('gone-user', legacy);
+    expect((await post(U.supA, frontendBody(U.empA))).status).toBe(403);
+  });
+
   test('主管不能蓋掉老闆寫的考核（不靠舊 id）', async () => {
     insertReview(U.empA, { reviewer: U.boss, comment: '老闆寫的', status: 'PUBLISHED' });
     const r = await post(U.supA, frontendBody(U.empA));

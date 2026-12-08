@@ -129,8 +129,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
     if (currentUser.role === 'MANAGER') return target.role !== 'BOSS';
     if (currentUser.role === 'SUPERVISOR') {
       if (target.department !== currentUser.department || target.role !== 'EMPLOYEE') return false;
-      if (review) {
-        // 評核人查不到視為上級；上級寫的考核主管不能改
+      if (review && review.reviewerId) {
+        // 有評核人但查不到（已刪除）視為上級；評核人為空的舊考核不算上級寫的；上級寫的考核主管不能改
         const reviewer = users.find((u) => u.id === review.reviewerId);
         if (!reviewer || reviewer.role === 'BOSS' || reviewer.role === 'MANAGER') return false;
       }
