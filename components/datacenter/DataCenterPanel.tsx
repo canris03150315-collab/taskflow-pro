@@ -8,9 +8,9 @@ import {
   ExportBundle,
   buildExport,
   columnsFor,
-  dcPresetRange,
   matchesCard,
-  perfPresetRange,
+  rangeText,
+  widenPlan,
   summaryCards,
   TAB_LABEL,
 } from './dataCenterModel';
@@ -107,8 +107,8 @@ export const DataCenterPanel: React.FC<Props> = ({
   if (data.rangeError) return null; // 提示由上層篩選列顯示
 
   const cols = columnsFor(tab);
-  const condition = `${isPerf ? `${periodFrom} 到 ${periodTo}` : `${from} 到 ${to}`}、${deptName}`;
-  const widen = () => onWiden(isPerf ? perfPresetRange('last3') : dcPresetRange('last30'));
+  const condition = `${isPerf ? rangeText(periodFrom, periodTo) : rangeText(from, to)}、${deptName}`;
+  const plan = widenPlan(tab, { from, to, periodFrom, periodTo });
 
   return (
     <div data-testid={`dc-panel-${tab.toLowerCase()}`} className="p-3 md:p-4 space-y-3">
@@ -128,7 +128,9 @@ export const DataCenterPanel: React.FC<Props> = ({
         </button>
       </div>
 
-      {data.status === 'loading' && <DataSkeleton />}
+      {data.status === 'loading' && (
+        <DataSkeleton cards={tab === 'TASKS' || tab === 'PERFORMANCE' ? 5 : 4} />
+      )}
       {data.status === 'error' && <DataError message={data.errorMessage} onRetry={data.reload} />}
       {ready && (
         <>
@@ -136,8 +138,8 @@ export const DataCenterPanel: React.FC<Props> = ({
             <DataEmpty
               what={WHAT[tab]}
               conditionText={condition}
-              widenLabel={isPerf ? '改看近三個月' : '改看近 30 天'}
-              onWiden={widen}
+              widenLabel={plan ? plan.label : undefined}
+              onWiden={plan ? () => onWiden(plan.range) : undefined}
             />
           ) : (
             <>

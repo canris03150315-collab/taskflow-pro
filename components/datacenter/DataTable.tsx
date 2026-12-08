@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Column, cellText, DASH, num } from './dataCenterModel';
 
 const PAGE = 100;
@@ -27,6 +27,49 @@ interface Props<T> {
   /** 換分頁或換條件時變，用來重設「顯示更多」與展開狀態 */
   resetKey: string;
 }
+
+/** 橫向捲動容器：右緣有漸層陰影（捲到底就消失）＋一行「可左右捲動」提示（只在真的有得捲時出現） */
+const ScrollBox: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const measure = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    setMore(el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
+  }, []);
+  useEffect(() => {
+    measure();
+    const el = ref.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [measure]);
+  return (
+    <>
+      <div ref={ref} onScroll={measure} data-testid="dc-scroll" className="overflow-x-auto">
+        {children}
+      </div>
+      {more && (
+        <>
+          <div
+            data-testid="dc-scroll-shadow"
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-0 bottom-6 w-10 bg-gradient-to-l from-slate-300/70 to-transparent"
+          />
+          <div data-testid="dc-scroll-hint" className="text-xs text-slate-600 text-right pt-1">
+            ← 可左右捲動，看更多欄位 →
+          </div>
+        </>
+      )}
+    </>
+  );
+};
 
 export function DataTable<T>({ columns, rows, rowKey, resetKey }: Props<T>) {
   const desktop = useIsDesktop();
@@ -109,41 +152,47 @@ export function DataTable<T>({ columns, rows, rowKey, resetKey }: Props<T>) {
   if (desktop) {
     return (
       <div>
-        <div className="overflow-x-auto">
-          <table data-testid="dc-table" className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 whitespace-nowrap">
-              <tr>
-                {columns.map((c) => (
-                  <th
-                    key={c.key}
-                    scope="col"
-                    className={`p-3 ${c.align === 'right' ? 'text-right' : ''}`}
-                  >
-                    {c.title}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm text-slate-700">
-              {shown.map((r) => {
-                const id = rowKey(r);
-                return (
-                  <tr key={id} data-testid={`dc-row-${id}`} className="hover:bg-slate-50 align-top">
-                    {columns.map((c) => (
-                      <td
-                        key={c.key}
-                        className={`p-3 ${c.align === 'right' ? 'text-right font-mono' : ''} ${
-                          c.long ? 'min-w-[10rem] max-w-xs' : 'whitespace-nowrap'
-                        }`}
-                      >
-                        {cell(c, r, id)}
-                      </td>
-                    ))}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="relative">
+          <ScrollBox>
+            <table data-testid="dc-table" className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 whitespace-nowrap">
+                <tr>
+                  {columns.map((c) => (
+                    <th
+                      key={c.key}
+                      scope="col"
+                      className={`p-3 ${c.align === 'right' ? 'text-right' : ''} ${c.sticky ? 'sticky left-0 z-10 bg-slate-50' : ''}`}
+                    >
+                      {c.title}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm text-slate-700">
+                {shown.map((r) => {
+                  const id = rowKey(r);
+                  return (
+                    <tr
+                      key={id}
+                      data-testid={`dc-row-${id}`}
+                      className="hover:bg-slate-50 align-top"
+                    >
+                      {columns.map((c) => (
+                        <td
+                          key={c.key}
+                          className={`p-3 ${c.align === 'right' ? 'text-right font-mono' : ''} ${
+                            c.long ? 'min-w-[10rem] max-w-xs' : 'whitespace-nowrap'
+                          } ${c.sticky ? 'sticky left-0 z-10 bg-white' : ''}`}
+                        >
+                          {cell(c, r, id)}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </ScrollBox>
         </div>
         {more}
       </div>
@@ -151,7 +200,7 @@ export function DataTable<T>({ columns, rows, rowKey, resetKey }: Props<T>) {
   }
 
   return (
-    <div data-testid="dc-cards" className="p-3 space-y-3">
+    <div data-testid="dc-cards" className="space-y-3">
       {shown.map((r) => {
         const id = rowKey(r);
         return (

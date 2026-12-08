@@ -90,7 +90,7 @@ export const SummaryStrip: React.FC<Props> = ({
         data-testid="dc-unparsed-note"
         className="p-2 rounded-lg bg-orange-50 border border-orange-200 text-sm text-orange-800"
       >
-        另有 {unparsedCount} 筆時間格式無法辨識，未列入。
+        另有 {unparsedCount} 筆時間格式無法辨識，未列入（不限所選日期，全公司可見範圍內的筆數）。
       </div>
     )}
   </div>

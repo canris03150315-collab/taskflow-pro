@@ -88,6 +88,7 @@ export interface FinanceRow {
 export interface PerfRow {
   id: string;
   period: string;
+  targetUserId?: string;
   targetUserName: string | null;
   targetDepartmentName: string | null;
   targetIsActive?: boolean;
@@ -249,6 +250,42 @@ export function dcPresetRange(
   return datePresetRange(key, nowMs);
 }
 
+/** 空狀態的「放寬條件」：只會擴大或換一段，不會縮小；已經夠寬就回 null（畫面只留重新整理） */
+export type WidenPlan =
+  | { label: string; range: { from: string; to: string } }
+  | { label: string; range: { periodFrom: string; periodTo: string } };
+
+export function widenPlan(
+  tab: DcTab,
+  cur: { from: string; to: string; periodFrom: string; periodTo: string },
+  nowMs: number = Date.now()
+): WidenPlan | null {
+  if (tab === 'PERFORMANCE') {
+    const n = monthsBetween(cur.periodFrom, cur.periodTo);
+    if (n < 3) return { label: '改看近三個月', range: perfPresetRange('last3', nowMs) };
+    if (n < 12) {
+      const now = monthOf(nowMs);
+      return { label: '改看近 12 個月', range: { periodFrom: addMonths(now, -11), periodTo: now } };
+    }
+    return null;
+  }
+  const d = rangeDays(cur.from, cur.to) ?? 0;
+  const today = bizToday(nowMs);
+  if (d < 30) return { label: '改看近 30 天', range: dcPresetRange('last30', nowMs) };
+  if (d < 90) return { label: '改看近 90 天', range: { from: addDaysStr(today, -89), to: today } };
+  return null;
+}
+
+/** 非出勤分頁的匯出鈕文字（出勤沿用它自己的「列」） */
+export function dcExportLabel(count: number, filtered: boolean): string {
+  return filtered ? `匯出篩選後 ${count} 筆` : `匯出 ${count} 筆`;
+}
+
+/** 範圍說明：起迄相同就只寫一個 */
+export function rangeText(a: string, b: string): string {
+  return a === b ? a : `${a} 到 ${b}`;
+}
+
 /** 預設區間：今天（UTC+8）往前 30 天到今天，共 31 天 */
 export function defaultRange(nowMs: number = Date.now()): { from: string; to: string } {
   const today = bizToday(nowMs);
@@ -328,6 +365,8 @@ export interface Column<T> {
   bar?: boolean;
   /** 正負色（金額） */
   signed?: boolean;
+  /** 第一個識別欄：桌面表格橫向捲動時固定在左邊 */
+  sticky?: boolean;
 }
 
 export function cellText<T>(c: Column<T>, r: T): string {
@@ -338,11 +377,10 @@ export function cellText<T>(c: Column<T>, r: T): string {
 
 export const REPORT_COLUMNS: Column<WorkLogRow>[] = [
   { key: 'date', title: '日期', get: (r) => text(r.date) },
-  { key: 'name', title: '姓名', get: (r) => displayName(r.userName, r.userIsActive) },
+  { key: 'name', title: '姓名', get: (r) => displayName(r.userName, r.userIsActive), sticky: true },
   { key: 'dept', title: '部門', get: (r) => text(r.departmentName) },
   { key: 'today', title: '今日工作', get: (r) => text(r.todayTasks), long: true },
   { key: 'tomorrow', title: '明日計畫', get: (r) => text(r.tomorrowTasks), long: true },
-  { key: 'notes', title: '備註', get: (r) => text(r.notes), long: true },
   {
     key: 'images',
     title: '附圖',
@@ -350,33 +388,20 @@ export const REPORT_COLUMNS: Column<WorkLogRow>[] = [
     fmt: (v) => (num(v) > 0 ? `${fmtNum(v)} 張` : DASH),
     align: 'right',
   },
+  { key: 'notes', title: '備註', get: (r) => text(r.notes), long: true },
 ];
 
 const isDoneGroup = (r: TaskRow) => taskStatus(r.status).group === 'done';
 
 export const TASK_COLUMNS: Column<TaskRow>[] = [
   { key: 'date', title: '建立日', get: (r) => text(r.bizDate) },
-  { key: 'title', title: '標題', get: (r) => text(r.title), long: true },
+  { key: 'title', title: '標題', get: (r) => text(r.title), long: true, sticky: true },
   { key: 'owner', title: '負責人', get: (r) => text(r.ownerName) },
-  { key: 'dept', title: '部門', get: (r) => text(r.departmentName) },
-  {
-    key: 'urgency',
-    title: '優先級',
-    get: (r) => urgencyLabel(r.urgency).label,
-    chip: (r) => urgencyLabel(r.urgency).chip,
-  },
   {
     key: 'status',
     title: '狀態',
     get: (r) => taskStatus(r.status).label,
     chip: (r) => taskStatus(r.status).chip,
-  },
-  { key: 'deadline', title: '期限', get: (r) => text(r.deadlineBizDate) },
-  {
-    key: 'overdue',
-    title: '逾期',
-    get: (r) => (r.isOverdue ? '已逾期' : isDoneGroup(r) ? '已完成' : DASH),
-    chip: (r) => (r.isOverdue ? CHIP.red : undefined),
   },
   {
     key: 'progress',
@@ -385,6 +410,20 @@ export const TASK_COLUMNS: Column<TaskRow>[] = [
     fmt: (v) => `${fmtNum(v)}%`,
     bar: true,
     align: 'right',
+  },
+  { key: 'deadline', title: '期限', get: (r) => text(r.deadlineBizDate) },
+  {
+    key: 'overdue',
+    title: '逾期',
+    get: (r) => (r.isOverdue ? '已逾期' : DASH),
+    chip: (r) => (r.isOverdue ? CHIP.red : undefined),
+  },
+  { key: 'dept', title: '部門', get: (r) => text(r.departmentName) },
+  {
+    key: 'urgency',
+    title: '優先級',
+    get: (r) => urgencyLabel(r.urgency).label,
+    chip: (r) => urgencyLabel(r.urgency).chip,
   },
   { key: 'archived', title: '封存', get: (r) => (r.isArchived ? '已封存' : DASH) },
   { key: 'desc', title: '任務說明', get: (r) => text(r.description), long: true },
@@ -401,8 +440,9 @@ export const FINANCE_COLUMNS: Column<FinanceRow>[] = [
   {
     key: 'amount',
     title: '金額',
-    get: (r) => num(r.amount),
-    fmt: (v) => fmtNum(v),
+    // 支出為負數：畫面與匯出都帶正負號，和摘要卡同一種寫法（-$800）
+    get: (r) => (r.type === 'EXPENSE' ? -num(r.amount) : num(r.amount)),
+    fmt: (v) => fmtMoney(v),
     align: 'right',
     signed: true,
   },
@@ -427,8 +467,27 @@ const metric = (r: PerfRow, k: 'taskCompletionRate' | 'sopCompletionRate' | 'att
 
 export const PERF_COLUMNS: Column<PerfRow>[] = [
   { key: 'period', title: '月份', get: (r) => text(r.period) },
-  { key: 'name', title: '姓名', get: (r) => displayName(r.targetUserName, r.targetIsActive) },
+  {
+    key: 'name',
+    title: '姓名',
+    get: (r) => displayName(r.targetUserName, r.targetIsActive),
+    sticky: true,
+  },
   { key: 'dept', title: '部門', get: (r) => text(r.targetDepartmentName) },
+  {
+    key: 'score',
+    title: '總分',
+    get: (r) => num(r.totalScore),
+    fmt: (v) => fmtNum(v),
+    align: 'right',
+  },
+  { key: 'grade', title: '評級', get: (r) => text(r.grade), chip: (r) => gradeChip(r.grade) },
+  {
+    key: 'status',
+    title: '狀態',
+    get: (r) => perfStatus(r.status).label,
+    chip: (r) => perfStatus(r.status).chip,
+  },
   {
     key: 'task',
     title: '任務達成率',
@@ -470,20 +529,6 @@ export const PERF_COLUMNS: Column<PerfRow>[] = [
     get: (r) => num(r.ratingTeamwork),
     fmt: (v) => `${fmtNum(v)} 分`,
     align: 'right',
-  },
-  {
-    key: 'score',
-    title: '總分',
-    get: (r) => num(r.totalScore),
-    fmt: (v) => fmtNum(v),
-    align: 'right',
-  },
-  { key: 'grade', title: '評級', get: (r) => text(r.grade), chip: (r) => gradeChip(r.grade) },
-  {
-    key: 'status',
-    title: '狀態',
-    get: (r) => perfStatus(r.status).label,
-    chip: (r) => perfStatus(r.status).chip,
   },
   { key: 'reviewer', title: '評核人', get: (r) => text(r.reviewerName) },
   { key: 'comment', title: '主管評語', get: (r) => text(r.managerComment), long: true },
@@ -742,30 +787,32 @@ export function summaryCards(tab: DcTab, items: any[]): SummaryCard[] {
   return [
     {
       id: 'count',
-      label: '考核人數',
-      value: `${fmtNum(t.count)} 人`,
+      label: '考核份數',
+      value: `${fmtNum(t.count)} 份`,
+      note: `共 ${new Set(items.map((r: PerfRow) => r.targetUserId)).size} 人（同人不同月各算一份）`,
       tone: 'text-slate-700',
       clickable: false,
     },
     {
       id: 'avg',
       label: '平均分',
+      note: '含草稿',
       value: t.avg === null ? DASH : String(t.avg),
       tone: 'text-blue-700',
       clickable: false,
     },
     {
       id: 'high',
-      label: 'S＋A 人數',
-      value: `${fmtNum(t.high)} 人`,
+      label: 'S＋A 份數',
+      value: `${fmtNum(t.high)} 份`,
       tone: 'text-emerald-700',
       clickable: true,
       count: t.high,
     },
     {
       id: 'low',
-      label: 'C＋D 人數',
-      value: `${fmtNum(t.low)} 人`,
+      label: 'C＋D 份數',
+      value: `${fmtNum(t.low)} 份`,
       tone: 'text-orange-700',
       clickable: true,
       count: t.low,
@@ -875,9 +922,9 @@ function totalsRows(tab: DcTab, items: any[], cols: Column<any>[]): (string | nu
     const t = perfTotals(items);
     rows.push(blank());
     rows[0][0] = `合計（${n} 筆）`;
-    at(rows, 'name', `共 ${t.count} 人`);
+    at(rows, 'name', `共 ${t.count} 份`);
     at(rows, 'score', t.avg === null ? DASH : t.avg);
-    at(rows, 'comment', `平均分；S＋A ${t.high} 人、C＋D ${t.low} 人、草稿 ${t.draft} 份`);
+    at(rows, 'comment', `平均分；S＋A ${t.high} 份、C＋D ${t.low} 份、草稿 ${t.draft} 份`);
   }
   return rows;
 }
