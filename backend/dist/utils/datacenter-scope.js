@@ -58,7 +58,9 @@ function resolveScope(viewer, department, deptRows) {
     return { kind: 'depts', deptIds: deptSubtreeIds(deptRows, d), requested: d };
   }
   if (role === 'SUPERVISOR') {
-    return { kind: 'depts', deptIds: new Set([viewer.department]), exact: true };
+    // 部門是空值的主管：看不到任何人（不把兩個空值當同部門）
+    const own = typeof viewer.department === 'string' && viewer.department !== '' ? [viewer.department] : [];
+    return { kind: 'depts', deptIds: new Set(own), exact: true };
   }
   return { kind: 'self', deptIds: null };
 }
@@ -68,6 +70,7 @@ function userInScope(scope, viewer, user) {
   if (scope.kind === 'all') return true;
   if (!user) return false;
   if (scope.kind === 'self') return user.id === viewer.id;
+  if (typeof user.department !== 'string' || user.department === '') return false;
   return scope.deptIds.has(user.department);
 }
 
@@ -101,10 +104,11 @@ function taskVisibilityClause(user) {
   return { sql: '', params: [] };
 }
 
-// 全部使用者 id → 列（量小，數據中心用它帶出姓名與部門）
+// 全部使用者 id → 列。只取用得到的欄位（不把密碼等欄位撈進記憶體）；數據中心與績效共用這一份
+const USER_COLS = 'id, name, role, department, is_active';
 function usersMap(db) {
   const m = new Map();
-  for (const u of getRawDb(db).prepare('SELECT * FROM users').all()) m.set(u.id, u);
+  for (const u of getRawDb(db).prepare(`SELECT ${USER_COLS} FROM users`).all()) m.set(u.id, u);
   return m;
 }
 

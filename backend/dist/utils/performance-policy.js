@@ -5,6 +5,8 @@
 // 「部門」一律指使用者目前的部門。
 
 const isTop = (u) => !!u && (u.role === 'BOSS' || u.role === 'MANAGER');
+// 同部門：兩邊都要是「非空」且相等。部門是空字串或 null 的人不算跟任何人同部門（與 SQL 的 = ? 一致）
+const sameDept = (a, b) => typeof a === 'string' && a !== '' && a === b;
 
 // 看得到這一列考核嗎？
 //  - BOSS、MANAGER：全部（含對象已不存在的列）
@@ -17,7 +19,7 @@ function canViewReview(viewer, target, review) {
   if (
     viewer.role === 'SUPERVISOR' &&
     target &&
-    target.department === viewer.department &&
+    sameDept(target.department, viewer.department) &&
     target.role === 'EMPLOYEE'
   ) {
     return true;
@@ -33,6 +35,8 @@ const NO = (reason) => ({ ok: false, reason });
 //  ctx.nextStatus：這次要寫入的狀態（用來擋「已發布改回草稿」）。
 function canWriteReview(viewer, target, existing, ctx = {}) {
   if (!viewer) return NO('請先登入');
+  // 員工一律先回同一句：不能用回應文字探測某個使用者 id 存不存在、有沒有停用
+  if (viewer.role === 'EMPLOYEE') return NO('你沒有評核權限');
   if (!target || target.is_active === 0 || target.is_active === false) {
     return NO('找不到評核對象，或該員工已停用');
   }
@@ -43,7 +47,7 @@ function canWriteReview(viewer, target, existing, ctx = {}) {
   } else if (viewer.role === 'MANAGER') {
     if (target.role === 'BOSS') return NO('經理不能評核老闆');
   } else if (viewer.role === 'SUPERVISOR') {
-    if (target.department !== viewer.department || target.role !== 'EMPLOYEE') {
+    if (!sameDept(target.department, viewer.department) || target.role !== 'EMPLOYEE') {
       return NO('主管只能評核本部門的一般員工');
     }
     // reviewer_id 是 NULL 或空字串的舊考核不算上級寫的；有值但該使用者已不存在才視為上級

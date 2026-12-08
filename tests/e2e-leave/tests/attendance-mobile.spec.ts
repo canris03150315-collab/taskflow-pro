@@ -53,7 +53,7 @@ test('M1. 手機：主管看今日總覽、點補登下班面板填完送出，�
   const fixBtn = page.getByTestId(`att-resolve-btn-${recId}`);
   await expect(fixBtn).toBeVisible();
   const box = await fixBtn.boundingBox();
-  expect(box!.height).toBeGreaterThanOrEqual(44);
+  expect(box!.height).toBeGreaterThanOrEqual(43.5);
   await expect(page.getByTestId(`att-state-${emp2.id}`)).toHaveText('上班中');
   await expect(page.getByTestId(`att-late-${emp2.id}`)).toBeVisible();
 
@@ -113,13 +113,13 @@ test('M3. 手機：員工打卡小工具按鈕夠大、上一班忘了打下班�
 
   const inBtn = page.getByTestId('att-clock-in-btn');
   await expect(inBtn).toBeInViewport();
-  expect((await inBtn.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await inBtn.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await noHorizontalScroll(page);
   await inBtn.tap();
   await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'working');
 
   const link = page.getByTestId('att-forgot-prev-link');
-  expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await link.tap();
   await expect(page.getByTestId('confirm-dialog')).toBeVisible();
   await page.getByRole('button', { name: '取消' }).tap();

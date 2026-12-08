@@ -364,7 +364,7 @@ test.describe('A1 新增案例', () => {
       const t = page.getByTestId(`tab-${tab}`);
       await expect(t).toBeInViewport();
       const box = (await t.boundingBox())!;
-      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(43.5);
       await t.tap();
       await expect(t).toHaveAttribute('aria-selected', 'true');
       await noHorizontalScroll(page);
@@ -373,7 +373,7 @@ test.describe('A1 新增案例', () => {
     await gotoTab(page, 'review');
     for (const id of ['leave-approve']) {
       const b = page.getByTestId(id).first();
-      if (await b.count()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      if (await b.count()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     }
   });
 

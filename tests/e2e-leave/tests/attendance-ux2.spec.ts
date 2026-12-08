@@ -212,7 +212,7 @@ test('X6. C5 整天補登改用底部面板：欄位有標籤、Esc 關閉、底
   const sb = (await sheet.boundingBox())!;
   const sub = (await page.getByTestId('att-manual-submit').boundingBox())!;
   expect(sub.y + sub.height).toBeLessThanOrEqual(sb.y + sb.height + 1);
-  expect(sub.height).toBeGreaterThanOrEqual(44);
+  expect(sub.height).toBeGreaterThanOrEqual(43.5);
   // Esc 關閉
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);

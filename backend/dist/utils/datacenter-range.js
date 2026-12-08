@@ -33,8 +33,9 @@ function queryWorkLogsRange(db, viewer, q, parseImages) {
       params.push(...ids);
     }
   } else if (viewer.role === 'SUPERVISOR') {
-    conds.push('wl.department_id = ?');
-    params.push(viewer.department);
+    // 部門為空值的主管看不到任何列（不把兩個空值當同部門）
+    conds.push(viewer.department ? 'wl.department_id = ?' : '0');
+    if (viewer.department) params.push(viewer.department);
   } else {
     conds.push('wl.user_id = ?');
     params.push(viewer.id);
@@ -188,8 +189,8 @@ function queryFinanceRange(db, viewer, q) {
     // kind === 'all'：部門公費、個人記錄全部納入
   } else if (viewer.role === 'SUPERVISOR') {
     // 逐字沿用 financeService.getRecordsForUser：department_id = 自己部門
-    conds.push('f.department_id = ?');
-    params.push(viewer.department);
+    conds.push(viewer.department ? 'f.department_id = ?' : '0');
+    if (viewer.department) params.push(viewer.department);
   } else {
     // 員工：自己部門的部門公費＋自己的個人記錄
     conds.push(

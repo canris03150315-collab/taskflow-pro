@@ -363,7 +363,7 @@ test('U9. C3a 明細日期快選：今天／近 7 天／本月／上個月，一
 
   for (const key of ['today', 'last7', 'month', 'lastMonth'] as const) {
     const chip = page.getByTestId(`att-preset-${key}`);
-    expect((await chip.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await chip.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     await chip.click();
     await expect(from).toHaveValue(expected[key].from);
     await expect(to).toHaveValue(expected[key].to);

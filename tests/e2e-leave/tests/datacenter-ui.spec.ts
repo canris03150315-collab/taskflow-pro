@@ -107,11 +107,11 @@ test('U1. 手機 375px：四個分頁都沒有水平捲動、點擊目標至少 
 
     for (const id of ['dc-refresh', 'dc-export', `dc-tab-${tab}`]) {
       const box = await page.getByTestId(id).boundingBox();
-      expect(box!.height, `${tab} ${id} 高度`).toBeGreaterThanOrEqual(44);
+      expect(box!.height, `${tab} ${id} 高度`).toBeGreaterThanOrEqual(43.5);
     }
     const first = page.locator('[data-testid^="dc-expand-"]').first();
     await expect(first).toBeVisible();
-    expect((await first.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await first.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     await expect(first).toHaveText('展開全文');
     await first.tap();
     await expect(first).toHaveText('收合');

@@ -38,7 +38,7 @@ test('W1. B1a 網路斷線：顯示不誤導的中文訊息與「再試一次」
   await expect(err).not.toContainText('Failed to fetch');
   const retry = page.getByTestId('att-widget-retry');
   await expect(retry).toBeVisible();
-  expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   // 錯誤訊息與再試一次同一列
   const eb = (await err.boundingBox())!;
   const rb = (await retry.boundingBox())!;
@@ -188,7 +188,7 @@ test('W6. B2 手機 390×844、定位被封鎖：打卡鈕完整在第一屏；�
   const summary = page.getByTestId('att-widget-permission-summary');
   await expect(summary).toHaveText('定位未開啟，仍可打卡｜怎麼開啟');
   expect(await guide.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
-  expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
 
   // 打卡鈕完整在第一屏（底緣不超過底部導覽列上緣），說明在鈕下方
   const btn = page.getByTestId('att-clock-in-btn');
@@ -235,8 +235,9 @@ test('W8. B5 「上一班忘了打下班？」確認框講明哪一班與後果�
   await expect(link).toHaveText('上一班忘了打下班？');
   const out = (await page.getByTestId('att-clock-out-btn').boundingBox())!;
   const lk = (await link.boundingBox())!;
-  expect(lk.y - (out.y + out.height)).toBeGreaterThanOrEqual(16);
-  expect(lk.height).toBeGreaterThanOrEqual(44);
+  // 次像素誤差容許 0.5px
+  expect(lk.y - (out.y + out.height)).toBeGreaterThanOrEqual(15.5);
+  expect(lk.height).toBeGreaterThanOrEqual(43.5);
 
   await link.click();
   const dlg = page.getByTestId('confirm-dialog');

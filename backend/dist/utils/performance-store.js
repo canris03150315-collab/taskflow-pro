@@ -66,7 +66,9 @@ function mapRow(r) {
 }
 
 // 排序：updated_at 新到舊（julianday 解析不出來的排最後），同時間 rowid 大的在前
-const ORDER = 'ORDER BY julianday(updated_at) DESC, rowid DESC';
+// NULL（解析不出來或空值）明確排最後，再以 rowid 決勝
+const ORDER =
+  'ORDER BY (julianday(updated_at) IS NULL) ASC, julianday(updated_at) DESC, rowid DESC';
 
 // 同一（對象、月份）只留第一列（已依 ORDER 排序）
 function dedupe(rows) {
@@ -91,12 +93,6 @@ function latestFor(raw, targetUserId, period) {
   );
 }
 
-function usersMap(raw) {
-  const m = new Map();
-  for (const u of raw.prepare('SELECT * FROM users').all()) m.set(u.id, u);
-  return m;
-}
-
 // GET /reviews：先去重，再用 canViewReview 過濾
 function listVisible(db, viewer, { period, userId } = {}) {
   const raw = getRawDb(db);
@@ -111,7 +107,7 @@ function listVisible(db, viewer, { period, userId } = {}) {
     params.push(userId);
   }
   sql += ` ${ORDER}`;
-  const users = usersMap(raw);
+  const users = scope.usersMap(raw);
   return dedupe(raw.prepare(sql).all(...params))
     .filter((r) => canViewReview(viewer, users.get(r.target_user_id) || null, r))
     .map(mapRow);
@@ -144,7 +140,7 @@ function listRange(db, viewer, { periodFrom, periodTo, department }) {
       .prepare(`SELECT * FROM performance_reviews WHERE period >= ? AND period <= ? ${ORDER}`)
       .all(periodFrom, periodTo)
   );
-  const users = usersMap(raw);
+  const users = scope.usersMap(raw);
   const depts = scope.loadDepartments(raw);
   const deptName = new Map(depts.map((d) => [d.id, d.name]));
   const sc = scope.resolveScope(viewer, department, depts);
