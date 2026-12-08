@@ -28,6 +28,18 @@ import type {
   DaysResponse,
   ShiftRule,
 } from '../components/attendance/attendanceModel';
+import type {
+  RangeResult,
+  ReportRow,
+  TaskRow,
+  FinanceRow,
+  PerfRow,
+} from '../components/datacenter/dataCenterModel';
+
+// 數據中心的區間查詢：不吞錯誤（失敗就丟出帶後端訊息的錯誤，由畫面顯示並可重試）
+const rangeQuery = (from: string, to: string, department?: string) =>
+  `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` +
+  (department ? `&department=${encodeURIComponent(department)}` : '');
 
 // ============================================================================
 // CONFIGURATION
@@ -248,6 +260,8 @@ const RealApi = {
     delete: (id: string) => request<void>('DELETE', `/departments/${id}`),
   },
   tasks: {
+    getRange: (from: string, to: string, department?: string) =>
+      request<RangeResult<TaskRow>>('GET', `/tasks/range?${rangeQuery(from, to, department)}`),
     getAll: async (): Promise<Task[]> => {
       const response = await request<{ tasks: any[]; pagination?: any }>('GET', '/tasks');
       return (response.tasks || []).map((task: any) => ({
@@ -334,6 +348,8 @@ const RealApi = {
       request<void>('POST', `/announcements/${id}/read`, { userId }),
   },
   reports: {
+    getRange: (from: string, to: string, department?: string) =>
+      request<RangeResult<ReportRow>>('GET', `/reports/range?${rangeQuery(from, to, department)}`),
     getAll: async (): Promise<Report[]> => {
       try {
         const response = await request<{ reports: any[] }>('GET', '/reports');
@@ -402,6 +418,8 @@ const RealApi = {
     },
   },
   finance: {
+    getRange: (from: string, to: string, department?: string) =>
+      request<RangeResult<FinanceRow>>('GET', `/finance/range?${rangeQuery(from, to, department)}`),
     getAll: async (): Promise<FinanceRecord[]> => {
       try {
         const response = await request<{ records: any[] }>('GET', '/finance');
@@ -956,6 +974,12 @@ const RealApi = {
     },
   },
   performance: {
+    getReviewsRange: (periodFrom: string, periodTo: string, department?: string) =>
+      request<RangeResult<PerfRow>>(
+        'GET',
+        `/performance/reviews/range?periodFrom=${encodeURIComponent(periodFrom)}&periodTo=${encodeURIComponent(periodTo)}` +
+          (department ? `&department=${encodeURIComponent(department)}` : '')
+      ),
     getReviews: async (period: string, userId?: string): Promise<PerformanceReview[]> => {
       let endpoint = `/performance/reviews?period=${encodeURIComponent(period)}`;
       if (userId) endpoint += `&userId=${encodeURIComponent(userId)}`;
