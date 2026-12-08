@@ -1,6 +1,7 @@
 const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const FinanceService = require('../../services/financeService');
+const datacenterRange = require('../utils/datacenter-range');
 const router = express.Router();
 
 function dbCall(db, method, ...args) {
@@ -47,6 +48,25 @@ router.get('/', authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('Get finance error:', error);
     res.status(500).json({ error: '\u4f3a\u670d\u5668\u5167\u90e8\u932f\u8aa4' });
+  }
+});
+
+// GET /range?from&to&department - 數據中心用：依營業日（date 字串）區間取公費，最多 2000 筆，只讀
+router.get('/range', authenticateToken, async (req, res) => {
+  try {
+    const { from, to, department } = req.query;
+    const result = datacenterRange.queryFinanceRange(req.db, req.user, {
+      from,
+      to,
+      department: typeof department === 'string' ? department : undefined
+    });
+    res.json(result);
+  } catch (error) {
+    if (error && error.name === 'BizRangeError') {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('Get finance range error:', error);
+    res.status(500).json({ error: '伺服器內部錯誤' });
   }
 });
 

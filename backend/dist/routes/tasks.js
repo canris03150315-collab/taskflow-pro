@@ -8,6 +8,8 @@ const express_1 = __importDefault(require("express"));
 const types_1 = require("../types");
 const logger_1 = require("../utils/logger");
 const auth_1 = require("../middleware/auth");
+const datacenterScope = require("../utils/datacenter-scope");
+const datacenterRange = require("../utils/datacenter-range");
 const router = express_1.default.Router();
 // Helper: hydrate timeline rows by parsing the images JSON column
 function hydrateTimeline(rows) {
@@ -102,18 +104,13 @@ router.get('/', auth_1.authenticateToken, async (req, res) => {
       WHERE 1=1
     `;
         const params = [];
-        // 權限過濾
-        if (currentUser.role === types_1.Role.EMPLOYEE) {
-            // 員工可以看到：1.分配給自己的 2.分配給自己部門的 3.公開任務
-            query += ' AND (t.assigned_to_user_id = ? OR t.assigned_to_department = ? OR (t.assigned_to_user_id IS NULL AND t.assigned_to_department IS NULL))';
-            params.push(currentUser.id, currentUser.department);
+        // 權限過濾（條件抽到 datacenter-scope.taskVisibilityClause，數據中心的 /range 共用；行為與原本逐字相同）
+        // 員工：分配給自己的／自己部門的／公開任務；主管：自己部門的／自己創建的／公開任務；BOSS 和 MANAGER 看全部
+        const visibility = datacenterScope.taskVisibilityClause(currentUser);
+        if (visibility.sql) {
+            query += ' AND ' + visibility.sql;
+            params.push(...visibility.params);
         }
-        else if (currentUser.role === types_1.Role.SUPERVISOR) {
-            // 主管可以看到：1.自己部門的任務 2.自己創建的 3.公開任務
-            query += ' AND (t.target_department = ? OR t.created_by = ? OR (t.assigned_to_user_id IS NULL AND t.assigned_to_department IS NULL AND t.target_department IS NULL))';
-            params.push(currentUser.department, currentUser.id);
-        }
-        // BOSS 和 MANAGER 可以看到所有任務
         // 狀態過濾
         if (status) {
             query += ' AND t.status = ?';
@@ -170,6 +167,25 @@ router.get('/', auth_1.authenticateToken, async (req, res) => {
     }
     catch (error) {
         console.error('獲取任務列表錯誤:', error);
+        res.status(500).json({ error: '伺服器內部錯誤' });
+    }
+});
+// GET /api/tasks/range?from&to&department - 數據中心用（必須註冊在 /:id 之前，否則會被當成任務 id）
+router.get('/range', auth_1.authenticateToken, async (req, res) => {
+    try {
+        const { from, to, department } = req.query;
+        const result = datacenterRange.queryTasksRange(req.db, req.user, {
+            from,
+            to,
+            department: typeof department === 'string' ? department : undefined
+        });
+        res.json(result);
+    }
+    catch (error) {
+        if (error && error.name === 'BizRangeError') {
+            return res.status(400).json({ error: error.message });
+        }
+        console.error('獲取任務區間錯誤:', error);
         res.status(500).json({ error: '伺服器內部錯誤' });
     }
 });

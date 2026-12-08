@@ -81,6 +81,33 @@ function userCondition(scope, viewer, column) {
   return { sql: `${column} IN (SELECT id FROM users WHERE department IN (${ph}))`, params: ids };
 }
 
+// 任務可見範圍（逐字沿用 routes/tasks.js 列表原本的條件；舊端點與數據中心共用，行為不得改變）。
+// 回 { sql, params }：sql 為空字串＝不加條件（BOSS、MANAGER）；否則是一段不含前導 AND 的括號條件，欄位用別名 t.
+//  - EMPLOYEE：指派給自己、指派給自己部門、或沒指派人也沒指派部門
+//  - SUPERVISOR：目標部門是自己部門、自己建立的、或三者皆空
+function taskVisibilityClause(user) {
+  if (user.role === 'EMPLOYEE') {
+    return {
+      sql: '(t.assigned_to_user_id = ? OR t.assigned_to_department = ? OR (t.assigned_to_user_id IS NULL AND t.assigned_to_department IS NULL))',
+      params: [user.id, user.department],
+    };
+  }
+  if (user.role === 'SUPERVISOR') {
+    return {
+      sql: '(t.target_department = ? OR t.created_by = ? OR (t.assigned_to_user_id IS NULL AND t.assigned_to_department IS NULL AND t.target_department IS NULL))',
+      params: [user.department, user.id],
+    };
+  }
+  return { sql: '', params: [] };
+}
+
+// 全部使用者 id → 列（量小，數據中心用它帶出姓名與部門）
+function usersMap(db) {
+  const m = new Map();
+  for (const u of getRawDb(db).prepare('SELECT * FROM users').all()) m.set(u.id, u);
+  return m;
+}
+
 // 單次查詢最多回幾筆。放成可改的設定，讓測試能用小上限驗證 truncated／total。
 const config = { rangeCap: 2000 };
 
@@ -92,4 +119,6 @@ module.exports = {
   resolveScope,
   userInScope,
   userCondition,
+  taskVisibilityClause,
+  usersMap,
 };
