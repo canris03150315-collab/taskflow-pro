@@ -428,30 +428,51 @@ describe('GET /api/tasks/range', () => {
   });
 
   test('已完成／已取消不算逾期；逾期用營業日（deadline 有時區就換算）', async () => {
-    const today = todayTaipei();
-    const yest = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
-    insTask({ id: 'late', deadline: `${yest}T10:00`, status: '進行中' });
-    insTask({ id: 'lateZ', deadline: `${yest}T20:00:00.000Z`, status: '待接取' }); // 台灣是 today
-    insTask({ id: 'done', deadline: `${yest}T10:00`, status: '已完成' });
-    insTask({ id: 'cancelled', deadline: `${yest}T10:00`, status: '已取消' });
-    insTask({ id: 'doneEn', deadline: `${yest}T10:00`, status: 'Completed' });
-    insTask({ id: 'future', deadline: `${today}T23:59`, status: '進行中' });
-    insTask({ id: 'none', status: '進行中' });
-    insTask({ id: 'dateOnlyLate', deadline: yest, status: '進行中' });
-    // 任務建立時間預設在 2026-12-08（營業日），用該日查；逾期以「真實今天」為準
-    const r = await get('tasks', U.boss, D8);
-    const src = Object.fromEntries(r.body.items.map((x) => [x.id, x]));
-    expect(src.late.isOverdue).toBe(true);
-    expect(src.late.deadlineBizDate).toBe(yest);
-    expect(src.lateZ.deadlineBizDate).toBe(today);
-    expect(src.lateZ.isOverdue).toBe(false);
-    expect(src.done.isOverdue).toBe(false);
-    expect(src.cancelled.isOverdue).toBe(false);
-    expect(src.doneEn.isOverdue).toBe(false);
-    expect(src.future.isOverdue).toBe(false);
-    expect(src.none.isOverdue).toBe(false);
-    expect(src.none.deadlineBizDate).toBeNull();
-    expect(src.dateOnlyLate.isOverdue).toBe(true);
+    // 固定「現在」＝台灣 2026-12-08 12:00（只假造 Date），測試結果不受執行時刻影響
+    jest.useFakeTimers({
+      now: new Date('2026-12-08T04:00:00Z'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      const today = todayTaipei();
+      expect(today).toBe('2026-12-08');
+      const yest = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+      insTask({ id: 'late', deadline: `${yest}T10:00`, status: '進行中' });
+      insTask({ id: 'lateZ', deadline: `${yest}T20:00:00.000Z`, status: '待接取' }); // 台灣是 today
+      insTask({ id: 'done', deadline: `${yest}T10:00`, status: '已完成' });
+      insTask({ id: 'cancelled', deadline: `${yest}T10:00`, status: '已取消' });
+      insTask({ id: 'doneEn', deadline: `${yest}T10:00`, status: 'Completed' });
+      insTask({ id: 'future', deadline: `${today}T23:59`, status: '進行中' });
+      insTask({ id: 'none', status: '進行中' });
+      insTask({ id: 'dateOnlyLate', deadline: yest, status: '進行中' });
+      // 任務建立時間預設在 2026-12-08（營業日），用該日查；逾期以「真實今天」為準
+      const r = await get('tasks', U.boss, D8);
+      const src = Object.fromEntries(r.body.items.map((x) => [x.id, x]));
+      expect(src.late.isOverdue).toBe(true);
+      expect(src.late.deadlineBizDate).toBe(yest);
+      expect(src.lateZ.deadlineBizDate).toBe(today);
+      expect(src.lateZ.isOverdue).toBe(false);
+      expect(src.done.isOverdue).toBe(false);
+      expect(src.cancelled.isOverdue).toBe(false);
+      expect(src.doneEn.isOverdue).toBe(false);
+      expect(src.future.isOverdue).toBe(false);
+      expect(src.none.isOverdue).toBe(false);
+      expect(src.none.deadlineBizDate).toBeNull();
+      expect(src.dateOnlyLate.isOverdue).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('ownerName 與部門：負責人優先、其次接手人、再沒有就用目標部門、再用指派部門', async () => {
