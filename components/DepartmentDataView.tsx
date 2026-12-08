@@ -18,6 +18,7 @@ import {
   ExportBundle,
   PERF_PRESETS,
   PerfPresetKey,
+  dcExportLabel,
   dcPresetRange,
   defaultRange,
   monthOf,
@@ -64,14 +65,30 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
 
   // 變動版本號：掛載後 props 的 tasks／financeRecords／reports 再變動才加一（掛載當下不算）。
   // 它們只當變動訊號，不再當資料來源（資料由數據中心自己按需載入）
-  const [dcVersion, setDcVersion] = useState(0);
+  // 每個分頁各一個版本號：任務變動只讓任務分頁失效、公費只讓公費、日誌只讓日誌；績效不受影響
+  const [dcVersions, setDcVersions] = useState<Record<string, number>>({
+    REPORTS: 0,
+    TASKS: 0,
+    FINANCE: 0,
+    PERFORMANCE: 0,
+  });
   const prevSignals = useRef<{ tasks: Task[]; reports: Report[]; fin: FinanceRecord[] } | null>(
     null
   );
   useEffect(() => {
     const p = prevSignals.current;
-    if (p && (p.tasks !== tasks || p.reports !== reports || p.fin !== financeRecords)) {
-      setDcVersion((v) => v + 1);
+    if (p) {
+      const bump: string[] = [];
+      if (p.tasks !== tasks) bump.push('TASKS');
+      if (p.reports !== reports) bump.push('REPORTS');
+      if (p.fin !== financeRecords) bump.push('FINANCE');
+      if (bump.length) {
+        setDcVersions((v) => {
+          const n = { ...v };
+          for (const k of bump) n[k] = (n[k] || 0) + 1;
+          return n;
+        });
+      }
     }
     prevSignals.current = { tasks, reports, fin: financeRecords };
   }, [tasks, reports, financeRecords]);
@@ -267,7 +284,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                   ? exportButtonLabel(attExportInfo.count, attExportInfo.filtered)
                   : '匯出 Excel 報表'
                 : dcExportInfo
-                  ? exportButtonLabel(dcExportInfo.count, dcExportInfo.filtered)
+                  ? dcExportLabel(dcExportInfo.count, dcExportInfo.filtered)
                   : '匯出 Excel 報表'}
             </button>
           )}
@@ -290,7 +307,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                 aria-label="起始月份"
                 data-testid="dc-month-from"
                 onChange={(e) => setPeriodFrom(e.target.value)}
-                className="flex-1 min-h-[44px] px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                className="flex-1 min-w-0 min-h-[44px] px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
               />
               <span className="text-slate-500 self-center">~</span>
               <input
@@ -299,7 +316,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                 aria-label="結束月份"
                 data-testid="dc-month-to"
                 onChange={(e) => setPeriodTo(e.target.value)}
-                className="flex-1 min-h-[44px] px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                className="flex-1 min-w-0 min-h-[44px] px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           </div>
@@ -472,14 +489,31 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
           { id: 'TASKS', label: '任務概況', icon: '📋' },
           { id: 'FINANCE', label: '公費收支', icon: '💰' },
           { id: 'PERFORMANCE', label: '績效考核', icon: '🏆' },
-        ].map((tab) => (
+        ].map((tab, idx, all) => (
           <button
             key={tab.id}
+            id={`dc-tab-btn-${tab.id}`}
             role="tab"
+            type="button"
             aria-selected={activeTab === tab.id}
+            aria-controls="dc-tabpanel"
+            tabIndex={activeTab === tab.id ? 0 : -1}
             data-testid={tab.id === 'ATTENDANCE' ? 'att-tab' : `dc-tab-${tab.id.toLowerCase()}`}
             onClick={() => setActiveTab(tab.id as any)}
-            className={`flex-shrink-0 px-4 md:px-6 py-3 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap border-b-2 ${activeTab === tab.id ? 'border-blue-600 text-blue-600 bg-blue-50/50' : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
+            onKeyDown={(e) => {
+              const k = e.key;
+              if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(k)) return;
+              e.preventDefault();
+              const n =
+                k === 'Home'
+                  ? 0
+                  : k === 'End'
+                    ? all.length - 1
+                    : (idx + (k === 'ArrowRight' ? 1 : -1) + all.length) % all.length;
+              setActiveTab(all[n].id as any);
+              document.getElementById(`dc-tab-btn-${all[n].id}`)?.focus();
+            }}
+            className={`flex-shrink-0 px-4 md:px-6 py-3 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap border-b-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-inset ${activeTab === tab.id ? 'border-blue-600 text-blue-600 bg-blue-50/50' : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
           >
             <span>{tab.icon}</span> {tab.label}
           </button>
@@ -487,7 +521,12 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
       </div>
 
       {/* Content Area */}
-      <div className="bg-white border border-slate-200 rounded-xl shadow-sm min-h-[400px]">
+      <div
+        id="dc-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`dc-tab-btn-${activeTab}`}
+        className="bg-white border border-slate-200 rounded-xl shadow-sm min-h-[400px]"
+      >
         {activeTab === 'ATTENDANCE' && (
           <AttendanceSection
             currentUser={currentUser}
@@ -512,7 +551,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             periodTo={periodTo}
             department={filterDept}
             deptName={deptLabel}
-            version={dcVersion}
+            version={dcVersions[activeTab] || 0}
             onWiden={(r) => {
               if ('from' in r) {
                 setStartDate(r.from);
