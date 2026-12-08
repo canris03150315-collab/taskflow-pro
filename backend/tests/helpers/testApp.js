@@ -44,6 +44,36 @@ async function createTestApp(opts = {}) {
     }
   }
 
+  // 數據中心／績效：正式站由 knex migration 建立的表與欄位，測試庫補上以貼近正式站
+  // （欄位照 migrations/20260417000000_initial_schema_baseline.js 的 performance_reviews）
+  for (const sql of [
+    'ALTER TABLE departments ADD COLUMN parent_department_id TEXT',
+    `CREATE TABLE IF NOT EXISTS performance_reviews (
+      id TEXT PRIMARY KEY,
+      target_user_id TEXT NOT NULL,
+      period TEXT NOT NULL,
+      reviewer_id TEXT,
+      updated_at DATETIME,
+      task_completion_rate REAL DEFAULT 0,
+      sop_completion_rate REAL DEFAULT 0,
+      attendance_rate REAL DEFAULT 0,
+      rating_work_attitude INTEGER DEFAULT 0,
+      rating_professionalism INTEGER DEFAULT 0,
+      rating_teamwork INTEGER DEFAULT 0,
+      manager_comment TEXT DEFAULT '',
+      total_score REAL DEFAULT 0,
+      grade TEXT DEFAULT 'C',
+      status TEXT DEFAULT 'DRAFT',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+  ]) {
+    try {
+      db.db.prepare(sql).run();
+    } catch (e) {
+      /* 已存在 */
+    }
+  }
+
   // 可注入的假 wsServer；預設 null（與既有測試行為相同）
   let injectedWs = null;
   const setWsServer = (ws) => {
