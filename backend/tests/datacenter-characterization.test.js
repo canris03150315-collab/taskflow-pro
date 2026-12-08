@@ -1,11 +1,11 @@
 /**
- * 特性測試（計畫第 5 節、第 6 節步驟 1）：把舊端點 GET /api/reports、GET /api/tasks、GET /api/finance
+ * 特性測試（計畫第 5 節、第 6 節步驟 1）：把舊端點 GET /api/work-logs、GET /api/tasks、GET /api/finance
  * 現在的回應釘住。之後抽共用函式（任務可見範圍）時，這些斷言必須維持全綠。
  * 只用本機暫存資料庫。
  */
 const { createTestApp } = require('./helpers/testApp');
 const { taskRoutes } = require('../dist/routes/tasks');
-const { reportRoutes } = require('../dist/routes/reports');
+const workLogsRoutes = require('../dist/routes/work-logs'); // 與 server.js 相同：整個模組就是 router
 const { financeRoutes } = require('../dist/routes/finance');
 
 let t;
@@ -15,10 +15,18 @@ beforeAll(async () => {
   t = await createTestApp({
     mount: (app) => {
       app.use('/api/tasks', taskRoutes);
-      app.use('/api/reports', reportRoutes);
+      app.use('/api/work-logs', workLogsRoutes);
       app.use('/api/finance', financeRoutes);
     },
   });
+});
+beforeAll(() => {
+  // images 欄位只存在於正式站的 knex migration；測試環境補上
+  try {
+    t.db.db.prepare('ALTER TABLE work_logs ADD COLUMN images TEXT').run();
+  } catch (e) {
+    /* 已存在 */
+  }
 });
 afterAll(async () => {
   await t.close();
@@ -48,10 +56,12 @@ function insTask(o) {
       o.is_archived ? 1 : 0
     );
 }
-function insReport(id, user, createdAt, content = { revenue: 1 }) {
+function insLog(id, user, date, deptId, created) {
   t.db.db
-    .prepare('INSERT INTO reports (id,type,user_id,created_at,content) VALUES (?,?,?,?,?)')
-    .run(id, 'DAILY', user.id, createdAt, JSON.stringify(content));
+    .prepare(
+      'INSERT INTO work_logs (id,user_id,department_id,date,today_tasks,tomorrow_tasks,notes,created_at,updated_at,images) VALUES (?,?,?,?,?,?,?,?,?,?)'
+    )
+    .run(id, user.id, deptId, date, '今天', '明天', null, created, created, null);
 }
 function insFin(o) {
   t.db.db
@@ -78,7 +88,7 @@ function insFin(o) {
 }
 
 beforeEach(async () => {
-  for (const tb of ['tasks', 'task_timeline', 'reports', 'finance_records', 'users'])
+  for (const tb of ['tasks', 'task_timeline', 'work_logs', 'finance_records', 'users'])
     t.db.db.prepare(`DELETE FROM ${tb}`).run();
   U = {
     boss: await t.makeUser({ role: 'BOSS', department: 'Management' }),
@@ -214,41 +224,6 @@ describe('GET /api/tasks 特性', () => {
   });
 });
 
-describe('GET /api/reports 特性', () => {
-  test('員工只看自己的；其他角色看全部；各取最新 50 筆；content 解析、userId／createdAt 映射', async () => {
-    insReport('r-emp', U.empA, '2026-12-01T00:00:00.000Z', { a: 1 });
-    insReport('r-oth', U.empB, '2026-12-02T00:00:00.000Z');
-    insReport('r-bad', U.empB, '2026-12-03T00:00:00.000Z', null);
-    t.db.db.prepare("UPDATE reports SET content = '{壞掉' WHERE id = 'r-bad'").run();
-    const emp = await t.api('GET', '/api/reports', U.empA.token);
-    expect(emp.status).toBe(200);
-    expect(Object.keys(emp.body)).toEqual(['reports']);
-    expect(ids(emp.body.reports)).toEqual(['r-emp']);
-    expect(emp.body.reports[0]).toMatchObject({
-      userId: U.empA.id,
-      createdAt: '2026-12-01T00:00:00.000Z',
-      content: { a: 1 },
-    });
-    for (const u of [U.supA, U.mgr, U.boss]) {
-      const r = await t.api('GET', '/api/reports', u.token);
-      expect(ids(r.body.reports)).toEqual(['r-bad', 'r-oth', 'r-emp']);
-    }
-    const bad = (await t.api('GET', '/api/reports', U.boss.token)).body.reports[0];
-    expect(bad.content).toEqual({});
-  });
-
-  test('超過 50 筆只回最新 50 筆', async () => {
-    for (let i = 0; i < 55; i++) {
-      const day = String(1 + Math.floor(i / 24)).padStart(2, '0');
-      const hh = String(i % 24).padStart(2, '0');
-      insReport(`r${i}`, U.empA, `2026-11-${day}T${hh}:00:00.000Z`);
-    }
-    const r = await t.api('GET', '/api/reports', U.boss.token);
-    expect(r.body.reports).toHaveLength(50);
-    expect(r.body.reports[0].id).toBe('r54');
-  });
-});
-
 describe('GET /api/finance 特性', () => {
   beforeEach(() => {
     insFin({
@@ -343,5 +318,48 @@ describe('GET /api/finance 特性', () => {
       ownerId: U.empB.id,
       departmentId: 'B',
     });
+  });
+});
+
+// 數據中心加 /range 之後，既有 GET /api/work-logs 的行為不得改變
+describe('GET /api/work-logs 特性', () => {
+  const list = async (u, q = '') => (await t.api('GET', `/api/work-logs${q}`, u.token)).body.logs;
+
+  test('BOSS／MANAGER 看全部（可用 departmentId 篩，不含子部門）；SUPERVISOR 只有自己部門；EMPLOYEE 只有自己；日期由新到舊', async () => {
+    insLog('a', U.empA, '2026-12-01', 'A', '2026-12-01T01:00:00.000Z');
+    insLog('sA', U.supA, '2026-12-03', 'A', '2026-12-03T01:00:00.000Z');
+    insLog('b', U.empB, '2026-12-02', 'B', '2026-12-02T01:00:00.000Z');
+    expect(ids(await list(U.boss))).toEqual(['sA', 'b', 'a']);
+    expect(ids(await list(U.mgr, '?departmentId=B'))).toEqual(['b']);
+    expect(ids(await list(U.supA, '?departmentId=B'))).toEqual(['sA', 'a']);
+    expect(ids(await list(U.empA))).toEqual(['a']);
+    expect(ids(await list(U.boss, '?startDate=2026-12-02&endDate=2026-12-03'))).toEqual([
+      'sA',
+      'b',
+    ]);
+  });
+
+  test('回應形狀：logs＋pagination（沒帶 pageSize 時為 null）；每筆帶 images 與駝峰欄位', async () => {
+    insLog('a', U.empA, '2026-12-01', 'A', '2026-12-01T01:00:00.000Z');
+    const r = await t.api('GET', '/api/work-logs', U.boss.token);
+    expect(Object.keys(r.body).sort()).toEqual(['logs', 'pagination']);
+    expect(r.body.pagination).toBeNull();
+    expect(Object.keys(r.body.logs[0]).sort()).toEqual(
+      [
+        'createdAt',
+        'date',
+        'departmentId',
+        'departmentName',
+        'id',
+        'images',
+        'notes',
+        'todayTasks',
+        'tomorrowTasks',
+        'updatedAt',
+        'userId',
+        'userName',
+      ].sort()
+    );
+    expect(r.body.logs[0].images).toEqual({ today: [], tomorrow: [], notes: [] });
   });
 });

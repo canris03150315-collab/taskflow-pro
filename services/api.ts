@@ -30,7 +30,7 @@ import type {
 } from '../components/attendance/attendanceModel';
 import type {
   RangeResult,
-  ReportRow,
+  WorkLogRow,
   TaskRow,
   FinanceRow,
   PerfRow,
@@ -348,8 +348,6 @@ const RealApi = {
       request<void>('POST', `/announcements/${id}/read`, { userId }),
   },
   reports: {
-    getRange: (from: string, to: string, department?: string) =>
-      request<RangeResult<ReportRow>>('GET', `/reports/range?${rangeQuery(from, to, department)}`),
     getAll: async (): Promise<Report[]> => {
       try {
         const response = await request<{ reports: any[] }>('GET', '/reports');
@@ -1100,6 +1098,12 @@ const RealApi = {
       request<any>('PUT', `/schedules/rules/${departmentId}`, rules),
   },
   workLogs: {
+    /** 數據中心「工作報表」：依營業日區間取工作日誌（不吞錯誤，讓畫面顯示失敗與重試） */
+    getRange: (from: string, to: string, department?: string) =>
+      request<RangeResult<WorkLogRow>>(
+        'GET',
+        `/work-logs/range?${rangeQuery(from, to, department)}`
+      ),
     getAll: async (params?: any): Promise<any> => {
       try {
         const query = params ? '?' + new URLSearchParams(params).toString() : '';

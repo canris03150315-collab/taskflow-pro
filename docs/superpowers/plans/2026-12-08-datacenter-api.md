@@ -1,18 +1,22 @@
 # 部門數據中心：後端區間端點回應欄位（給前端階段用）
 
-日期：2026-12-08　分支：`feat/datacenter-upgrade`　實作：`backend/dist/utils/datacenter-range.js`、`performance-store.js`
+日期：2026-12-08　分支：`feat/datacenter-upgrade`　實作：`backend/dist/utils/datacenter-range.js`、`performance-store.js`、`backend/dist/routes/work-logs.js`
 
 共通：四支都要 `Authorization: Bearer`，未登入 401；參數錯誤 400（`{ error: 中文訊息 }`）；全部只讀。
 回應一律 `{ items, total, truncated }`：`total` 是同條件的總筆數、`items` 最多 2000 筆（新到舊）、`truncated = total > items.length`。
-報表與任務另帶 `unparsedCount`（同樣可見範圍下，時間格式認不得而未列入的筆數）。
+任務另帶 `unparsedCount`（同樣可見範圍下，時間格式認不得而未列入的筆數）。工作日誌的日期是純日期字串，沒有這個問題，不帶。
+**工作報表分頁接的是工作日誌 `/api/work-logs/range`。舊的 `/api/reports/range` 已移除：舊報表功能 2026-06-02（e016cc9）就已從 `server.js` 拿掉路由、migration 也刪了表。**
 `department` 參數：BOSS／MANAGER 省略或 `ALL`＝全公司，指定部門＝含所有子部門；SUPERVISOR 與 EMPLOYEE 一律被忽略（主管＝自己部門精確，員工＝自己）。不存在的部門回空。
 日期區間：`from`、`to` 為 `YYYY-MM-DD`（營業日，UTC+8），含頭尾，真實日期、from ≤ to、最長 366 天。績效用 `periodFrom`、`periodTo`（`YYYY-MM`，含頭尾，最長 24 個月）。
 姓名與部門由後端帶出，前端不必查 `users`（員工打 `/users` 是 403）。
 
-## GET /api/reports/range?from&to&department
+## GET /api/work-logs/range?from&to&department
 
-每列：`id`、`type`、`userId`、`userName`（已刪除的使用者為 null）、`departmentId`、`departmentName`（使用者目前的部門）、`userIsActive`（已刪除視為 false）、`createdAt`（原字串）、`bizDate`（營業日；認不得為 null）、`updatedAt`、`content`（已解析成物件，壞掉給 `{}`）、`aiSummary`、`aiMood`、`managerFeedback`、`reviewedBy`。
-額外：`unparsedCount`。
+註冊在 `routes/work-logs.js`，掛在 `/api/work-logs`（`server.js` 有掛）；沒有 `GET /:id`，不會被參數路由接走。條件是 `wl.date >= from AND wl.date <= to`（`work_logs.date` 是營業日字串 `YYYY-MM-DD`，直接比字串）。
+可見範圍：BOSS／MANAGER 看全公司，指定部門時用 `wl.department_id` 屬於該部門**子樹**；SUPERVISOR＝`wl.department_id` 等於自己部門；EMPLOYEE＝自己的（`department` 參數忽略）。部門看的是「寫日誌當時存的 `department_id`」，不是使用者現在的部門。
+排序：`date` 新到舊，同日 `created_at` 新到舊。
+每列：`id`、`userId`、`userName`（已刪除的使用者為 null）、`userIsActive`（已刪除視為 false）、`departmentId`、`departmentName`、`date`、`todayTasks`、`tomorrowTasks`、`notes`（沒有給空字串）、`imageCount`（三個區塊的附圖張數相加；不回圖片內容）、`createdAt`、`updatedAt`。
+不帶 `unparsedCount`。既有 `GET /api/work-logs` 完全不變。
 
 ## GET /api/tasks/range?from&to&department
 

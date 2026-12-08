@@ -315,7 +315,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                 aria-label="起始日期"
                 data-testid={isAtt ? 'att-date-from' : 'dc-date-from'}
                 onChange={(e) => setStartDate(e.target.value)}
-                className={`flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 ${isAtt ? '' : 'min-h-[44px]'}`}
+                className={`flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 ${isAtt ? '' : 'min-h-[44px] min-w-0'}`}
               />
               <span className="text-slate-500 self-center">~</span>
               <input
@@ -324,7 +324,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                 aria-label="結束日期"
                 data-testid={isAtt ? 'att-date-to' : 'dc-date-to'}
                 onChange={(e) => setEndDate(e.target.value)}
-                className={`flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 ${isAtt ? '' : 'min-h-[44px]'}`}
+                className={`flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 ${isAtt ? '' : 'min-h-[44px] min-w-0'}`}
               />
             </div>
           </div>
@@ -417,7 +417,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
         )}
 
         <div
-          className={`w-full h-px bg-slate-200 md:w-px md:h-6 ${hideDates ? 'hidden' : ''}`}
+          className={`w-full h-px bg-slate-200 md:w-px md:h-6 ${hideDates ? 'hidden' : ''} ${isAtt ? '' : 'md:hidden'}`}
         ></div>
 
         <div
@@ -432,7 +432,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
               aria-label="部門"
               data-testid={isAtt ? 'att-dept-filter' : 'dc-dept-filter'}
               onChange={(e) => setFilterDept(e.target.value)}
-              className={`w-full sm:w-auto px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 ${isAtt ? '' : 'min-h-[44px]'}`}
+              className={`w-full sm:w-auto px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 ${isAtt ? '' : 'min-h-[44px] min-w-0'}`}
             >
               <option value="ALL">🏢 全公司</option>
               {flatDepts.map((d) => (
@@ -468,7 +468,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
       >
         {[
           { id: 'ATTENDANCE', label: '出勤打卡', icon: '⏰' },
-          { id: 'REPORTS', label: '工作報表', icon: '📝' },
+          { id: 'REPORTS', label: '工作報表中心', icon: '📝' },
           { id: 'TASKS', label: '任務概況', icon: '📋' },
           { id: 'FINANCE', label: '公費收支', icon: '💰' },
           { id: 'PERFORMANCE', label: '績效考核', icon: '🏆' },

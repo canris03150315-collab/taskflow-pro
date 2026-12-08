@@ -198,3 +198,56 @@ test('P5. 舊紀錄的評核人是空值時，不算「上級寫的」：主管�
   expect(after.length).toBe(1);
   expect(after[0].reviewer_id).toBe(sup.id);
 });
+
+const openPerformance = async (page: any) => {
+  const nav = page.getByRole('button', { name: /績效考核/ }).first();
+  await nav.click();
+  await expect(page.getByText('考核月份:')).toBeVisible();
+};
+const cardOf = (page: any, name: string) =>
+  page.locator('div.bg-white.p-6').filter({ has: page.getByText(name, { exact: true }) });
+
+test('P6. 績效頁面：主管新增考核、同畫面再修改一次，資料庫仍只有一列', async ({ page }) => {
+  const dept = await createDept();
+  const sup = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管' });
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  await uiLogin(page, sup);
+  await openPerformance(page);
+
+  const card = cardOf(page, emp.name);
+  await card.getByRole('button', { name: '開始評核' }).click();
+  await page.getByPlaceholder('請輸入評語...').fill('第一次評語');
+  await page.getByRole('button', { name: '完成並發布' }).click();
+  await expect(page.getByText('考核已儲存')).toBeVisible();
+  await expect.poll(() => reviewsOf(emp.id).length).toBe(1);
+  const firstId = reviewsOf(emp.id)[0].id;
+
+  // 不重新整理，同一個畫面直接再修改
+  await cardOf(page, emp.name).getByRole('button', { name: '修改' }).click();
+  await page.getByPlaceholder('請輸入評語...').fill('第二次評語');
+  await page.getByRole('button', { name: '完成並發布' }).click();
+  await expect.poll(() => reviewsOf(emp.id)[0]?.manager_comment).toBe('第二次評語');
+  const after = reviewsOf(emp.id);
+  expect(after.length).toBe(1);
+  expect(after[0].id).toBe(firstId);
+  expect(after[0].reviewer_id).toBe(sup.id);
+});
+
+test('P7. 績效頁面：主管對同部門另一位主管沒有評核或修改的按鈕', async ({ page }) => {
+  const dept = await createDept();
+  const sup = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管甲' });
+  const sup2 = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管乙' });
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  insertReviewRow({
+    target_user_id: sup2.id,
+    period: twMonth(0),
+    reviewer_id: sup.id,
+    updated_at: new Date().toISOString(),
+  });
+  await uiLogin(page, sup);
+  await openPerformance(page);
+  await expect(cardOf(page, emp.name).getByRole('button', { name: '開始評核' })).toBeVisible();
+  const other = cardOf(page, sup2.name);
+  await expect(other).toBeVisible();
+  await expect(other.getByRole('button')).toHaveCount(0); // 已有考核也沒有「修改」
+});

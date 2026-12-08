@@ -489,38 +489,80 @@ export async function createChildDept(parentId: string) {
   return d;
 }
 
-/** 直接寫一筆報表（API 建不出指定時間與格式）。 */
-export function insertReportRow(row: {
+/** 直接寫一筆工作日誌（API 建不出指定日期；images 只用來讓「附圖張數」有值）。 */
+export function insertWorkLogRow(row: {
   user_id: string;
-  created_at: string;
-  content?: Record<string, unknown>;
+  department_id: string;
+  date?: string;
+  today?: string;
+  tomorrow?: string;
+  notes?: string;
+  imageCount?: number;
+  created_at?: string;
 }): string {
-  const id = `rep-e2e-${uid()}`;
+  const id = `wl-e2e-${uid()}`;
+  const date = row.date ?? twToday();
+  const at = row.created_at ?? new Date().toISOString();
+  const images =
+    row.imageCount && row.imageCount > 0
+      ? JSON.stringify({
+          today: Array.from({ length: row.imageCount }, (_, i) => ({
+            hash: `h${i}`,
+            filename: `f${i}.png`,
+          })),
+          tomorrow: [],
+          notes: [],
+        })
+      : null;
   withDb((db) =>
     db
-      .prepare('INSERT INTO reports (id, type, user_id, created_at, content) VALUES (?,?,?,?,?)')
-      .run(id, 'DAILY', row.user_id, row.created_at, JSON.stringify(row.content ?? {}))
+      .prepare(
+        'INSERT INTO work_logs (id,user_id,department_id,date,today_tasks,tomorrow_tasks,notes,created_at,updated_at,images) VALUES (?,?,?,?,?,?,?,?,?,?)'
+      )
+      .run(
+        id,
+        row.user_id,
+        row.department_id,
+        date,
+        row.today ?? '今日工作',
+        row.tomorrow ?? '明日計畫',
+        row.notes ?? null,
+        at,
+        at,
+        images
+      )
   );
   return id;
 }
 
-/** 大量寫報表（一個交易）；回 id 清單。 */
-export function insertReportRows(
+/** 大量寫工作日誌（一個交易）；回 id 清單。 */
+export function insertWorkLogRows(
   user_id: string,
+  department_id: string,
   n: number,
-  isoAt: (i: number) => string,
-  content: (i: number) => Record<string, unknown> = () => ({})
+  isoAt: (i: number) => string
 ): string[] {
   const ids: string[] = [];
+  const date = twToday();
   withDb((db) => {
     const st = db.prepare(
-      'INSERT INTO reports (id, type, user_id, created_at, content) VALUES (?,?,?,?,?)'
+      'INSERT INTO work_logs (id,user_id,department_id,date,today_tasks,tomorrow_tasks,notes,created_at,updated_at,images) VALUES (?,?,?,?,?,?,?,?,?,NULL)'
     );
     db.transaction(() => {
       for (let i = 0; i < n; i++) {
-        const id = `rep-e2e-${uid()}`;
+        const id = `wl-e2e-${uid()}`;
         ids.push(id);
-        st.run(id, 'DAILY', user_id, isoAt(i), JSON.stringify(content(i)));
+        st.run(
+          id,
+          user_id,
+          department_id,
+          date,
+          `第${i}筆今日工作`,
+          '明日計畫',
+          null,
+          isoAt(i),
+          isoAt(i)
+        );
       }
     })();
   });
@@ -528,7 +570,7 @@ export function insertReportRows(
 }
 
 export function deleteRowsByIds(
-  table: 'reports' | 'tasks' | 'finance_records' | 'performance_reviews',
+  table: 'work_logs' | 'tasks' | 'finance_records' | 'performance_reviews',
   ids: string[]
 ) {
   withDb((db) => {

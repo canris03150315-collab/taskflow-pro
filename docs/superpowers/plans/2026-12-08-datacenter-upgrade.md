@@ -6,7 +6,7 @@
 
 v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 列入「發現」），與第二輪 B5、I13–I15、M15–M24。
 
-清單對照（老闆看到的編號 → 本計畫章節）：甲1 績效權限 → 3.1；甲2 公費全公司與子部門 → 3.2 公費、3.3；甲3 報表進頁為空 → 4.1（數據中心自己按需載入）；甲4 報表與任務 50 筆上限 → 3.2；甲5 台灣時間 → 3.2、4.2；乙1 載入失敗與起迄顛倒 → 4.1、4.2；乙2 快選、骨架、空狀態 → 4.2；乙3 績效月份 → 4.2；乙4 摘要 → 4.4；乙5 手機與中文標籤 → 4.2、4.3；乙6 匯出 → 4.5。
+清單對照（老闆看到的編號 → 本計畫章節）：甲1 績效權限 → 3.1；甲2 公費全公司與子部門 → 3.2 公費、3.3；甲3 工作報表進頁為空 → 4.1（數據中心自己按需載入）；甲4 工作報表與任務 50 筆上限 → 3.2；甲5 台灣時間 → 3.2、4.2；乙1 載入失敗與起迄顛倒 → 4.1、4.2；乙2 快選、骨架、空狀態 → 4.2；乙3 績效月份 → 4.2；乙4 摘要 → 4.4；乙5 手機與中文標籤 → 4.2、4.3；乙6 匯出 → 4.5。
 
 出勤分頁（`components/attendance/`、`AttendanceWidget`、`backend/dist/routes/attendance.js`、`backend/dist/utils/attendance-*.js`、`backend/tests/attendance-*.test.js`）昨天剛上線，本案**一個字都不改**。唯一例外見 4.2「共用框架對出勤的影響」。
 
@@ -16,15 +16,15 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 
 做：`components/DepartmentDataView.tsx` 的工作報表、任務概況、公費收支、績效考核四個分頁與共用框架；支撐它們的新後端端點；績效 API 權限；`components/PerformanceView.tsx` 的**最小修改**（只為了配合新權限，見 3.1 末）。
 
-不做：圖表與趨勢；新增前端路由或拆頁；無限捲動；換圖示套件；即時重算績效比率；資料庫欄位或索引變更（**零 schema 變更**）；`App.tsx` 初次載入清單（不加 `reports.getAll`，理由見 6.1）；`PerformanceView.v2.tsx`（沒有掛載）；既有端點 `GET /api/reports`、`GET /api/tasks`、`GET /api/finance` 的行為。
+不做：圖表與趨勢；新增前端路由或拆頁；無限捲動；換圖示套件；即時重算績效比率；資料庫欄位或索引變更（**零 schema 變更**）；`App.tsx` 初次載入清單（不加任何初次載入，理由見 6.1）；`PerformanceView.v2.tsx`（沒有掛載）；既有端點 `GET /api/work-logs`、`GET /api/tasks`、`GET /api/finance` 的行為。
 
 ## 2. 既有事實與陷阱（實作前必讀；皆經反對者開檔查證）
 
 - 後端以 `backend/dist/*.js` 為原始碼（CommonJS）。`database-v2.js` 的 `runAsync`（`:506-508`）不 return 也不 await、`logAction`（`:524`）沒有 await：寫入錯誤會變成 unhandledRejection，`index.js:248` 會 `process.exit(1)`。**本案所有寫入一律同步**（原生連線 `db.db || db` → `prepare().run()`），照 `backend/dist/utils/attendance-store.js` 的作法；禁止用 `db.logAction`、`runAsync`。
 - 時間字串有三套規則，不可混用：
-  - `tasks.created_at`、`reports.created_at`：可能是 `…Z`、`…+08:00`、或 `YYYY-MM-DD HH:MM:SS`（空格、**沒有時區＝UTC**）。SQL 一律用 `julianday(欄位) >= julianday(?) AND julianday(欄位) < julianday(?)`，不得用字串比較。
+  - `tasks.created_at`：可能是 `…Z`、`…+08:00`、或 `YYYY-MM-DD HH:MM:SS`（空格、**沒有時區＝UTC**）。SQL 一律用 `julianday(欄位) >= julianday(?) AND julianday(欄位) < julianday(?)`，不得用字串比較。
   - `finance_records.date`：`YYYY-MM-DD` 的營業日字串，**直接比字串** `date >= ? AND date <= ?`。
-  - 出勤的「沒有時區＝+8」是出勤自己的規則，**不得**拿 `attendanceModel.parseStored` 來解讀任務或報表的時間。
+  - 出勤的「沒有時區＝+8」是出勤自己的規則，**不得**拿 `attendanceModel.parseStored` 來解讀任務的時間。
 - 營業時區固定 UTC+8；正式站容器時區 UTC；瀏覽器時區不保證是台灣。任何「今天」「某日起訖」不得用 `getHours`、`toLocale*`、`getTimezoneOffset`、`toISOString().slice(0,10)`。
 - `req.user` 是驗證時從資料庫撈出的整列（`middleware/auth.js:25-45`），`role`、`department` 是最新值。
 - 員工打 `/users` 會 403，前端拿到的 `users` 是**空陣列**（`api.ts:184-189`）。所以前端不能靠 `users` 查姓名與部門，必須由後端在回應裡帶出。
@@ -111,16 +111,16 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 
 新檔 `backend/dist/utils/biz-range.js`：
 - `parseBizRange(from, to)`：驗 `YYYY-MM-DD` 且為真實日期、from ≤ to、最長 366 天。回 `{ from, to, fromUtc, toUtcExclusive }`，後兩者是 UTC+8 當日 00:00 與迄日隔天 00:00 換成的 `…Z` 字串（供 `julianday()` 用）。錯誤丟帶中文訊息的例外，路由轉成 400。
-- `bizDateOfStamp(s)`：把 `tasks`／`reports` 的時間字串轉成營業日 `YYYY-MM-DD`。**用正規表示式自己拆**，只接受 `julianday()` 也認得的格式：`YYYY-MM-DD`、`YYYY-MM-DD[ T]HH:MM[:SS[.fff]]`，後面可接 `Z` 或 `±HH:MM`；沒有時區一律當 UTC（自己補 `Z` 後再算，**禁止把沒有時區的字串直接丟給 `Date.parse`／`new Date`**，那會照機器時區解讀）。其他格式（`+0800`、斜線日期、數字、空字串）回 null。這個函式要有「在不同 `TZ` 環境變數的子行程下結果相同」的測試。
-- 解析不出來的列：SQL 的 `julianday()` 對它們回 NULL，會被區間條件排除。報表與任務的區間端點另外回 `unparsedCount`（同樣的可見範圍下 `julianday(created_at) IS NULL` 的筆數），大於 0 時畫面在摘要列旁顯示「另有 N 筆時間格式無法辨識，未列入」。
+- `bizDateOfStamp(s)`：把 `tasks` 的時間字串轉成營業日 `YYYY-MM-DD`。**用正規表示式自己拆**，只接受 `julianday()` 也認得的格式：`YYYY-MM-DD`、`YYYY-MM-DD[ T]HH:MM[:SS[.fff]]`，後面可接 `Z` 或 `±HH:MM`；沒有時區一律當 UTC（自己補 `Z` 後再算，**禁止把沒有時區的字串直接丟給 `Date.parse`／`new Date`**，那會照機器時區解讀）。其他格式（`+0800`、斜線日期、數字、空字串）回 null。這個函式要有「在不同 `TZ` 環境變數的子行程下結果相同」的測試。
+- 解析不出來的列：SQL 的 `julianday()` 對它們回 NULL，會被區間條件排除。任務的區間端點另外回 `unparsedCount`（同樣的可見範圍下 `julianday(created_at) IS NULL` 的筆數），大於 0 時畫面在摘要列旁顯示「另有 N 筆時間格式無法辨識，未列入」。
 - `bizDateOfDeadline(s)`：有時區就換算成營業日；只有日期就原樣；沒有時區的 `YYYY-MM-DDTHH:mm` 取它的日期部分（使用者輸入的牆上時間）；其餘 null。
 - 「今天」重用 `utils/leave-policy.js` 的 `todayTaipei`。
 
 `RANGE_CAP = 2000`。回應一律 `{ items, total, truncated }`：`total` 用同條件的 `COUNT(*)`，`items` 取最新的 2000 筆，`truncated = total > items.length`。欄位用駝峰，並由後端直接帶出姓名與部門，前端不必再查 `users`：
 
-- `GET /api/reports/range?from&to&department`
-  - 條件：`julianday(created_at)` 落在區間；`user_id` 在 3.0 的人集合內。
-  - 每列：`id`、`type`、`userId`、`userName`、`departmentId`、`departmentName`、`userIsActive`、`createdAt`、`bizDate`、`content`（JSON 解析，失敗給 `{}`）、其餘既有欄位照 `reports.js:66-71` 的對應。
+- `GET /api/work-logs/range?from&to&department`（寫在 `routes/work-logs.js`；工作報表分頁的資料來源）
+  - 條件：`wl.date` 落在區間（營業日字串直接比）；可見範圍沿用 `GET /api/work-logs` 現行規則（BOSS／MANAGER 全公司、指定部門含子部門；SUPERVISOR＝自己部門；EMPLOYEE＝自己）。
+  - 每列：`id`、`userId`、`userName`、`userIsActive`、`departmentId`、`departmentName`、`date`、`todayTasks`、`tomorrowTasks`、`notes`、`imageCount`、`createdAt`、`updatedAt`；不回圖片內容。
 - `GET /api/tasks/range?from&to&department`（**註冊在 `:177` 的 `/:id` 之前**）
   - 條件：`julianday(created_at)` 落在區間；3.0 的任務規則；**包含已封存**。
   - **不載入 timeline**（不得照抄舊端點逐筆查詢的迴圈）。
@@ -133,10 +133,9 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 
 ### 3.3 不改但列入最終回報的發現
 
-- `GET /api/reports` 對主管回全公司最新 50 筆（`reports.js:53-61`）；`users.js:27-29` 對主管回全公司名單。
+- **舊報表功能已於 2026-06-02 移除**（e016cc9 把 `/api/reports` 從 `server.js` 拿掉、migration `20260429120100_backup_and_drop_old_reports.js` 刪了表）。`App.tsx` 的 `reports` 狀態、`api.reports.*`、儀表板吃 `reports` 的區塊都是死碼（這次不清，列入回報）。工作報表分頁改接工作日誌 `/api/work-logs/range`；取代舊報表的是工作日誌，`App.tsx` 的 `ReportView`（選單「工作報表中心」）用的就是它。
+- `users.js:27-29` 對主管回全公司名單。
 - 公費 POST 預設日期用 UTC 日期（`finance.js:81`）。
-- 報表 POST 不廣播 WebSocket 事件（`reports.js:116-129`）；前端全專案找不到呼叫 `api.reports.create` 的地方（報表由誰寫入未確認）。
-- 儀表板（`App.tsx:2091-2101` 的 `DashboardView`）吃的 `reports` 只有收到 WebSocket 事件才有資料。
 - 正式站 `performance_reviews` 是否已有重複列（未查；本案的去重規則不論有無都正確）。
 
 ## 4. 前端
@@ -154,10 +153,10 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
   - 顯示名稱：`userName` 為 null → 「已刪除的使用者」；`isActive` 為 false → 名字後加「（已停用）」。
   - 數字欄位一律 `Number()`，`NaN` 當 0。
 - `components/datacenter/useDataCenterData.ts`：輸入「分頁、區間或月份、部門、變動版本號」；只抓目前分頁；回 `{ status: 'loading' | 'error' | 'ready', items, total, truncated, errorMessage, reload }`；用遞增序號丟棄過期回應；區間不合法（起 > 迄）時不查並回 `rangeError`；以「分頁＋條件＋版本號」為快取鍵，同鍵不重抓，`reload()` 強制重抓。**只快取成功的結果**（失敗不快取，切走再切回來會重試）；快取只活在 `DepartmentDataView` 掛載期間。
-  - 變動版本號：`DepartmentDataView` 用 `useRef` 記住 props `tasks`、`financeRecords`、`reports` 的參考，**掛載後**它們再變動才把版本號加一（掛載當下不算，避免進頁就抓兩次）。報表沒有 WebSocket 更新，所以畫面上要有「重新整理」鈕（呼叫 `reload`）。
+  - 變動版本號：`DepartmentDataView` 用 `useRef` 記住 props `tasks`、`financeRecords`、`reports` 的參考，**掛載後**它們再變動才把版本號加一（掛載當下不算，避免進頁就抓兩次）。工作日誌沒有 WebSocket 更新，所以畫面上要有「重新整理」鈕（呼叫 `reload`）。
 - `components/datacenter/SummaryStrip.tsx`、`DataStates.tsx`（骨架 `role="status"`、錯誤 `role="alert"`＋重試鈕、空狀態：顯示目前條件＋一顆放寬條件的快選鈕）、`DataTable.tsx`（吃欄位定義；桌面表格與手機卡片**擇一渲染**，用 `matchMedia('(min-width: 768px)')` 的小 hook；每次 100 列＋「顯示更多（還有 N 列）」；切分頁或換條件重設；長文字欄可點開展開）。
-- `services/api.ts` 新增 `reports.getRange`、`tasks.getRange`、`finance.getRange`、`performance.getReviewsRange`，四個都回 `{ items, total, truncated }`、**不吞錯誤**（失敗就丟出帶後端訊息的錯誤）。既有函式不動。
-- `DepartmentDataView.tsx` 瘦身成：頁首、篩選列、分頁列、接上出勤分頁（原樣）、接上四個新分頁。props 介面不變（`App.tsx:2205` 不用改）；`reports`、`tasks`、`financeRecords` 只當變動訊號，不再當資料來源；`users` 只用於出勤既有邏輯。
+- `services/api.ts` 新增 `workLogs.getRange`、`tasks.getRange`、`finance.getRange`、`performance.getReviewsRange`，四個都回 `{ items, total, truncated }`、**不吞錯誤**（失敗就丟出帶後端訊息的錯誤）。既有函式不動。
+- `DepartmentDataView.tsx` 瘦身成：頁首、篩選列、分頁列、接上出勤分頁（原樣）、接上四個新分頁。props 介面不變（`App.tsx:2205` 不用改）；`reports`（死碼，仍收著）、`tasks`、`financeRecords` 只當變動訊號，不再當資料來源；`users` 只用於出勤既有邏輯。
 - **不改 `App.tsx`。**
 
 ### 4.2 共用框架（甲5、乙1、乙2、乙3、乙5 的框架部分）
@@ -179,7 +178,7 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 
 以現有畫面與匯出欄位的聯集為準；手機卡片顯示全部欄位；長文字（備註、主管評語、任務說明）可點開展開。
 
-- 工作報表：日期（`bizDate`）、姓名、部門、類型、充值、提現、淨入、註冊、首充、LINE 導入、備註等現有匯出欄位。先讀現行 `DepartmentDataView.tsx:183-231` 與 `:509-530` 確認 `content` 內的欄位名。
+- 工作報表（工作日誌）：日期、姓名、部門、今日工作、明日計畫、備註、附圖（N 張，0 顯示「—」）。三個長文字欄位桌面最多顯示兩行、可點開；手機可展開。分頁名稱與選單一致，叫「工作報表中心」。
 - 任務概況：建立日、標題、負責人、部門、優先級（中文籤）、狀態（中文籤）、期限、逾期籤、進度（條＋百分比數字）、是否封存。
 - 公費收支：日期、類型（收入／支出）、金額、類別、說明、歸屬（部門公費／個人：姓名）、部門、狀態（已入帳／待確認，文字＋色塊）。
 - 績效考核：月份、姓名、部門、三項比率、三項評分、總分、評級（色塊）、狀態（已發布／草稿）、評核人、主管評語。
@@ -188,7 +187,7 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 
 數字一律由**目前已載入、且套用了摘要卡篩選之前**的同一份資料算出；點摘要卡＝篩選表格（再點一次取消）；被截斷時摘要列旁標「僅含前 2000 筆」。
 
-- 工作報表：筆數、充值合計、提現合計、淨入合計（加總資料存的值，不重算）。不可點。
+- 工作報表：篇數、填寫人數（不重複的人）、有附圖的篇數、平均每人篇數（一位小數）。只有「有附圖」可點。
 - 任務概況：總數、進行中、已完成、逾期、完成率（已完成 ÷（總數 − 已取消），分母為 0 顯示「—」）。前四張可點。狀態歸類用中英兩套對照；歸不進去的算「其他」並顯示出來。
 - 公費收支：「已入帳」一組（收入、支出、淨額）與「待確認」一組（收入、支出、筆數）。**待確認不併入已入帳。**「已入帳」「待確認」可點。
 - 績效考核：人數、平均分（一位小數；沒有資料顯示「—」）、S＋A 人數、C＋D 人數、草稿數。後三張可點。
@@ -200,7 +199,7 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 ## 5. 測試
 
 測試基礎建設（先做）：
-- `backend/tests/helpers/testApp.js`：補建 `performance_reviews` 表（欄位照 `backend/migrations/20260417000000_initial_schema_baseline.js:445`）與 `departments.parent_department_id`；確認 `finance_records`、`reports`、`tasks` 在測試庫的欄位足夠，不夠就在這裡補（只動測試輔助，不動 `database-v2.js`）。
+- `backend/tests/helpers/testApp.js`：補建 `performance_reviews` 表（欄位照 `backend/migrations/20260417000000_initial_schema_baseline.js:445`）與 `departments.parent_department_id`；確認 `finance_records`、`work_logs`、`tasks` 在測試庫的欄位足夠，不夠就在這裡補（只動測試輔助，不動 `database-v2.js`）。
 - 新增 `backend/tests/helpers/loadTs.js`：把一個 `.ts` 檔轉譯後執行，遇到相對路徑的 `require` 且對應 `.ts` 存在就遞迴轉譯（帶快取）。**只給新測試用，不改 `attendance-model.test.js`。**
 
 jest：
@@ -208,13 +207,14 @@ jest：
 - 績效路由：各角色讀寫矩陣；**用現行前端的送法**（帶 `rev-123` 這種資料庫沒有的 id）新增成功、同畫面再存一次**不產生第二列**；拿別人的 id 改成自己的 target → 400；偽造 `totalScore`、`grade` 被忽略；既有重複列時 GET 只回最新一列、POST 更新最新一列；員工 GET 只拿到自己已發布的；稽核有寫入。
 - `biz-range`：台灣 00:30 與 23:30 的資料落在正確營業日（`Z`、`+08:00`、空格三種格式各測）；月底、閏年、不存在的日期、from>to、超過 366 天。
 - 三支區間路由：角色與部門矩陣、部門子樹、子樹循環不當機、`truncated` 與 `total`（用小上限注入或插入超過上限的資料）、`GET /api/tasks/range` 不被 `/:id` 接走、只指派給部門的任務在全公司與該部門都出現、公費全公司含部門公費、`CONFIRMED` 與 `COMPLETED` 都是 `settled`、回應帶姓名與部門（員工身分也有）。
-- 特性測試：`GET /api/reports`、`GET /api/tasks`、`GET /api/finance` 改動前後回應相同。
+- 特性測試：`GET /api/work-logs`、`GET /api/tasks`、`GET /api/finance` 改動前後回應相同。
+- `backend/tests/datacenter-server-mount.test.js` 直接讀 `dist/server.js` 與 `services/api.ts`，斷言前端會打的每個路徑前綴都真的被 `app.use` 掛上，且 `/api/reports` 不在其中（這次就是因為測試手動掛路由才沒抓到）。
 - `dataCenterModel`（用 `loadTs`）：標籤兩套值、摘要口徑（含字串數字與 null）、欄位定義與匯出表頭一致、合計列等於摘要、月份工具、快選、預設區間在各瀏覽器時區下相同（子行程帶 `TZ` 環境變數，作法照 `backend/tests/helpers/attendance-calc-tz-probe.js`）。
 
 e2e（`tests/e2e-leave/tests/datacenter-*.spec.ts`；`playwright.config.ts` 的 `testMatch` 加 `datacenter`）：
 - 老闆預設全公司看得到部門公費，摘要數字與表格相符。
 - 重新整理頁面後直接進工作報表分頁，有資料。
-- 區間內超過 50 筆的報表與任務全部看得到（顯示更多）。
+- 區間內超過 50 筆的工作日誌與任務全部看得到（顯示更多）。
 - 海外瀏覽器：`newCtx({ timezoneId: 'America/Los_Angeles' })` **並用 `page.clock.setFixedTime` 固定在台灣凌晨 02:00**，預設區間的迄日是台灣的今天。固定時鐘只影響瀏覽器、不影響伺服器，所以這條**只斷言日期欄的值**，不斷言伺服器回的資料列。
 - 公費歸屬：老闆替 D 部門員工記一筆個人款，D 部門主管在數據中心看得到；老闆選自己的部門時看不到這筆。
 - 績效繞道：先造出同人同月兩列（舊列評核人是主管、新列評核人是老闆），主管帶舊列的 id 送 POST → 403，兩列都沒被改。
@@ -241,9 +241,9 @@ e2e（`tests/e2e-leave/tests/datacenter-*.spec.ts`；`playwright.config.ts` 的 
 
 每步一個以上 conventional commit、每步跑相關測試；不 push、不部署。
 
-### 6.1 為什麼不在 `App.tsx` 初次載入補報表
+### 6.1 為什麼不在 `App.tsx` 初次載入補資料
 
-補了以後，主管一開頁就會拿到全公司最新 50 筆報表（`GET /api/reports` 對主管不分部門），並顯示在儀表板。這會擴大 3.3 第一條的曝光面，屬於要老闆另外決定的事。數據中心改成自己按需載入後，「工作報表分頁進來是空的」已經解決。
+數據中心改成自己按需載入後，「工作報表分頁進來是空的」已經解決，不需要動 `App.tsx`。舊報表功能（`/api/reports`）已於 2026-06-02 移除，`App.tsx` 裡的 `reports` 相關程式是死碼，清掉屬於要老闆另外決定的事。
 
 ## 7. 預設假設（老闆可改）
 
@@ -256,7 +256,7 @@ e2e（`tests/e2e-leave/tests/datacenter-*.spec.ts`；`playwright.config.ts` 的 
 7. 公費「待確認」不併入合計，分開顯示；「已入帳」＝已確認的款項。
 8. 任務完成率的分母不含已取消。
 9. 單次查詢最多回 2000 筆、日期區間最長 366 天、績效最長 24 個月，超過會明確提示。
-10. 報表淨入直接加總資料存的值，不重算。
+10. 工作報表的「平均每人篇數」＝篇數 ÷ 不重複填寫人數，取一位小數；沒有填寫人顯示「—」。匯出的合計列算「匯出的那些列」（＝目前篩選後的列），第一格寫「合計（N 筆）」；畫面摘要卡被點選時數字不變（仍是篩選前）。任務卡片「未完成」＝待接取＋已指派＋進行中（逾期是它的子集，另一張卡）。
 11. 同一人同一月若有多筆考核，只認最後更新的那一筆；舊的不刪。
 
 ## 8. 行為改變清單（上線後使用者會感受到的）
@@ -265,7 +265,7 @@ e2e（`tests/e2e-leave/tests/datacenter-*.spec.ts`；`playwright.config.ts` 的 
 - 績效總分與評級改由後端算；績效頁存檔後顯示的是後端算的結果。
 - 績效頁：主管對同部門其他主管不再有編輯鈕；經理開始有編輯鈕；同一人同一月重複存檔不再多出一列。
 - 公費收支選「全公司」會出現部門公費（原本看不到）；狀態「已確認」的款項會正確顯示成已入帳（原本一律顯示待確認）。
-- 報表、任務在數據中心不再只有最新 50 筆；任務包含已封存；老闆、經理看全公司時，沒有指派到人的任務會出現。主管、員工在數據中心看得到的任務範圍與任務頁相同（不放寬也不收緊）。
+- 工作報表（工作日誌）、任務在數據中心不再只有最新 50 筆；任務包含已封存；老闆、經理看全公司時，沒有指派到人的任務會出現。主管、員工在數據中心看得到的任務範圍與任務頁相同（不放寬也不收緊）。
 - 老闆、經理選上層部門會包含子部門。
 - 績效分頁改成選月份，可跨月。
 - 預設日期改以台灣的今天為準（含出勤明細的預設區間）。

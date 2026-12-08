@@ -85,12 +85,15 @@ describe('標籤：中英兩套值、未知值原樣顯示不留白', () => {
 
 const rep = (o) => ({
   id: 'r',
-  type: 'DAILY',
+  userId: 'u1',
   userName: 'A',
   departmentName: 'D',
   userIsActive: true,
-  bizDate: '2026-12-08',
-  content: {},
+  date: '2026-12-08',
+  todayTasks: '做了甲',
+  tomorrowTasks: '要做乙',
+  notes: '',
+  imageCount: 0,
   ...o,
 });
 const task = (o) => ({
@@ -133,19 +136,37 @@ const perf = (o) => ({
 const card = (cards, id) => cards.find((c) => c.id === id);
 
 describe('摘要口徑', () => {
-  test('報表：加總資料存的值（字串數字、null、壞值當 0），淨入不重算', () => {
+  test('工作日誌：篇數、不重複填寫人數、有附圖篇數、平均每人篇數（一位小數）；只有「有附圖」可點', () => {
     const items = [
-      rep({ content: { depositAmount: 1000, withdrawalAmount: 300, netIncome: 700 } }),
-      rep({ content: { depositAmount: '500', withdrawalAmount: null, netIncome: '999' } }), // 淨入存的是 999 就用 999
-      rep({ content: { depositAmount: 'abc', netIncome: undefined } }),
-      rep({ content: {} }),
+      rep({ id: '1', userId: 'u1', imageCount: 2 }),
+      rep({ id: '2', userId: 'u1', imageCount: 0 }),
+      rep({ id: '3', userId: 'u2', imageCount: null }),
+      rep({ id: '4', userId: 'u3', imageCount: 1 }),
     ];
     const c = M.summaryCards('REPORTS', items);
-    expect(card(c, 'count').value).toBe('4 筆');
-    expect(card(c, 'deposit').value).toBe('$1,500');
-    expect(card(c, 'withdrawal').value).toBe('$300');
-    expect(card(c, 'net').value).toBe('$1,699');
-    expect(c.every((x) => !x.clickable)).toBe(true);
+    expect(card(c, 'count').value).toBe('4 篇');
+    expect(card(c, 'writers').value).toBe('3 人');
+    expect(card(c, 'withImg').value).toBe('2 篇');
+    expect(card(c, 'avg').value).toBe('1.3'); // 4 ÷ 3 = 1.33
+    expect(c.map((x) => x.clickable)).toEqual([false, false, true, false]);
+    expect(M.matchesCard('REPORTS', items[0], 'withImg')).toBe(true);
+    expect(M.matchesCard('REPORTS', items[2], 'withImg')).toBe(false);
+    // 沒有資料：平均是「—」，不出現 NaN
+    expect(card(M.summaryCards('REPORTS', []), 'avg').value).toBe('—');
+    expect(card(M.summaryCards('REPORTS', []), 'count').value).toBe('0 篇');
+  });
+  test('工作日誌：沒有 userId 的（已刪除的人）以姓名算人，不會全部合成一個人', () => {
+    const t = M.reportTotals([rep({ userId: undefined, userName: null }), rep({ userId: 'u9' })]);
+    expect(t.writers).toBe(2);
+  });
+  test('任務卡片標題叫「未完成」（待接取＋已指派＋進行中；逾期是它的子集，另一張卡）', () => {
+    const c = M.summaryCards('TASKS', [
+      task({ status: '待接取' }),
+      task({ status: '進行中', isOverdue: true }),
+    ]);
+    expect(card(c, 'active').label).toBe('未完成');
+    expect(card(c, 'active').value).toBe('2 件');
+    expect(card(c, 'overdue').value).toBe('1 件');
   });
   test('任務：中英兩套歸類、逾期、完成率分母不含已取消、歸不進去的算其他', () => {
     const items = [
@@ -221,10 +242,7 @@ describe('摘要口徑', () => {
 
 describe('欄位定義、匯出表頭與合計', () => {
   const samples = {
-    REPORTS: [
-      rep({ content: { depositAmount: 1000, withdrawalAmount: 200, netIncome: 800, notes: '好' } }),
-      rep({ userName: null }),
-    ],
+    REPORTS: [rep({ imageCount: 3, notes: '好' }), rep({ userName: null, userId: 'u2' })],
     TASKS: [
       task({
         status: 'In Progress',
@@ -301,9 +319,21 @@ describe('欄位定義、匯出表頭與合計', () => {
     });
     const t = M.reportTotals(samples.REPORTS);
     expect(r.totals).toHaveLength(1);
-    expect(r.totals[0][0]).toBe('合計');
-    expect(r.totals[0][r.headers.indexOf('充值')]).toBe(t.deposit);
-    expect(r.totals[0][r.headers.indexOf('淨入')]).toBe(t.net);
+    expect(r.totals[0][0]).toBe('合計（2 筆）');
+    expect(r.totals[0][r.headers.indexOf('姓名')]).toBe(`共 ${t.count} 篇、${t.writers} 人`);
+    expect(r.totals[0].slice(3).every((x) => x === '')).toBe(true); // 合計列只放篇數與填寫人數
+    // 合計算的是「匯出的那些列」（目前篩選後）：只匯出 1 列就是 1 筆，不是畫面摘要的 2 筆
+    const one = M.buildExport('REPORTS', [samples.REPORTS[0]], {
+      deptName: 'X',
+      from: 'a',
+      to: 'b',
+      truncated: false,
+      total: 2,
+    });
+    expect(one.totals[0][0]).toBe('合計（1 筆）');
+    expect(M.summaryCards('REPORTS', samples.REPORTS).find((x) => x.id === 'count').value).toBe(
+      '2 篇'
+    );
     const f = M.buildExport('FINANCE', samples.FINANCE, {
       deptName: 'X',
       from: 'a',
@@ -312,11 +342,11 @@ describe('欄位定義、匯出表頭與合計', () => {
       total: 2,
     });
     expect(f.totals).toHaveLength(2);
-    expect(f.totals[0][0]).toBe('已入帳合計');
+    expect(f.totals[0][0]).toBe('已入帳合計（1 筆）');
     expect(f.totals[0][f.headers.indexOf('金額')]).toBe(
       M.financeTotals(samples.FINANCE).settled.net
     );
-    expect(f.totals[1][0]).toBe('待確認合計');
+    expect(f.totals[1][0]).toBe('待確認合計（1 筆）');
     const p = M.buildExport('PERFORMANCE', samples.PERFORMANCE, {
       deptName: 'X',
       from: 'a',
@@ -334,7 +364,7 @@ describe('欄位定義、匯出表頭與合計', () => {
       truncated: true,
       total: 2500,
     });
-    expect(b.filename).toBe('A_B_部_工作報表_2026-12-01_2026-12-08.xlsx');
+    expect(b.filename).toBe('A_B_部_工作報表中心_2026-12-01_2026-12-08.xlsx');
     expect(b.truncatedNote).toMatch(/2500/);
     expect(
       M.buildExport('REPORTS', [], {

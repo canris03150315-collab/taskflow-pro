@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const { authenticateToken } = require('../middleware/auth');
-const datacenterRange = require('../utils/datacenter-range');
 
 // dbCall adapter for compatibility
 async function dbCall(db, method, query, params = []) {
@@ -74,25 +73,6 @@ router.get('/', authenticateToken, async (req, res) => {
     res.json({ reports: results });
   } catch (error) {
     console.error('GET /reports error:', error);
-    res.status(500).json({ error: '伺服器內部錯誤' });
-  }
-});
-
-// GET /range?from&to&department - 數據中心用：依營業日（UTC+8）區間取報表，最多 2000 筆，只讀
-router.get('/range', authenticateToken, async (req, res) => {
-  try {
-    const { from, to, department } = req.query;
-    const result = datacenterRange.queryReportsRange(req.db, req.user, {
-      from,
-      to,
-      department: typeof department === 'string' ? department : undefined
-    });
-    res.json(result);
-  } catch (error) {
-    if (error && error.name === 'BizRangeError') {
-      return res.status(400).json({ error: error.message });
-    }
-    console.error('GET /reports/range error:', error);
     res.status(500).json({ error: '伺服器內部錯誤' });
   }
 });

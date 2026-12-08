@@ -22,7 +22,7 @@ export const MAX_MONTHS = 24;
 export type DcTab = 'REPORTS' | 'TASKS' | 'FINANCE' | 'PERFORMANCE';
 
 export const TAB_LABEL: Record<DcTab, string> = {
-  REPORTS: '工作報表',
+  REPORTS: '工作報表中心',
   TASKS: '任務概況',
   FINANCE: '公費收支',
   PERFORMANCE: '績效考核',
@@ -39,16 +39,20 @@ export interface RangeResult<T> {
   unparsedCount?: number;
 }
 
-export interface ReportRow {
+export interface WorkLogRow {
   id: string;
-  type?: string;
   userId?: string;
   userName: string | null;
-  departmentName: string | null;
   userIsActive?: boolean;
+  departmentId?: string | null;
+  departmentName: string | null;
+  date: string | null;
+  todayTasks?: string | null;
+  tomorrowTasks?: string | null;
+  notes?: string | null;
+  imageCount?: number | null;
   createdAt?: string;
-  bizDate: string | null;
-  content: Record<string, unknown>;
+  updatedAt?: string | null;
 }
 
 export interface TaskRow {
@@ -219,10 +223,6 @@ export function financeTypeLabel(t: unknown): string {
   return text(t);
 }
 
-export function reportTypeLabel(t: unknown): string {
-  return t === 'DAILY' ? '日報' : text(t);
-}
-
 // ---------------------------------------------------------------------------
 // 日期與月份：快選、預設區間、驗證
 // ---------------------------------------------------------------------------
@@ -336,57 +336,20 @@ export function cellText<T>(c: Column<T>, r: T): string {
   return out === '' ? DASH : out;
 }
 
-const contentNum = (r: ReportRow, k: string) => num(r.content?.[k]);
-
-export const REPORT_COLUMNS: Column<ReportRow>[] = [
-  { key: 'date', title: '日期', get: (r) => text(r.bizDate) },
+export const REPORT_COLUMNS: Column<WorkLogRow>[] = [
+  { key: 'date', title: '日期', get: (r) => text(r.date) },
   { key: 'name', title: '姓名', get: (r) => displayName(r.userName, r.userIsActive) },
   { key: 'dept', title: '部門', get: (r) => text(r.departmentName) },
-  { key: 'type', title: '類型', get: (r) => reportTypeLabel(r.type) },
+  { key: 'today', title: '今日工作', get: (r) => text(r.todayTasks), long: true },
+  { key: 'tomorrow', title: '明日計畫', get: (r) => text(r.tomorrowTasks), long: true },
+  { key: 'notes', title: '備註', get: (r) => text(r.notes), long: true },
   {
-    key: 'deposit',
-    title: '充值',
-    get: (r) => contentNum(r, 'depositAmount'),
-    fmt: (v) => fmtNum(v),
+    key: 'images',
+    title: '附圖',
+    get: (r) => num(r.imageCount),
+    fmt: (v) => (num(v) > 0 ? `${fmtNum(v)} 張` : DASH),
     align: 'right',
   },
-  {
-    key: 'withdrawal',
-    title: '提現',
-    get: (r) => contentNum(r, 'withdrawalAmount'),
-    fmt: (v) => fmtNum(v),
-    align: 'right',
-  },
-  {
-    key: 'net',
-    title: '淨入',
-    get: (r) => contentNum(r, 'netIncome'),
-    fmt: (v) => fmtNum(v),
-    align: 'right',
-    signed: true,
-  },
-  {
-    key: 'reg',
-    title: '註冊',
-    get: (r) => contentNum(r, 'registrations'),
-    fmt: (v) => fmtNum(v),
-    align: 'right',
-  },
-  {
-    key: 'first',
-    title: '首充',
-    get: (r) => contentNum(r, 'firstDeposits'),
-    fmt: (v) => fmtNum(v),
-    align: 'right',
-  },
-  {
-    key: 'line',
-    title: 'LINE 導入',
-    get: (r) => contentNum(r, 'lineLeads'),
-    fmt: (v) => fmtNum(v),
-    align: 'right',
-  },
-  { key: 'notes', title: '備註', get: (r) => text(r.content?.notes), long: true },
 ];
 
 const isDoneGroup = (r: TaskRow) => taskStatus(r.status).group === 'done';
@@ -559,25 +522,29 @@ export interface SummaryCard {
 
 export interface ReportTotals {
   count: number;
-  deposit: number;
-  withdrawal: number;
-  net: number;
+  writers: number; // 不重複的填寫人
+  withImages: number;
+  avgPerWriter: number | null; // 一位小數；沒有填寫人為 null
 }
-export function reportTotals(items: ReportRow[]): ReportTotals {
-  let deposit = 0;
-  let withdrawal = 0;
-  let net = 0;
+export function reportTotals(items: WorkLogRow[]): ReportTotals {
+  const people = new Set<string>();
+  let withImages = 0;
   for (const r of items) {
-    deposit += contentNum(r, 'depositAmount');
-    withdrawal += contentNum(r, 'withdrawalAmount');
-    net += contentNum(r, 'netIncome'); // 加總資料存的值，不重算
+    people.add(r.userId ? String(r.userId) : `name:${r.userName ?? ''}`);
+    if (num(r.imageCount) > 0) withImages += 1;
   }
-  return { count: items.length, deposit, withdrawal, net };
+  const writers = people.size;
+  return {
+    count: items.length,
+    writers,
+    withImages,
+    avgPerWriter: writers ? Math.round((items.length / writers) * 10) / 10 : null,
+  };
 }
 
 export interface TaskTotals {
   total: number;
-  active: number; // 進行中（含待接取、已指派）
+  active: number; // 未完成（待接取、已指派、進行中）
   done: number;
   overdue: number;
   cancelled: number;
@@ -661,30 +628,31 @@ export function summaryCards(tab: DcTab, items: any[]): SummaryCard[] {
     return [
       {
         id: 'count',
-        label: '報表筆數',
-        value: `${fmtNum(t.count)} 筆`,
+        label: '篇數',
+        value: `${fmtNum(t.count)} 篇`,
         tone: 'text-slate-700',
         clickable: false,
       },
       {
-        id: 'deposit',
-        label: '充值合計',
-        value: fmtMoney(t.deposit),
+        id: 'writers',
+        label: '填寫人數',
+        value: `${fmtNum(t.writers)} 人`,
         tone: 'text-slate-700',
         clickable: false,
       },
       {
-        id: 'withdrawal',
-        label: '提現合計',
-        value: fmtMoney(t.withdrawal),
-        tone: 'text-orange-700',
-        clickable: false,
+        id: 'withImg',
+        label: '有附圖',
+        value: `${fmtNum(t.withImages)} 篇`,
+        tone: 'text-blue-700',
+        clickable: true,
+        count: t.withImages,
       },
       {
-        id: 'net',
-        label: '淨入合計',
-        value: fmtMoney(t.net),
-        tone: t.net >= 0 ? 'text-emerald-700' : 'text-red-700',
+        id: 'avg',
+        label: '平均每人篇數',
+        value: t.avgPerWriter === null ? DASH : t.avgPerWriter.toFixed(1),
+        tone: 'text-emerald-700',
         clickable: false,
       },
     ];
@@ -706,7 +674,7 @@ export function summaryCards(tab: DcTab, items: any[]): SummaryCard[] {
       },
       {
         id: 'active',
-        label: '進行中',
+        label: '未完成',
         value: `${fmtNum(t.active)} 件`,
         tone: 'text-amber-700',
         clickable: true,
@@ -816,6 +784,10 @@ export function summaryCards(tab: DcTab, items: any[]): SummaryCard[] {
 /** 摘要卡篩選：這一列屬不屬於被點的那張卡 */
 export function matchesCard(tab: DcTab, row: any, cardId: string | null): boolean {
   if (cardId === null) return true;
+  if (tab === 'REPORTS') {
+    if (cardId === 'withImg') return num(row.imageCount) > 0;
+    return true;
+  }
   if (tab === 'TASKS') {
     const g = taskStatus(row.status).group;
     if (cardId === 'total') return true;
@@ -872,29 +844,27 @@ function totalsRows(tab: DcTab, items: any[], cols: Column<any>[]): (string | nu
     if (i >= 0) rows[rows.length - 1][i] = v;
   };
   const rows: (string | number)[][] = [];
+  const n = items.length;
   if (tab === 'REPORTS') {
     const t = reportTotals(items);
     rows.push(blank());
-    rows[0][0] = '合計';
-    at(rows, 'name', `共 ${t.count} 筆`);
-    at(rows, 'deposit', t.deposit);
-    at(rows, 'withdrawal', t.withdrawal);
-    at(rows, 'net', t.net);
+    rows[0][0] = `合計（${n} 筆）`;
+    at(rows, 'name', `共 ${t.count} 篇、${t.writers} 人`);
   } else if (tab === 'TASKS') {
     const t = taskTotals(items);
     rows.push(blank());
-    rows[0][0] = '合計';
-    at(rows, 'title', `共 ${t.total} 件；進行中 ${t.active}、已完成 ${t.done}、逾期 ${t.overdue}`);
+    rows[0][0] = `合計（${n} 筆）`;
+    at(rows, 'title', `共 ${t.total} 件；未完成 ${t.active}、已完成 ${t.done}、逾期 ${t.overdue}`);
     at(rows, 'progress', t.completionRate === null ? DASH : `完成率 ${t.completionRate}%`);
   } else if (tab === 'FINANCE') {
     const t = financeTotals(items);
     const a = blank();
-    a[0] = '已入帳合計';
+    a[0] = `已入帳合計（${t.settled.count} 筆）`;
     rows.push(a);
     at(rows, 'desc', `收入 ${fmtNum(t.settled.income)}、支出 ${fmtNum(t.settled.expense)}（淨額）`);
     at(rows, 'amount', t.settled.net);
     const b = blank();
-    b[0] = '待確認合計';
+    b[0] = `待確認合計（${t.pending.count} 筆）`;
     rows.push(b);
     at(
       rows,
@@ -904,7 +874,7 @@ function totalsRows(tab: DcTab, items: any[], cols: Column<any>[]): (string | nu
   } else {
     const t = perfTotals(items);
     rows.push(blank());
-    rows[0][0] = '合計';
+    rows[0][0] = `合計（${n} 筆）`;
     at(rows, 'name', `共 ${t.count} 人`);
     at(rows, 'score', t.avg === null ? DASH : t.avg);
     at(rows, 'comment', `平均分；S＋A ${t.high} 人、C＋D ${t.low} 人、草稿 ${t.draft} 份`);

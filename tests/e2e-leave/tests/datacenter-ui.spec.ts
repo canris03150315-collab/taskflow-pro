@@ -8,12 +8,13 @@ import {
   uiLogin,
   openDataCenter,
   openDcTab,
-  insertReportRow,
+  insertWorkLogRow,
   insertTaskRow,
   insertFinanceRow,
   insertReviewRow,
   noHorizontalScroll,
   twToday,
+  twDayOffset,
   twMonth,
 } from './helpers';
 
@@ -26,13 +27,17 @@ const SHOTS =
   process.env.DC_SHOTS ||
   'C:/Users/canri/AppData/Local/Temp/claude/080dd12c10567be6/7093e938-e9e1-4df0-82e4-03b125f0d05b/scratchpad/datacenter/shots';
 fs.mkdirSync(SHOTS, { recursive: true });
-const shot = (page: any, name: string) =>
-  page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
+const shot = async (page: any, name: string) => {
+  // 桌面版內容在 App 的捲動區裡，fullPage 截不到；把視窗拉高才看得到整個表格
+  const vp = page.viewportSize();
+  if (vp && vp.width >= 768) await page.setViewportSize({ width: 1280, height: 1500 });
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
+};
 
 const MOBILE = { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } as const;
 const TABS = ['reports', 'tasks', 'finance', 'performance'] as const;
 const RANGE_URL: Record<(typeof TABS)[number], string> = {
-  reports: '**/api/reports/range*',
+  reports: '**/api/work-logs/range*',
   tasks: '**/api/tasks/range*',
   finance: '**/api/finance/range*',
   performance: '**/api/performance/reviews/range*',
@@ -42,16 +47,13 @@ const LONG =
 
 async function seed(deptId: string, bossLike: { id: string }, empId: string) {
   const today = twToday();
-  insertReportRow({
+  insertWorkLogRow({
     user_id: empId,
-    created_at: new Date().toISOString(),
-    content: {
-      depositAmount: 12000,
-      withdrawalAmount: 3000,
-      netIncome: 9000,
-      lineNew: 5,
-      notes: LONG,
-    },
+    department_id: deptId,
+    today: LONG,
+    tomorrow: LONG,
+    notes: LONG,
+    imageCount: 2,
   });
   insertTaskRow({
     created_by: bossLike.id,
@@ -159,6 +161,7 @@ for (const [label, ctxOpts, prefix] of [
       await expect(page.getByTestId('dc-empty')).toBeVisible();
       await expect(page.getByTestId('dc-empty-widen')).toBeVisible();
       await noHorizontalScroll(page);
+      await page.getByTestId('dc-empty').scrollIntoViewIfNeeded();
       await shot(page, `${prefix}-${tab}-empty`);
 
       // 載入失敗：換成有資料的部門，但這支查詢被擋成 500
@@ -175,6 +178,7 @@ for (const [label, ctxOpts, prefix] of [
       await expect(page.getByTestId('dc-load-error')).toBeVisible();
       await expect(page.getByTestId('dc-retry')).toBeVisible();
       await noHorizontalScroll(page);
+      await page.getByTestId('dc-load-error').scrollIntoViewIfNeeded();
       await shot(page, `${prefix}-${tab}-error`);
       await page.unroute(RANGE_URL[tab]);
       await page.getByTestId('dc-retry').click();
@@ -265,4 +269,65 @@ test('U5. 匯出：欄位標題與畫面一致、中文標籤、有合計列、�
   await page.getByTestId('dc-dept-filter').selectOption(emptyDept.id);
   await expect(page.getByTestId('dc-empty')).toBeVisible();
   await expect(page.getByTestId('dc-export')).toBeDisabled();
+});
+
+test('U6. 匯出的合計列算「匯出的那些列」：點了「有附圖」卡之後匯出只剩那幾列，合計寫明筆數，摘要數字不變', async ({
+  page,
+}) => {
+  const dept = await createDept();
+  const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  const emp2 = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工二' });
+  insertWorkLogRow({ user_id: emp.id, department_id: dept.id, imageCount: 1, today: LONG });
+  insertWorkLogRow({ user_id: emp2.id, department_id: dept.id, imageCount: 3 });
+  insertWorkLogRow({ user_id: emp2.id, department_id: dept.id, date: twDayOffset(-1) });
+
+  await page.route('**/cdn.sheetjs.com/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/javascript', body: '' })
+  );
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__xlsx = { aoa: null, file: null };
+    w.XLSX = {
+      utils: {
+        aoa_to_sheet: (aoa: any[][]) => {
+          w.__xlsx.aoa = aoa;
+          return {};
+        },
+        json_to_sheet: () => ({}),
+        book_new: () => ({}),
+        book_append_sheet: () => undefined,
+      },
+      writeFile: (_wb: any, name: string) => {
+        w.__xlsx.file = name;
+      },
+    };
+  });
+  await uiLogin(page, mgr);
+  await openDataCenter(page);
+  await openDcTab(page, 'reports');
+  await page.getByTestId('dc-dept-filter').selectOption(dept.id);
+  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('3 篇');
+  await expect(page.getByTestId('dc-sum-writers-value')).toHaveText('2 人');
+  await expect(page.getByTestId('dc-sum-withImg-value')).toHaveText('2 篇');
+  await expect(page.getByTestId('dc-sum-avg-value')).toHaveText('1.5');
+
+  // 不篩選：匯出 3 列，合計寫 3 筆；長文字完整輸出
+  await page.getByTestId('dc-export').click();
+  let x = await page.evaluate(() => (window as any).__xlsx);
+  expect(x.aoa.length).toBe(1 + 3 + 1); // 表頭＋資料＋合計
+  expect(x.aoa[x.aoa.length - 1][0]).toBe('合計（3 筆）');
+  expect(JSON.stringify(x.aoa)).toContain(LONG);
+  expect(x.aoa[0]).toEqual(['日期', '姓名', '部門', '今日工作', '明日計畫', '備註', '附圖']);
+
+  // 點「有附圖」：畫面只剩 2 列、匯出只有那 2 列；摘要數字維持篩選前
+  await page.getByTestId('dc-sum-withImg').click();
+  await expect(page.locator('[data-testid^="dc-row-"]')).toHaveCount(2);
+  await expect(page.getByTestId('dc-export')).toHaveText('匯出篩選後 2 列');
+  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('3 篇');
+  await page.getByTestId('dc-export').click();
+  x = await page.evaluate(() => (window as any).__xlsx);
+  expect(x.aoa.length).toBe(1 + 2 + 1);
+  expect(x.aoa[x.aoa.length - 1][0]).toBe('合計（2 筆）');
+  expect(x.aoa[x.aoa.length - 1][1]).toBe('共 2 篇、2 人');
 });

@@ -7,8 +7,8 @@ import {
   submitLogin,
   openDataCenter,
   openDcTab,
-  insertReportRow,
-  insertReportRows,
+  insertWorkLogRow,
+  insertWorkLogRows,
   insertTaskRow,
   insertTaskRows,
   insertFinanceRow,
@@ -86,10 +86,13 @@ test('D2. 重新整理頁面後直接進工作報表分頁就有資料（不靠 
   const dept = await createDept();
   const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
   const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
-  const id = insertReportRow({
+  const id = insertWorkLogRow({
     user_id: emp.id,
-    created_at: new Date().toISOString(),
-    content: { depositAmount: 12000, withdrawalAmount: 2000, netIncome: 10000, notes: '今天很順' },
+    department_id: dept.id,
+    today: '完成開戶流程',
+    tomorrow: '跟進客戶',
+    notes: '今天很順',
+    imageCount: 2,
   });
   await uiLogin(page, mgr);
   await page.reload();
@@ -98,34 +101,34 @@ test('D2. 重新整理頁面後直接進工作報表分頁就有資料（不靠 
   await openDcTab(page, 'reports');
   await page.getByTestId('dc-dept-filter').selectOption(dept.id);
   await expect(page.getByTestId(`dc-row-${id}`)).toBeVisible();
-  await expect(page.getByTestId(`dc-row-${id}`)).toContainText('12,000');
-  await expect(page.getByTestId(`dc-row-${id}`)).toContainText(emp.name);
-  await expect(page.getByTestId(`dc-row-${id}`)).toContainText('日報');
-  await expect(page.getByTestId('dc-sum-net-value')).toHaveText('$10,000');
+  const row = page.getByTestId(`dc-row-${id}`);
+  await expect(row).toContainText(emp.name);
+  await expect(row).toContainText('完成開戶流程');
+  await expect(row).toContainText('跟進客戶');
+  await expect(row).toContainText('今天很順');
+  await expect(row).toContainText('2 張');
+  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('1 篇');
+  await expect(page.getByTestId('dc-sum-writers-value')).toHaveText('1 人');
+  await expect(page.getByTestId('dc-sum-withImg-value')).toHaveText('1 篇');
+  await expect(page.getByTestId('dc-sum-avg-value')).toHaveText('1.0');
   // 日期欄是營業日，不是原始 ISO 時間
   await expect(page.getByTestId(`dc-row-${id}`)).toContainText(twToday());
   expect(await page.getByTestId(`dc-row-${id}`).innerText()).not.toMatch(/T\d{2}:\d{2}/);
 });
 
-test('D3. 區間內超過 50 筆的報表與任務全部看得到（顯示更多）；時間格式認不得的筆數另外提示', async ({
+test('D3. 區間內超過 50 筆的工作日誌與任務全部看得到（顯示更多）；任務時間格式認不得的筆數另外提示', async ({
   page,
 }) => {
   const dept = await createDept();
   const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
   const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
   const base = Date.now();
-  insertReportRows(
-    emp.id,
-    130,
-    (i) => new Date(base - i * 1000).toISOString(),
-    (i) => ({
-      depositAmount: 10,
-      withdrawalAmount: 0,
-      netIncome: 10,
-      notes: `第${i}筆`,
-    })
-  );
-  insertReportRow({ user_id: emp.id, created_at: '2026/12/08 10:00' }); // julianday 認不得
+  insertWorkLogRows(emp.id, dept.id, 130, (i) => new Date(base - i * 1000).toISOString());
+  insertTaskRow({
+    created_by: mgr.id,
+    assigned_to_user_id: emp.id,
+    created_at: '2026/12/08 10:00',
+  }); // julianday 認不得
   insertTaskRows(mgr.id, 60, (i) => ({
     title: `批量任務${i}`,
     assigned_to_user_id: emp.id,
@@ -136,16 +139,14 @@ test('D3. 區間內超過 50 筆的報表與任務全部看得到（顯示更多
   await openDataCenter(page);
   await openDcTab(page, 'reports');
   await page.getByTestId('dc-dept-filter').selectOption(dept.id);
-  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('130 筆');
-  await expect(page.getByTestId('dc-sum-net-value')).toHaveText('$1,300');
+  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('130 篇');
+  await expect(page.getByTestId('dc-sum-avg-value')).toHaveText('130.0');
   await expect(rows(page)).toHaveCount(100);
   await expect(page.getByTestId('dc-more')).toHaveText('顯示更多（還有 30 列）');
   await page.getByTestId('dc-more').click();
   await expect(rows(page)).toHaveCount(130);
   await expect(page.getByTestId('dc-more')).toHaveCount(0);
-  await expect(page.getByTestId('dc-unparsed-note')).toHaveText(
-    '另有 1 筆時間格式無法辨識，未列入。'
-  );
+  await expect(page.getByTestId('dc-unparsed-note')).toHaveCount(0); // 工作日誌的日期是純日期，沒有「無法辨識」
   await expect(page.getByTestId('dc-truncated-note')).toHaveCount(0);
   // 匯出的是目前篩選後的全部列，不受「顯示更多」限制
   await expect(page.getByTestId('dc-export')).toHaveText('匯出 130 列');
@@ -153,7 +154,9 @@ test('D3. 區間內超過 50 筆的報表與任務全部看得到（顯示更多
   await openDcTab(page, 'tasks');
   await expect(page.getByTestId('dc-sum-total-value')).toHaveText('60 件');
   await expect(rows(page)).toHaveCount(60);
-  await expect(page.getByTestId('dc-unparsed-note')).toHaveCount(0);
+  await expect(page.getByTestId('dc-unparsed-note')).toHaveText(
+    '另有 1 筆時間格式無法辨識，未列入。'
+  );
 });
 
 test('D4. 海外瀏覽器（洛杉磯時區）在台灣凌晨 02:00：預設區間的迄日是台灣的今天、起日是 30 天前', async ({
@@ -226,17 +229,13 @@ test('D6. 載入失敗顯示原因與重試、重試後恢復；起迄顛倒顯�
   const mgr = await createUser({ role: 'MANAGER', department: dept.id, label: '經理' });
   const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
   // 這筆報表是剛建的：預設區間看得到；後面把區間改到過去時是空狀態，按放寬鈕又看得到
-  const id = insertReportRow({
-    user_id: emp.id,
-    created_at: new Date().toISOString(),
-    content: { depositAmount: 1, netIncome: 1 },
-  });
+  const id = insertWorkLogRow({ user_id: emp.id, department_id: dept.id });
   await uiLogin(page, mgr);
   await openDataCenter(page);
 
   let fail = true;
   let hits = 0;
-  await page.route('**/api/reports/range*', async (route) => {
+  await page.route('**/api/work-logs/range*', async (route) => {
     hits += 1;
     if (fail)
       await route.fulfill({
@@ -356,17 +355,9 @@ test('D8. 子部門：經理選上層部門含子部門；資料超過 2000 筆�
     department: parent.id,
     label: '上層員工',
   });
-  const r1 = insertReportRow({
-    user_id: empChild.id,
-    created_at: new Date().toISOString(),
-    content: { netIncome: 1 },
-  });
-  const r2 = insertReportRow({
-    user_id: empParent.id,
-    created_at: new Date().toISOString(),
-    content: { netIncome: 2 },
-  });
-  const bulk = insertReportRows(empChild.id, 2001, (i) =>
+  const r1 = insertWorkLogRow({ user_id: empChild.id, department_id: child.id });
+  const r2 = insertWorkLogRow({ user_id: empParent.id, department_id: parent.id });
+  const bulk = insertWorkLogRows(empChild.id, child.id, 2001, (i) =>
     new Date(Date.now() - 60_000 - i * 1000).toISOString()
   );
   try {
@@ -379,11 +370,11 @@ test('D8. 子部門：經理選上層部門含子部門；資料超過 2000 筆�
     );
     await expect(page.getByTestId('dc-export')).toHaveText('匯出 2000 列');
     await page.getByTestId('dc-dept-filter').selectOption(child.id);
-    await expect(page.getByTestId('dc-sum-count-value')).toContainText('2,000 筆'); // 子部門員工共 2002 筆，只取前 2000
+    await expect(page.getByTestId('dc-sum-count-value')).toContainText('2,000 篇'); // 子部門員工共 2002 篇，只取前 2000
     await expect(page.getByTestId('dc-truncated-note')).toContainText('共 2,002 筆');
     await expect(page.getByTestId(`dc-row-${r1}`)).toBeVisible();
     await expect(page.getByTestId(`dc-row-${r2}`)).toHaveCount(0);
   } finally {
-    deleteRowsByIds('reports', [...bulk]);
+    deleteRowsByIds('work_logs', [...bulk, r1, r2]);
   }
 });

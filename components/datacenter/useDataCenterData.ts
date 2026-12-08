@@ -31,7 +31,7 @@ function fetchOf(q: DataCenterQuery): Promise<RangeResult<any>> {
   const dept = q.department && q.department !== 'ALL' ? q.department : undefined;
   switch (q.tab) {
     case 'REPORTS':
-      return api.reports.getRange(q.from, q.to, dept);
+      return api.workLogs.getRange(q.from, q.to, dept);
     case 'TASKS':
       return api.tasks.getRange(q.from, q.to, dept);
     case 'FINANCE':

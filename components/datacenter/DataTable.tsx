@@ -65,12 +65,12 @@ export function DataTable<T>({ columns, rows, rowKey, resetKey }: Props<T>) {
         <span className={`inline-block px-2 py-0.5 rounded text-xs font-bold ${chip}`}>{t}</span>
       );
     }
-    if (c.long && t !== DASH && t.length > 24) {
+    if (c.long && t !== DASH && (t.length > 24 || t.includes('\n'))) {
       const k = `${id}|${c.key}`;
       const isOpen = open.has(k);
       return (
         <div>
-          <div className={isOpen ? 'whitespace-pre-wrap break-words' : 'line-clamp-1 break-words'}>
+          <div className={isOpen ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words'}>
             {t}
           </div>
           <button
@@ -133,7 +133,7 @@ export function DataTable<T>({ columns, rows, rowKey, resetKey }: Props<T>) {
                       <td
                         key={c.key}
                         className={`p-3 ${c.align === 'right' ? 'text-right font-mono' : ''} ${
-                          c.long ? 'max-w-xs' : 'whitespace-nowrap'
+                          c.long ? 'min-w-[10rem] max-w-xs' : 'whitespace-nowrap'
                         }`}
                       >
                         {cell(c, r, id)}

@@ -7,6 +7,7 @@ const { authenticateToken } = require('../middleware/auth');
 const multer = require('multer');
 const fileStorage = require('../services/fileStorage');
 const path = require('path');
+const datacenterRange = require('../utils/datacenter-range');
 
 const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -155,6 +156,28 @@ router.get('/', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching work logs:', error);
+    res.status(500).json({ error: '伺服器內部錯誤' });
+  }
+});
+
+
+// GET /api/work-logs/range?from&to&department - 數據中心用：依營業日區間取工作日誌，最多 2000 筆，只讀。
+// 必須在任何參數路由之前（目前沒有 GET /:id）；不回圖片內容，只回張數。
+router.get('/range', authenticateToken, async (req, res) => {
+  try {
+    const { from, to, department } = req.query;
+    const result = datacenterRange.queryWorkLogsRange(
+      req.db,
+      req.user,
+      { from, to, department: typeof department === 'string' ? department : undefined },
+      parseImages
+    );
+    res.json(result);
+  } catch (error) {
+    if (error && error.name === 'BizRangeError') {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('GET /work-logs/range error:', error);
     res.status(500).json({ error: '伺服器內部錯誤' });
   }
 });
