@@ -484,3 +484,26 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 
 - 出勤的測試用「上班時間 00:00（寬限 0–10 分）」製造遲到與沒到，並用 `twDayOffset()` 以當下的營業日建資料。台灣時間 23:40–00:15 之間執行會失敗：剛過午夜還在寬限內不算遲到（U4），或測試跑到一半換日（M1）。12/8 00:00 實際發生過，00:25 重跑即全過。
 - 整套約 25 分鐘，開跑時間避開 23:30–00:15。
+
+## 部門數據中心優化（`datacenter-core` D1–D8、`datacenter-perf` P1–P5、`datacenter-ui` U1–U5）
+
+`playwright.config.ts` 的 `testMatch` 加了 `datacenter`（執行目錄與 repo 副本兩邊都要加）。報表、任務、公費、績效四個分頁改成「切到才抓、依條件抓」，不再吃 App 初次載入的資料。
+
+### 新增 testid（前綴 `dc-`；出勤分頁沿用 `att-`）
+
+- 分頁：`dc-tab-reports|tasks|finance|performance`（`role=tab`、`aria-selected`）；內容 `dc-panel-<分頁>`。
+- 篩選：`dc-date-from`、`dc-date-to`、`dc-month-from`、`dc-month-to`、`dc-dept-filter`；日期快選 `dc-preset-today|last7|last30|month|lastMonth`；績效月份快選 `dc-pmonth-this|last|last3`；`dc-perf-note`；起迄顛倒 `dc-range-error`（`role=alert`）。
+- 面板：`dc-scope-note`、`dc-refresh`、`dc-export`（非出勤分頁；沒資料時 disabled）、`dc-filter-empty`、`dc-clear-filter`。
+- 狀態：`dc-loading`、`dc-load-error`、`dc-retry`、`dc-empty`、`dc-empty-condition`、`dc-empty-widen`。
+- 摘要：`dc-summary`、`dc-sum-<卡片 id>`（可點的卡片有 `aria-pressed`）、`dc-sum-<id>-value`、`dc-truncated-note`、`dc-unparsed-note`。
+- 表格與卡片：桌面 `dc-table`，手機 `dc-cards`（二選一，不會同時在 DOM）；每列 `dc-row-<id>`；長文字 `dc-expand-<id>-<欄>`；`dc-more`（每次多 100 列）。
+
+### 要知道的事
+
+- 資料庫會累積：數筆數、對數字的測試一律先把部門鎖在自己建的部門。
+- 公費的「已入帳」卡片金額含 `$`，負數是 `-$888`。
+- 任務狀態欄位有 CHECK 限制，只能寫中文狀態；英文狀態只在 `datacenter-model.test.js` 驗。
+- D8 會暫時寫入 2001 筆報表，結束時在 `finally` 刪除。
+- U5 把 `cdn.sheetjs.com` 換成空檔並放假的 `window.XLSX`，只驗匯出的內容，不驗真的 xlsx 檔。
+- U3、U1、U2 會把截圖存到 `DC_SHOTS`（沒設則用 scratchpad 的 `datacenter/shots`）。
+- 本機後端必須有掛 `/api/reports`；見回報的 concerns。

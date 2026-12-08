@@ -462,3 +462,227 @@ export async function bottomNavTop(page: Page): Promise<number | null> {
   const box = await nav.first().boundingBox();
   return box ? box.y : null;
 }
+
+// ---- 部門數據中心（datacenter-*.spec.ts 用）----
+function withDb<T>(fn: (db: any) => T, readonly = false): T {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { readonly, timeout: 10_000 });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** 建子部門：用 API 建好部門後直接設定上層（只動這次自己建的部門）。 */
+export function setDeptParent(childId: string, parentId: string | null) {
+  withDb((db) =>
+    db
+      .prepare('UPDATE departments SET parent_department_id = ? WHERE id = ?')
+      .run(parentId, childId)
+  );
+}
+
+export async function createChildDept(parentId: string) {
+  const d = await createDept();
+  setDeptParent(d.id, parentId);
+  return d;
+}
+
+/** 直接寫一筆報表（API 建不出指定時間與格式）。 */
+export function insertReportRow(row: {
+  user_id: string;
+  created_at: string;
+  content?: Record<string, unknown>;
+}): string {
+  const id = `rep-e2e-${uid()}`;
+  withDb((db) =>
+    db
+      .prepare('INSERT INTO reports (id, type, user_id, created_at, content) VALUES (?,?,?,?,?)')
+      .run(id, 'DAILY', row.user_id, row.created_at, JSON.stringify(row.content ?? {}))
+  );
+  return id;
+}
+
+/** 大量寫報表（一個交易）；回 id 清單。 */
+export function insertReportRows(
+  user_id: string,
+  n: number,
+  isoAt: (i: number) => string,
+  content: (i: number) => Record<string, unknown> = () => ({})
+): string[] {
+  const ids: string[] = [];
+  withDb((db) => {
+    const st = db.prepare(
+      'INSERT INTO reports (id, type, user_id, created_at, content) VALUES (?,?,?,?,?)'
+    );
+    db.transaction(() => {
+      for (let i = 0; i < n; i++) {
+        const id = `rep-e2e-${uid()}`;
+        ids.push(id);
+        st.run(id, 'DAILY', user_id, isoAt(i), JSON.stringify(content(i)));
+      }
+    })();
+  });
+  return ids;
+}
+
+export function deleteRowsByIds(
+  table: 'reports' | 'tasks' | 'finance_records' | 'performance_reviews',
+  ids: string[]
+) {
+  withDb((db) => {
+    const st = db.prepare(`DELETE FROM ${table} WHERE id = ?`);
+    db.transaction(() => ids.forEach((i) => st.run(i)))();
+  });
+}
+
+export function insertTaskRow(row: {
+  created_by: string;
+  title?: string;
+  status?: string;
+  urgency?: string;
+  created_at?: string;
+  deadline?: string | null;
+  target_department?: string | null;
+  assigned_to_user_id?: string | null;
+  assigned_to_department?: string | null;
+  progress?: number;
+  is_archived?: number;
+  description?: string;
+}): string {
+  const id = `task-e2e-${uid()}`;
+  withDb((db) =>
+    db
+      .prepare(
+        `INSERT INTO tasks (id,title,description,urgency,deadline,created_at,status,target_department,
+          assigned_to_user_id,assigned_to_department,progress,created_by,is_archived)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        row.title ?? `任務-${id}`,
+        row.description ?? '',
+        row.urgency ?? 'low',
+        row.deadline ?? null,
+        row.created_at ?? new Date().toISOString(),
+        row.status ?? '待接取',
+        row.target_department ?? null,
+        row.assigned_to_user_id ?? null,
+        row.assigned_to_department ?? null,
+        row.progress ?? 0,
+        row.created_by,
+        row.is_archived ?? 0
+      )
+  );
+  return id;
+}
+
+export function insertTaskRows(
+  created_by: string,
+  n: number,
+  make: (i: number) => Parameters<typeof insertTaskRow>[0]
+): string[] {
+  return Array.from({ length: n }, (_, i) => insertTaskRow({ ...make(i), created_by }));
+}
+
+export function insertFinanceRow(row: {
+  date: string;
+  amount: number;
+  type: 'INCOME' | 'EXPENSE';
+  status?: string;
+  scope?: 'DEPARTMENT' | 'PERSONAL';
+  department_id: string | null;
+  user_id: string;
+  owner_id?: string | null;
+  category?: string;
+  description?: string;
+}): string {
+  const id = `fin-e2e-${uid()}`;
+  const now = new Date().toISOString();
+  withDb((db) =>
+    db
+      .prepare(
+        `INSERT INTO finance_records (id,date,amount,type,status,category,description,scope,department_id,user_id,owner_id,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        row.date,
+        row.amount,
+        row.type,
+        row.status ?? 'PENDING',
+        row.category ?? '雜支',
+        row.description ?? `說明-${id}`,
+        row.scope ?? 'DEPARTMENT',
+        row.department_id,
+        row.user_id,
+        row.owner_id ?? null,
+        now,
+        now
+      )
+  );
+  return id;
+}
+
+export function insertReviewRow(row: {
+  target_user_id: string;
+  period: string;
+  reviewer_id: string | null;
+  updated_at: string;
+  total_score?: number;
+  grade?: string;
+  status?: string;
+  comment?: string;
+}): string {
+  const id = `perf-e2e-${uid()}`;
+  withDb((db) =>
+    db
+      .prepare(
+        `INSERT INTO performance_reviews (id,target_user_id,period,reviewer_id,updated_at,
+          task_completion_rate,sop_completion_rate,attendance_rate,rating_work_attitude,rating_professionalism,
+          rating_teamwork,manager_comment,total_score,grade,status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        row.target_user_id,
+        row.period,
+        row.reviewer_id,
+        row.updated_at,
+        90,
+        80,
+        100,
+        4,
+        4,
+        4,
+        row.comment ?? '',
+        row.total_score ?? 88,
+        row.grade ?? 'A',
+        row.status ?? 'PUBLISHED'
+      )
+  );
+  return id;
+}
+
+/** 某人的全部考核列（直接讀測試副本，snake_case）。 */
+export function reviewsOf(userId: string): any[] {
+  return withDb(
+    (db) =>
+      db
+        .prepare('SELECT * FROM performance_reviews WHERE target_user_id = ? ORDER BY rowid')
+        .all(userId),
+    true
+  );
+}
+
+/** 營業日（UTC+8）本月 YYYY-MM。 */
+export const twMonth = (offset = 0) => {
+  const [y, m] = twToday().split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + offset, 1)).toISOString().slice(0, 7);
+};
+
+/** 進數據中心後切到某個新分頁。 */
+export async function openDcTab(page: Page, tab: 'reports' | 'tasks' | 'finance' | 'performance') {
+  await page.getByTestId(`dc-tab-${tab}`).click();
+}

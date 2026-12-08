@@ -277,7 +277,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
       {/* Filters - Stack on mobile, Row on Desktop */}
       <div
         className={`bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center ${
-          isAtt ? 'p-2 md:p-4 gap-2 md:gap-4 md:flex-wrap' : 'p-4 gap-4'
+          isAtt ? 'p-2 md:p-4 gap-2 md:gap-4 md:flex-wrap' : 'p-4 gap-4 md:flex-wrap'
         }`}
       >
         {isPerf ? (
@@ -335,7 +335,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
           <div
             role="group"
             aria-label={isPerf ? '月份快選' : '日期快選'}
-            className="w-full flex flex-wrap gap-2 md:order-last"
+            className="w-full md:basis-full flex flex-wrap gap-2 md:order-last"
           >
             {isPerf
               ? PERF_PRESETS.map((pr) => {

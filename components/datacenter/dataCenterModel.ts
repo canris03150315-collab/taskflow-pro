@@ -119,7 +119,10 @@ export function fmtNum(v: unknown): string {
   return `${neg ? '-' : ''}${withComma}${d ? `.${d}` : ''}`;
 }
 
-export const fmtMoney = (v: unknown): string => `$${fmtNum(v)}`;
+export const fmtMoney = (v: unknown): string => {
+  const n = num(v);
+  return n < 0 ? `-$${fmtNum(-n)}` : `$${fmtNum(n)}`;
+};
 export const fmtPct = (v: unknown): string => `${fmtNum(v)}%`;
 
 /** 文字欄：空值顯示「—」 */

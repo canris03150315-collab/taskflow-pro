@@ -73,6 +73,7 @@ describe('標籤：中英兩套值、未知值原樣顯示不留白', () => {
     expect(M.fmtNum(null)).toBe('0');
     expect(M.fmtNum(NaN)).toBe('0');
     expect(M.fmtMoney(1000)).toBe('$1,000');
+    expect(M.fmtMoney(-888)).toBe('-$888');
     expect(M.text(undefined)).toBe('—');
     expect(M.text(null)).toBe('—');
     expect(M.text('  ')).toBe('—');

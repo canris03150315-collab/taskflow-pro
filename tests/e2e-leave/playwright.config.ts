@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: /(leave|attendance)-.*\.spec\.ts/,
+  testMatch: /(leave|attendance|datacenter)-.*\.spec\.ts/,
   globalSetup: './global-setup.ts',
   workers: 1,
   fullyParallel: false,
