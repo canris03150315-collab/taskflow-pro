@@ -94,6 +94,19 @@ describe('請求協調', () => {
     await tick();
     expect(states.length).toBe(before);
   });
+
+  // 回歸：React StrictMode（開發模式與 e2e）會「掛載→卸載(dispose)→再掛載」，再掛載後一定要能繼續通知，
+  // 否則畫面永遠停在「載入資料中」。hook 的 effect 順序就是 resume → request。
+  test('StrictMode 序列：dispose 之後 resume，再 request 仍會通知 ready', async () => {
+    const { co, last } = setup();
+    co.resume();
+    co.request('k', () => Promise.resolve('a')); // 第一次掛載
+    co.dispose(); // 假卸載
+    co.resume(); // 再掛載
+    co.request('k', () => Promise.resolve('a'));
+    await tick();
+    expect(last()).toMatchObject({ key: 'k', status: 'ready', data: 'a' });
+  });
 });
 
 describe('friendlyError（F5）', () => {

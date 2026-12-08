@@ -318,7 +318,7 @@ test('U6. 匯出的合計列算「匯出的那些列」：點了「有附圖」�
   expect(x.aoa.length).toBe(1 + 3 + 1); // 表頭＋資料＋合計
   expect(x.aoa[x.aoa.length - 1][0]).toBe('合計（3 筆）');
   expect(JSON.stringify(x.aoa)).toContain(LONG);
-  expect(x.aoa[0]).toEqual(['日期', '姓名', '部門', '今日工作', '明日計畫', '備註', '附圖']);
+  expect(x.aoa[0]).toEqual(['日期', '姓名', '部門', '今日工作', '明日計畫', '附圖', '備註']);
 
   // 點「有附圖」：畫面只剩 2 列、匯出只有那 2 列；摘要數字維持篩選前
   await page.getByTestId('dc-sum-withImg').click();

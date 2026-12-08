@@ -34,6 +34,8 @@ export interface Coordinator<T> {
   has(key: string): boolean;
   /** 元件卸載後呼叫：之後的回應都不再通知 */
   dispose(): void;
+  /** 取消 dispose：React StrictMode（開發模式）會「掛載→卸載→再掛載」同一個元件，再掛載時要恢復通知 */
+  resume(): void;
 }
 
 export function createCoordinator<T>(
@@ -77,6 +79,9 @@ export function createCoordinator<T>(
     has: (key) => cache.has(key),
     dispose() {
       disposed = true;
+    },
+    resume() {
+      disposed = false;
     },
   };
 }

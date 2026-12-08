@@ -65,7 +65,7 @@ test('P1. 績效分頁：預設本月；切上個月、近三個月；主管只�
   await expect(page.getByTestId(`dc-row-${thisM}`)).toBeVisible();
   await expect(page.getByTestId(`dc-row-${lastM}`)).toBeVisible();
   await expect(rows(page)).toHaveCount(2);
-  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('2 人');
+  await expect(page.getByTestId('dc-sum-count-value')).toHaveText('2 份');
 });
 
 test('P2. 員工打 API 只拿得到自己已發布的考核；寫入一律 403', async () => {

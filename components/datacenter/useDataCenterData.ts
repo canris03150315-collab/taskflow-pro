@@ -67,7 +67,11 @@ export function useDataCenterData(q: DataCenterQuery): DataCenterState {
   });
   const coRef = useRef<ReturnType<typeof createCoordinator<RangeResult<any>>> | null>(null);
   if (!coRef.current) coRef.current = createCoordinator<RangeResult<any>>(EMPTY, setState);
-  useEffect(() => () => coRef.current?.dispose(), []);
+  // 掛載時恢復、卸載時停止通知（StrictMode 的假卸載後會再掛載一次，所以一定要有 resume）
+  useEffect(() => {
+    coRef.current?.resume();
+    return () => coRef.current?.dispose();
+  }, []);
 
   const load = useCallback(
     () =>

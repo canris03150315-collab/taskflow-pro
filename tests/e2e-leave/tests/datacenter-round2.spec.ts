@@ -87,11 +87,12 @@ test('R2. 桌面表格比視窗寬：右緣有陰影與「可左右捲動」，�
   await expect(page.getByTestId('dc-scroll-shadow')).toBeVisible();
 
   const nameCell = page.locator('[data-testid="dc-table"] tbody tr').first().locator('td').nth(1);
-  const x0 = (await nameCell.boundingBox())!.x;
   await page.getByTestId('dc-scroll').evaluate((el) => (el.scrollLeft = el.scrollWidth));
   await expect(hint).toHaveCount(0);
+  // 姓名欄是固定欄（貼在捲動區左緣），月份欄被捲走
   const x1 = (await nameCell.boundingBox())!.x;
-  expect(Math.abs(x1 - x0), '姓名欄固定在左邊').toBeLessThan(2);
+  const left = (await page.getByTestId('dc-scroll').boundingBox())!.x;
+  expect(Math.abs(x1 - left), '姓名欄固定在左邊').toBeLessThan(2);
 });
 
 test('R3. 放寬條件只會放寬：31 天的空結果給「近 90 天」，已 90 天以上就不再給放寬鈕', async ({
@@ -124,7 +125,7 @@ test('R4. 分頁列：tablist／tab／tabpanel、方向鍵切換、只有目前�
   await expect(att).toHaveAttribute('aria-selected', 'true');
   await expect(att).toHaveAttribute('tabindex', '0');
   await expect(page.getByTestId('dc-tab-reports')).toHaveAttribute('tabindex', '-1');
-  await expect(page.getByRole('tabpanel')).toHaveAttribute(
+  await expect(page.locator('#dc-tabpanel')).toHaveAttribute(
     'aria-labelledby',
     'dc-tab-btn-ATTENDANCE'
   );
@@ -134,7 +135,10 @@ test('R4. 分頁列：tablist／tab／tabpanel、方向鍵切換、只有目前�
   await page.keyboard.press('ArrowRight');
   await expect(page.getByTestId('dc-tab-reports')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('dc-tab-reports')).toBeFocused();
-  await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'dc-tab-btn-REPORTS');
+  await expect(page.locator('#dc-tabpanel')).toHaveAttribute(
+    'aria-labelledby',
+    'dc-tab-btn-REPORTS'
+  );
   await page.keyboard.press('End');
   await expect(page.getByTestId('dc-tab-performance')).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('ArrowRight'); // 最後一個再往右：繞回第一個
