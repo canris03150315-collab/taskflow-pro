@@ -100,22 +100,44 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
       else grade = 'D';
 
       const toSave = { ...editingReview, totalScore: total, grade, status: 'PUBLISHED' as const };
-      await api.performance.saveReview(toSave);
+      // 以伺服器回應為準：id、總分、評級都由後端決定
+      const saved = await api.performance.saveReview(toSave);
 
-      setReviews((prev) => {
-        const idx = prev.findIndex((r) => r.id === toSave.id);
-        if (idx !== -1) return prev.map((r) => (r.id === toSave.id ? toSave : r));
-        return [...prev, toSave];
-      });
+      setReviews((prev) => [
+        ...prev.filter(
+          (r) =>
+            r.id !== saved.id &&
+            !(r.targetUserId === saved.targetUserId && r.period === saved.period)
+        ),
+        saved,
+      ]);
       setEditingReview(null);
       toast.success('考核已儲存');
     } catch (error) {
       console.error('Failed to save review', error);
-      toast.error('儲存失敗');
+      toast.error(error instanceof Error && error.message ? error.message : '儲存失敗');
     }
   };
 
   const getUserName = (id: string) => users.find((u) => u.id === id)?.name || id;
+
+  // 能不能評核這個人：規則與後端 canWriteReview 完全相同
+  const canEditFor = (target: User, review?: PerformanceReview): boolean => {
+    if (target.is_active === false) return false;
+    if (target.id === currentUser.id) return currentUser.role === 'BOSS';
+    if (currentUser.role === 'BOSS') return true;
+    if (currentUser.role === 'MANAGER') return target.role !== 'BOSS';
+    if (currentUser.role === 'SUPERVISOR') {
+      if (target.department !== currentUser.department || target.role !== 'EMPLOYEE') return false;
+      if (review) {
+        // 評核人查不到視為上級；上級寫的考核主管不能改
+        const reviewer = users.find((u) => u.id === review.reviewerId);
+        if (!reviewer || reviewer.role === 'BOSS' || reviewer.role === 'MANAGER') return false;
+      }
+      return true;
+    }
+    return false;
+  };
 
   // Filter users to review:
   // If BOSS: All users
@@ -304,9 +326,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {reviewableUsers.map((user) => {
             const review = reviews.find((r) => r.targetUserId === user.id);
-            const canEdit =
-              currentUser.role === 'BOSS' ||
-              (currentUser.role === 'SUPERVISOR' && user.id !== currentUser.id);
+            const canEdit = canEditFor(user, review);
 
             return (
               <div
