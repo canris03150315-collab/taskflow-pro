@@ -9,6 +9,7 @@ const cors_1 = __importDefault(require("cors"));
 const helmet_1 = __importDefault(require("helmet"));
 const compression_1 = __importDefault(require("compression"));
 const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
+const rate_limit_key_1 = require("./utils/rate-limit-key");
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const https_1 = __importDefault(require("https"));
@@ -76,11 +77,13 @@ class TaskFlowServer {
         // 請求限制（防止濫用）
         const limiter = (0, express_rate_limit_1.default)({
             windowMs: 15 * 60 * 1000, // 15 分鐘
-            max: 1000, // 每個 IP 最多 1000 次請求
+            max: 1000, // 每位已登入使用者（未登入則每個 IP）最多 1000 次請求
             message: { error: '請求過於頻繁，請稍後再試' },
             standardHeaders: true,
             legacyHeaders: false,
-            validate: false
+            validate: false,
+            // 已登入按使用者分桶，其餘按 IP（同一條 VPN 上的人不再共用額度）
+            keyGenerator: rate_limit_key_1.rateLimitKey
         });
         this.app.use('/api', limiter);
         // 請求解析
