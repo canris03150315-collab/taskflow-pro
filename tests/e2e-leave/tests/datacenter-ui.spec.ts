@@ -323,7 +323,7 @@ test('U6. 匯出的合計列算「匯出的那些列」：點了「有附圖」�
   // 點「有附圖」：畫面只剩 2 列、匯出只有那 2 列；摘要數字維持篩選前
   await page.getByTestId('dc-sum-withImg').click();
   await expect(page.locator('[data-testid^="dc-row-"]')).toHaveCount(2);
-  await expect(page.getByTestId('dc-export')).toHaveText('匯出篩選後 2 列');
+  await expect(page.getByTestId('dc-export')).toHaveText('匯出篩選後 2 筆');
   await expect(page.getByTestId('dc-sum-count-value')).toHaveText('3 篇');
   await page.getByTestId('dc-export').click();
   x = await page.evaluate(() => (window as any).__xlsx);

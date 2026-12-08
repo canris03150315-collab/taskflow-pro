@@ -1012,3 +1012,4 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 - U5 把 `cdn.sheetjs.com` 換成空檔並放假的 `window.XLSX`，只驗匯出的內容，不驗真的 xlsx 檔。
 - U3、U1、U2 會把截圖存到 `DC_SHOTS`（沒設則用 scratchpad 的 `datacenter/shots`）。
 - 「工作報表中心」分頁的資料是工作日誌（`/api/work-logs/range`）；舊 `/api/reports` 已於 2026-06-02 移除，e2e 不寫 `reports` 表。測試後端一律用標準指令啟動。
+- 修正輪二：新增 `datacenter-round2`（R1 快取命中競態、R2 右緣捲動提示與固定欄、R3 放寬鈕只放寬、R4 分頁鍵盤與 ARIA、R5 回頭切換不重打 API、R6 友善錯誤訊息）。匯出鈕文字非出勤分頁改為「匯出 N 筆／匯出篩選後 N 筆」；任務未解析提示加「不限所選日期」。尺寸斷言的 44／16 門檻容許 0.5px 次像素誤差。後端啟動要帶 `PORT=3001`（.env 的 PORT 會蓋過 --port 以外的設定）。

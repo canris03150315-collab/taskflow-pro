@@ -73,7 +73,7 @@ test('D1. 老闆預設全公司看得到部門公費；選部門後摘要數字�
   await page.getByTestId('dc-sum-pending').click();
   await expect(rows(page)).toHaveCount(4);
   // 匯出鈕顯示筆數
-  await expect(page.getByTestId('dc-export')).toHaveText('匯出 4 列');
+  await expect(page.getByTestId('dc-export')).toHaveText('匯出 4 筆');
   // 金額有千分位、不出現英文代碼
   await expect(page.getByTestId(`dc-row-${a}`)).toContainText('1,000');
   const text = (await page.getByTestId('dc-panel-finance').innerText()) || '';
@@ -149,13 +149,13 @@ test('D3. 區間內超過 50 筆的工作日誌與任務全部看得到（顯示
   await expect(page.getByTestId('dc-unparsed-note')).toHaveCount(0); // 工作日誌的日期是純日期，沒有「無法辨識」
   await expect(page.getByTestId('dc-truncated-note')).toHaveCount(0);
   // 匯出的是目前篩選後的全部列，不受「顯示更多」限制
-  await expect(page.getByTestId('dc-export')).toHaveText('匯出 130 列');
+  await expect(page.getByTestId('dc-export')).toHaveText('匯出 130 筆');
 
   await openDcTab(page, 'tasks');
   await expect(page.getByTestId('dc-sum-total-value')).toHaveText('60 件');
   await expect(rows(page)).toHaveCount(60);
   await expect(page.getByTestId('dc-unparsed-note')).toHaveText(
-    '另有 1 筆時間格式無法辨識，未列入。'
+    '另有 1 筆時間格式無法辨識，未列入（不限所選日期，全公司可見範圍內的筆數）。'
   );
 });
 
@@ -368,7 +368,7 @@ test('D8. 子部門：經理選上層部門含子部門；資料超過 2000 筆�
     await expect(page.getByTestId('dc-truncated-note')).toContainText(
       '僅含前 2,000 筆（共 2,003 筆）'
     );
-    await expect(page.getByTestId('dc-export')).toHaveText('匯出 2000 列');
+    await expect(page.getByTestId('dc-export')).toHaveText('匯出 2000 筆');
     await page.getByTestId('dc-dept-filter').selectOption(child.id);
     await expect(page.getByTestId('dc-sum-count-value')).toContainText('2,000 篇'); // 子部門員工共 2002 篇，只取前 2000
     await expect(page.getByTestId('dc-truncated-note')).toContainText('共 2,002 筆');

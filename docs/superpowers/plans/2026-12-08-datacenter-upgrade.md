@@ -71,28 +71,30 @@ v3：採納反對者第一輪 B1–B4、I1–I12、M1–M10、M12–M14（M11 �
 
 `canViewReview(viewer, target, review)`：
 - BOSS、MANAGER：全部（含 target 已不存在的列）。
-- SUPERVISOR：`target.department === viewer.department` 且 `target.role === 'EMPLOYEE'`。
+- SUPERVISOR：`target.department === viewer.department`（**兩邊都必須是非空字串**，空值或 null 的部門不算同部門）且 `target.role === 'EMPLOYEE'`。
 - 任何角色：`target.id === viewer.id` 且 `review.status === 'PUBLISHED'`。
 - 其餘不可。
 
 `canWriteReview(viewer, target, existing)`（`existing` 可為 null）：
+- **EMPLOYEE：一律先回通用的「你沒有評核權限」**，在任何目標檢查之前（員工不能靠回應文字探測某個使用者 id 存不存在、有沒有停用）。
 - target 不存在或已停用（`is_active = 0`）：不可。
 - `target.id === viewer.id`：只有 BOSS 可以。
 - BOSS：可以。MANAGER：可以，但 target 是 BOSS 時不可。
-- SUPERVISOR：同部門且 `target.role === 'EMPLOYEE'`；另外若 `existing` 的 `reviewer_id` 是 BOSS 或 MANAGER，不可（主管不能蓋掉上級寫的考核）。
+- SUPERVISOR：同部門（兩邊非空）且 `target.role === 'EMPLOYEE'`；另外若 `existing` 的 `reviewer_id` 是 BOSS 或 MANAGER，不可（主管不能蓋掉上級寫的考核）。**空的或查不到的評核人不算上級**。
+- **每次存檔 `reviewer_id` 都改成「這次操作的人」**，所以一旦老闆或經理存過一次，之後主管就不能再改（即使原本是主管寫的）；這是刻意的行為，見第 8 節。
 - EMPLOYEE：不可。
 - 狀態限制：`existing.status === 'PUBLISHED'` 時，只有 BOSS、MANAGER 能把它改回 `DRAFT`。
 
 `computeScore({ taskCompletionRate, sopCompletionRate, attendanceRate, ratingWorkAttitude, ratingProfessionalism, ratingTeamwork })` → `{ totalScore, grade }`：公式逐字照 `PerformanceView.tsx:80-100`（三項比率平均 ×0.6 ＋ 三項評分總和 ÷15 ×100 ×0.4，`Math.round`；≥95 S、≥85 A、≥75 B、≥60 C、其餘 D）。
 
-去重規則（全案一致）：同一（`target_user_id`、`period`）有多列時，**只認 `updated_at` 最新的一列**（同時間取 `rowid` 最大）；其餘列不刪、不回傳、不計入任何數字。
+去重規則（全案一致）：同一（`target_user_id`、`period`）有多列時，**只認 `updated_at` 最新的一列**；排序明確寫成「`updated_at` 解析不出來（NULL）的排最後 → 再依時間新到舊 → 同時間取 `rowid` 最大」；其餘列不刪、不回傳、不計入任何數字。
 
 `GET /api/performance/reviews`（既有，`PerformanceView.tsx:33` 在用）：參數 `period`、`userId` 不變；結果先去重，再用 `canViewReview` 過濾（一次查好相關使用者的 Map）；回應仍是陣列、欄位不變。
 
 `GET /api/performance/reviews/range?periodFrom&periodTo&department`（新，數據中心用）：`YYYY-MM` 含頭尾，格式錯或 from>to 回 400，最長 24 個月；套 3.0 的部門條件與 `canViewReview`。作法固定為：SQL 取出月份區間內全部列 → JS 去重 → JS 套部門條件與 `canViewReview` → **`total` 是過濾後的列數**，再取前 2000 筆（績效資料量是「人數 × 月數」，不需要 SQL 分頁）。回 `{ items, total, truncated }`，每列多帶 `targetUserName`、`targetDepartmentId`、`targetDepartmentName`、`targetIsActive`、`reviewerName`（target 不存在時 `targetUserName: null`）。
 
 `POST /api/performance/reviews`：
-1. 驗證：`targetUserId` 必填；`period` 符合 `^\d{4}-(0[1-9]|1[0-2])$`；`status` 若有帶只能是 `DRAFT`／`PUBLISHED`；三項比率 0–100；三項評分 0–5（0 表示未評）；`managerComment` 字串、最長 2000 字。不合回 400 中文訊息。
+1. 驗證：`targetUserId` 必填；`period` 符合 `^\d{4}-(0[1-9]|1[0-2])$`；`status` 若有帶只能是 `DRAFT`／`PUBLISHED`；三項比率 0–100；三項評分 0–5（0 表示未評；**上限由原本的 0–10 收緊為 0–5**）；評分與比率必須是數字型別，**字串形式的數字（例如 `"4"`）回 400**，超過 5、負數也回 400；`managerComment` 字串、最長 2000 字。不合回 400 中文訊息。
 2. 找既有列，**第 2–5 步整段在一個同步交易裡、中間不得有 await**：
    - **`existing` 永遠是（請求的 `targetUserId`、`period`）最新的那一列**（依去重規則），找不到就是新增。請求帶的 `id` **不用來決定要更新哪一列**——不論它是前端自編的 `rev-…`、舊的重複列、還是別人的考核 id，一律忽略（這樣拿舊重複列的 id 也繞不過上級保護，也不能拿來探測某個 id 存不存在）。**不回 404。**
    - `status`：請求沒帶時，更新沿用 `existing.status`，新增才是 `DRAFT`。
@@ -263,6 +265,9 @@ e2e（`tests/e2e-leave/tests/datacenter-*.spec.ts`；`playwright.config.ts` 的 
 
 - 員工、主管直接打績效 API 拿到的資料變少（原本全公司）；越權寫入回 403 並說明原因。
 - 績效總分與評級改由後端算；績效頁存檔後顯示的是後端算的結果。
+- 評分上限由 10 改為 5，評分欄位送字串形式的數字會被拒（400）。
+- 績效「評核人」永遠是最後一位存檔的人：老闆或經理改過之後，主管不能再改那一份。
+- 員工、以及部門欄位是空值的主管，在績效與數據中心都不會因為「空值等於空值」而看到別人的資料。
 - 績效頁：主管對同部門其他主管不再有編輯鈕；經理開始有編輯鈕；同一人同一月重複存檔不再多出一列。
 - 公費收支選「全公司」會出現部門公費（原本看不到）；狀態「已確認」的款項會正確顯示成已入帳（原本一律顯示待確認）。
 - 工作報表（工作日誌）、任務在數據中心不再只有最新 50 筆；任務包含已封存；老闆、經理看全公司時，沒有指派到人的任務會出現。主管、員工在數據中心看得到的任務範圍與任務頁相同（不放寬也不收緊）。
