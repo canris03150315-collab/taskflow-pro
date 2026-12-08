@@ -307,7 +307,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                 aria-label="起始月份"
                 data-testid="dc-month-from"
                 onChange={(e) => setPeriodFrom(e.target.value)}
-                className="flex-1 min-w-0 min-h-[44px] px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                className="flex-1 min-w-0 min-h-[44px] px-2 sm:px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs sm:text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
               />
               <span className="text-slate-500 self-center">~</span>
               <input
@@ -316,7 +316,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
                 aria-label="結束月份"
                 data-testid="dc-month-to"
                 onChange={(e) => setPeriodTo(e.target.value)}
-                className="flex-1 min-w-0 min-h-[44px] px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                className="flex-1 min-w-0 min-h-[44px] px-2 sm:px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs sm:text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           </div>
