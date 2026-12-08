@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import { DcTab, RangeResult, validateMonths, validateRange } from './dataCenterModel';
+import { CoordState, createCoordinator } from './requestCoordinator';
 
 export interface DataCenterQuery {
   tab: DcTab;
-  from: string; // 報表、任務、公費：起日（YYYY-MM-DD）
+  from: string; // 工作日誌、任務、公費：起日（YYYY-MM-DD）
   to: string;
   periodFrom: string; // 績效：起月（YYYY-MM）
   periodTo: string;
   department: string; // 'ALL' 或部門 id
-  /** 變動版本號：父層偵測到 props 變動時加一 */
+  /** 變動版本號：父層偵測到相關資料變動時加一 */
   version: number;
 }
 
@@ -42,8 +43,8 @@ function fetchOf(q: DataCenterQuery): Promise<RangeResult<any>> {
 }
 
 /**
- * 只抓目前分頁。用遞增序號丟棄過期回應；以「分頁＋條件＋版本號」為快取鍵，同鍵不重抓，reload() 強制重抓。
- * 只快取成功的結果（失敗不快取，切走再切回來會重試）；快取只活在元件掛載期間。
+ * 薄包裝：只負責把「目前條件」交給 requestCoordinator（序號、快取、只快取成功、reload、過期回應丟棄
+ * 都在那邊，有 jest 測）。快取只活在元件掛載期間。
  */
 export function useDataCenterData(q: DataCenterQuery): DataCenterState {
   const rangeError =
@@ -56,59 +57,35 @@ export function useDataCenterData(q: DataCenterQuery): DataCenterState {
       ? `${q.tab}|${q.periodFrom}|${q.periodTo}|${q.department}|${q.version}`
       : `${q.tab}|${q.from}|${q.to}|${q.department}|${q.version}`;
 
-  const cache = useRef(new Map<string, RangeResult<any>>());
-  const seq = useRef(0);
   const qRef = useRef(q);
   qRef.current = q;
-  const [tick, setTick] = useState(0);
-  const forceRef = useRef(false);
-  const [state, setState] = useState<{
-    key: string;
-    status: 'loading' | 'error' | 'ready';
-    data: RangeResult<any>;
-    errorMessage: string;
-  }>({ key: '', status: 'loading', data: EMPTY, errorMessage: '' });
+  const [state, setState] = useState<CoordState<RangeResult<any>>>({
+    key: '',
+    status: 'loading',
+    data: EMPTY,
+    errorMessage: '',
+  });
+  const coRef = useRef<ReturnType<typeof createCoordinator<RangeResult<any>>> | null>(null);
+  if (!coRef.current) coRef.current = createCoordinator<RangeResult<any>>(EMPTY, setState);
+  useEffect(() => () => coRef.current?.dispose(), []);
+
+  const load = useCallback(
+    () =>
+      fetchOf(qRef.current).then((res) => ({
+        items: Array.isArray(res?.items) ? res.items : [],
+        total: Number(res?.total) || 0,
+        truncated: !!res?.truncated,
+        unparsedCount: Number(res?.unparsedCount) || 0,
+      })),
+    []
+  );
 
   useEffect(() => {
     if (rangeError) return;
-    const force = forceRef.current;
-    forceRef.current = false;
-    const hit = force ? undefined : cache.current.get(key);
-    if (hit) {
-      setState({ key, status: 'ready', data: hit, errorMessage: '' });
-      return;
-    }
-    const my = ++seq.current;
-    setState({ key, status: 'loading', data: EMPTY, errorMessage: '' });
-    fetchOf(qRef.current)
-      .then((res) => {
-        if (my !== seq.current) return; // 過期回應
-        const data: RangeResult<any> = {
-          items: Array.isArray(res?.items) ? res.items : [],
-          total: Number(res?.total) || 0,
-          truncated: !!res?.truncated,
-          unparsedCount: Number(res?.unparsedCount) || 0,
-        };
-        cache.current.set(key, data);
-        setState({ key, status: 'ready', data, errorMessage: '' });
-      })
-      .catch((e: unknown) => {
-        if (my !== seq.current) return;
-        const msg = e instanceof Error && e.message ? e.message : '';
-        setState({
-          key,
-          status: 'error',
-          data: EMPTY,
-          errorMessage: msg || '載入失敗，請稍後再試',
-        });
-      });
-  }, [key, tick, rangeError]);
+    coRef.current!.request(key, load);
+  }, [key, rangeError, load]);
 
-  const reload = useCallback(() => {
-    cache.current.delete(key);
-    forceRef.current = true;
-    setTick((t) => t + 1);
-  }, [key]);
+  const reload = useCallback(() => coRef.current!.reload(key, load), [key, load]);
 
   // 條件剛換、新結果還沒回來的那一拍，視為載入中（避免畫面閃出上一組條件的資料）
   const stale = state.key !== key;
