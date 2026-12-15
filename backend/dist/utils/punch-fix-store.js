@@ -216,12 +216,18 @@ function promptCountOf(raw, recordId) {
   return row ? row.count : 0;
 }
 
+// 漏卡項目的上班時間：解析得出來就回 UTC ISO（舊格式沒有時區，前端會誤判），解析不出回 null
+function missingClockIn(rec) {
+  const ms = calc.parseStored(rec.clock_in, calc.recordDay(rec));
+  return ms === null ? null : new Date(ms).toISOString();
+}
+
 // MissingItem：{ recordId, date, clockIn, promptCount, request }
 function buildMissingItem(raw, rec) {
   return {
     recordId: rec.id,
     date: calc.recordDay(rec),
-    clockIn: rec.clock_in,
+    clockIn: missingClockIn(rec),
     promptCount: promptCountOf(raw, rec.id),
     request: formatRequest(openRequestForRecord(raw, rec.id)) || null,
   };
@@ -501,13 +507,15 @@ function withdraw(db, { actor, id, version, nowMs } = {}) {
 // markSeen／countPrompt
 // ---------------------------------------------------------------------------
 // 員工看過處理結果。只動 seen_at，不改版本與更新時間。
+// 只有 APPROVED、SUPERSEDED（已有結果）才能標已看過；待確認時先標，之後主管確認了員工會看不到結果通知。
 function markSeen(db, { actor, id, nowMs } = {}) {
   if (!ensureTables(db)) return unavailable();
   const now = nowOf(nowMs);
   const raw = getRawDb(db);
   return runTx(db, 'markSeen', () => {
-    const row = raw.prepare(`SELECT id FROM ${REQ_TABLE} WHERE id = ? AND user_id = ?`).get(id, actor.id);
+    const row = raw.prepare(`SELECT id, status FROM ${REQ_TABLE} WHERE id = ? AND user_id = ?`).get(id, actor.id);
     if (!row) return fail(404, '找不到這筆申請');
+    if (row.status !== 'APPROVED' && row.status !== 'SUPERSEDED') return fail(409, MSG_STALE);
     raw
       .prepare(`UPDATE ${REQ_TABLE} SET seen_at = ? WHERE id = ? AND seen_at IS NULL`)
       .run(new Date(now).toISOString(), row.id);

@@ -205,6 +205,7 @@ describe('punch-fix-store', () => {
     });
     expect(r.ok).toBe(false);
     expect(r.status).toBe(400);
+    expect(r.error).toBe('這筆不是待補登的紀錄');
     expect(reqRows()).toHaveLength(0);
 
     raw.prepare('DELETE FROM attendance_records WHERE id = ?').run(exact); // 避免兩筆互相重疊
@@ -234,6 +235,7 @@ describe('punch-fix-store', () => {
     expect(submit({ kind: 'CLOCK_OUT', recordId: old, clockOut: '21:00' })).toMatchObject({
       ok: false,
       status: 400,
+      error: '只能申請 31 天內的補登',
     });
     const ok = pendingRecord(emp, d31, '20:00');
     expect(submit({ kind: 'CLOCK_OUT', recordId: ok, clockOut: '21:00' }).ok).toBe(true);
@@ -684,6 +686,149 @@ describe('punch-fix-store', () => {
 
     raw.prepare('UPDATE users SET exclude_from_attendance = 1 WHERE id = ?').run(emp.id);
     expect(store.listMine(t.db, { actor: emp, nowMs: NOW }).missing).toEqual([]);
+  });
+
+  test('兩張待確認的整天申請互相重疊會被擋；不重疊的可以', () => {
+    const full = (clockIn, clockOut) =>
+      submit({ kind: 'FULL_DAY', date: YESTERDAY, clockIn, clockOut });
+    expect(full('09:00', '12:00').ok).toBe(true);
+    const r = full('11:00', '13:00');
+    expect(r).toMatchObject({
+      ok: false,
+      status: 400,
+      error: '和 12/14 09:00 的班重疊，請確認時間',
+    });
+    expect(reqRows()).toHaveLength(1);
+    expect(full('12:00', '14:00').ok).toBe(true); // 首尾相接不算重疊
+    expect(reqRows()).toHaveLength(2);
+  });
+
+  test('整天申請的 edit：改成與其他待確認申請重疊被擋、不重疊通過', () => {
+    expect(
+      submit({ kind: 'FULL_DAY', date: YESTERDAY, clockIn: '09:00', clockOut: '12:00' }).ok
+    ).toBe(true);
+    const b = submit({ kind: 'FULL_DAY', date: YESTERDAY, clockIn: '13:00', clockOut: '15:00' });
+    expect(b.ok).toBe(true);
+    const edit = (clockIn, clockOut, version) =>
+      store.edit(t.db, {
+        actor: emp,
+        id: b.request.id,
+        version,
+        clockIn,
+        clockOut,
+        reason: '改一下',
+        nowMs: NOW,
+      });
+    const bad = edit('11:00', '14:00', 1);
+    expect(bad).toMatchObject({
+      ok: false,
+      status: 400,
+      error: '和 12/14 09:00 的班重疊，請確認時間',
+    });
+    expect(
+      raw.prepare('SELECT * FROM attendance_fix_requests WHERE id = ?').get(b.request.id)
+    ).toMatchObject({ version: 1, clock_in: calc.toStoredIso(YESTERDAY, '13:00') });
+    const good = edit('12:30', '15:00', 1);
+    expect(good.ok).toBe(true);
+    expect(good.request).toMatchObject({ version: 2, minutes: 150, status: 'PENDING' });
+  });
+
+  test('上班時間損毀的待補登紀錄：送出回「上班時間損毀，請找老闆處理」，不寫入', () => {
+    const id = insertRecord(emp, {
+      date: YESTERDAY,
+      clock_in: 'garbage',
+      clock_out: 'garbage',
+      duration_minutes: 0,
+      clockout_missing: 1,
+    });
+    const r = submit({ kind: 'CLOCK_OUT', recordId: id, clockOut: '21:00' });
+    expect(r).toMatchObject({ ok: false, status: 400, error: '上班時間損毀，請找老闆處理' });
+    expect(reqRows()).toHaveLength(0);
+  });
+
+  test('唯一索引衝突：交易內真的撞到索引，轉成 409 並整個回復', () => {
+    const id = pendingRecord(emp, YESTERDAY, '20:00');
+    const origPrepare = raw.prepare.bind(raw);
+    // 模擬檢查之後、寫入之前冒出另一張同一筆的待確認單（真的塞進資料庫，由唯一索引擋下）
+    const spy = jest.spyOn(raw, 'prepare').mockImplementation((sql) => {
+      if (/^\s*INSERT INTO attendance_fix_requests/.test(sql)) {
+        origPrepare(
+          `INSERT INTO attendance_fix_requests
+           (id,user_id,kind,record_id,date,orig_clock_in,clock_in,clock_out,reason,status,version,created_at,updated_at,self_handled)
+           VALUES ('racer',?,'CLOCK_OUT',?,?,?,?,?,'x','PENDING',1,'c','u',0)`
+        ).run(
+          emp.id,
+          id,
+          YESTERDAY,
+          calc.toStoredIso(YESTERDAY, '20:00'),
+          calc.toStoredIso(YESTERDAY, '20:00'),
+          calc.toStoredIso(YESTERDAY, '21:00')
+        );
+      }
+      return origPrepare(sql);
+    });
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let r;
+    let errCalls;
+    try {
+      r = submit({ kind: 'CLOCK_OUT', recordId: id, clockOut: '21:00' });
+    } finally {
+      errCalls = errSpy.mock.calls.length;
+      spy.mockRestore();
+      errSpy.mockRestore();
+    }
+    expect(r).toEqual({ ok: false, status: 409, error: '這筆已經送出過了' });
+    expect(errCalls).toBe(0); // 走的是 409 那段，不是 500 的 console.error
+    expect(reqRows()).toHaveLength(0); // 連同塞進去的那張一起回復
+    expect(logs('ATTENDANCE_FIX_SUBMIT')).toHaveLength(0);
+  });
+
+  test('markSeen：只有 APPROVED、SUPERSEDED 能標已看過；其他狀態 409 且 seen_at 不寫入', () => {
+    const id = pendingRecord(emp, YESTERDAY, '20:00');
+    const sub = submit({ kind: 'CLOCK_OUT', recordId: id, clockOut: '21:00' });
+    const seenAt = () =>
+      raw.prepare('SELECT seen_at FROM attendance_fix_requests WHERE id = ?').get(sub.request.id)
+        .seen_at;
+    for (const status of ['PENDING', 'REJECTED', 'WITHDRAWN']) {
+      raw
+        .prepare('UPDATE attendance_fix_requests SET status = ? WHERE id = ?')
+        .run(status, sub.request.id);
+      const before = tableState();
+      expect(store.markSeen(t.db, { actor: emp, id: sub.request.id, nowMs: NOW })).toEqual({
+        ok: false,
+        status: 409,
+        error: '這筆已變更，請重新整理',
+      });
+      expect(seenAt()).toBeNull();
+      expect(tableState()).toBe(before);
+    }
+    for (const status of ['APPROVED', 'SUPERSEDED']) {
+      raw
+        .prepare('UPDATE attendance_fix_requests SET status = ?, seen_at = NULL WHERE id = ?')
+        .run(status, sub.request.id);
+      expect(store.markSeen(t.db, { actor: emp, id: sub.request.id, nowMs: NOW }).ok).toBe(true);
+      expect(seenAt()).toBe(new Date(NOW).toISOString());
+    }
+  });
+
+  test('漏卡項目的 clockIn：解析得出來回 UTC ISO（無時區舊格式當 +8），解析不出回 null', () => {
+    const legacy = insertRecord(emp, {
+      date: YESTERDAY,
+      clock_in: '2026-12-14T20:00:00', // 無時區 -> +8 -> 12:00Z
+      clock_out: '2026-12-14T20:00:00',
+      duration_minutes: 0,
+      clockout_missing: 1,
+    });
+    const broken = insertRecord(emp, {
+      date: addDays(TODAY, -2),
+      clock_in: 'garbage',
+      clock_out: 'garbage',
+      duration_minutes: 0,
+      clockout_missing: 1,
+    });
+    const { missing } = store.listMine(t.db, { actor: emp, nowMs: NOW });
+    expect(missing.find((m) => m.recordId === legacy).clockIn).toBe('2026-12-14T12:00:00.000Z');
+    expect(missing.find((m) => m.recordId === broken).clockIn).toBeNull();
   });
 
   test('validateTimes：沒傳 tooLongMessage 時文字不變，傳了才換', () => {
