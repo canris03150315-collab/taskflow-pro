@@ -486,6 +486,35 @@ describe('補登前端模型（修正輪）', () => {
     expect(P.submitOutcome(timeout, gone, old, { immediate: true })).toBe('retry');
   });
 
+  test('修改既有申請撞到另一張：409「這筆已經送出過了」一律 error，不看重抓結果；斷線才比版本', () => {
+    const pendingA = req({
+      id: 'rq-a',
+      kind: 'FULL_DAY',
+      recordId: null,
+      status: 'PENDING',
+      version: 1,
+    });
+    // A 仍是 PENDING v1：不能當成已送出
+    expect(P.submitOutcome(dup, mineOf([], [pendingA]), pendingA)).toBe('error');
+    // A 原本是 REJECTED、重抓後仍是 REJECTED 或變 PENDING（別處改的）：都是 error
+    const rejectedA = req({
+      id: 'rq-a',
+      kind: 'FULL_DAY',
+      recordId: null,
+      status: 'REJECTED',
+      version: 2,
+    });
+    expect(P.submitOutcome(dup, mineOf([], [rejectedA]), rejectedA)).toBe('error');
+    expect(P.submitOutcome(dup, mineOf([], [{ ...rejectedA, status: 'PENDING' }]), rejectedA)).toBe(
+      'error'
+    );
+    // 斷線：版本變大 → 仍是 sent；版本沒變 → retry
+    expect(P.submitOutcome(timeout, mineOf([], [{ ...pendingA, version: 2 }]), pendingA)).toBe(
+      'sent'
+    );
+    expect(P.submitOutcome(timeout, mineOf([], [pendingA]), pendingA)).toBe('retry');
+  });
+
   test('M7 punchStatusLabel：主管看 PENDING 是「待確認」，員工看「等主管確認」，其他狀態兩邊相同', () => {
     expect(P.punchStatusLabel('PENDING', 'reviewer')).toBe('待確認');
     expect(P.punchStatusLabel('PENDING', 'employee')).toBe('等主管確認');

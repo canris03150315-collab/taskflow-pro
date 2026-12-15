@@ -370,7 +370,8 @@ export function submitOutcome(
   if ('id' in target) {
     const now = resolveTarget(target, latest);
     if (!now || !('id' in now) || now.status !== 'PENDING') return fallback;
-    return dup || target.status !== 'PENDING' || now.version > target.version ? 'sent' : fallback;
+    if (dup) return 'error'; // 修改撞到另一張申請：伺服器明確拒絕，不是「已送出」
+    return target.status !== 'PENDING' || now.version > target.version ? 'sent' : fallback;
   }
   const wantMs = parseStored(target.clockIn, null);
   const found = (latest.requests || []).some(

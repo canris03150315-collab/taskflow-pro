@@ -597,6 +597,48 @@ test('M7 主管卡片上 PENDING 寫「待確認」，員工端橫幅仍寫「�
   ).toHaveText('等主管確認');
 });
 
+test('M4 修改整天申請 A 的上班時間撞到另一張 B：顯示伺服器的 409 文字，面板留著，不顯示已送出，A 沒變', async ({
+  page,
+  guard,
+}) => {
+  guard.expectError(NET_NOISE);
+  const { emp } = await newEmp();
+  const d = twDayOffset(-3);
+  const mk = async (inHm: string, outHm: string) => {
+    const r = await submitFix(emp, {
+      kind: 'FULL_DAY',
+      date: d,
+      clockIn: inHm,
+      clockOut: outHm,
+      reason: '忘了打',
+    });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    return r.json.request;
+  };
+  const A = await mk('08:00', '12:00');
+  await mk('13:00', '17:00');
+  await uiLogin(page, emp);
+  await page.getByTestId('fix-banner-more').click();
+  await page
+    .locator('[data-testid="fix-banner"] [data-kind="pending"]', { hasText: '08:00' })
+    .getByTestId('fix-edit')
+    .click();
+  await expect(page.getByTestId('fix-sheet')).toBeVisible();
+  await page.getByTestId('fix-in-time').fill('13:00');
+  await page.getByTestId('fix-time').fill('17:30');
+  await page.getByTestId('fix-submit').click();
+
+  await expect(page.getByTestId('fix-error')).toHaveText('這筆已經送出過了');
+  await expect(page.getByTestId('fix-sheet')).toBeVisible();
+  await expect(page.getByTestId('fix-in-time')).toHaveValue('13:00');
+  await expect(page.getByTestId('fix-time')).toHaveValue('17:30');
+  await expect(page.getByTestId('att-widget-notice')).toHaveCount(0);
+  const a = (await mine(emp)).requests.find((r: any) => r.id === A.id);
+  expect(a.version).toBe(A.version);
+  expect(a.clockIn).toBe(A.clockIn);
+  expect(a.clockOut).toBe(A.clockOut);
+});
+
 // ---------------------------------------------------------------------------
 // 375px
 // ---------------------------------------------------------------------------
