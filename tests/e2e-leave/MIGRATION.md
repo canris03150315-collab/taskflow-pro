@@ -1013,3 +1013,35 @@ N23 明天＋特休三次點擊送出；N24 自訂日期結束日自動帶入；
 - U3、U1、U2 會把截圖存到 `DC_SHOTS`（沒設則用 scratchpad 的 `datacenter/shots`）。
 - 「工作報表中心」分頁的資料是工作日誌（`/api/work-logs/range`）；舊 `/api/reports` 已於 2026-06-02 移除，e2e 不寫 `reports` 表。測試後端一律用標準指令啟動。
 - 修正輪二：新增 `datacenter-round2`（R1 快取命中競態、R2 右緣捲動提示與固定欄、R3 放寬鈕只放寬、R4 分頁鍵盤與 ARIA、R5 回頭切換不重打 API、R6 友善錯誤訊息）。匯出鈕文字非出勤分頁改為「匯出 N 筆／匯出篩選後 N 筆」；任務未解析提示加「不限所選日期」。尺寸斷言的 44／16 門檻容許 0.5px 次像素誤差。後端啟動要帶 `PORT=3001`（.env 的 PORT 會蓋過 --port 以外的設定）。
+
+## 補登打卡（`feat/punch-fix-requests`；`punch-fix-employee`、`punch-fix-review`、`punch-fix-wave`）
+
+`playwright.config.ts` 的 `testMatch` 要含 `punch`（`/(leave|attendance|datacenter|punch)-.*\.spec\.ts/`；執行目錄與 repo 副本兩邊都要加）。
+
+### 三支 spec
+- `punch-fix-employee.spec.ts`（18 條）：員工端。昨天忘打下班卡 → 按上班打卡 → 面板跳出 → 送出 → 橫幅；晚點再補兩次後不再跳；夜班預覽「12 小時 10 分」；被退回改完重送；`GET fixes/mine` 回 500 時打卡照常；「補登打卡」選 20 天前的日期；中午才打上班卡補 08:30–12:00；斷線的各種情況；換帳號看不到對方橫幅；375px。
+- `punch-fix-review.spec.ts`（15 條）：主管端。待我審核的補登卡片、確認、退回理由、黃標、紅字、重疊、員工剛改過的 409、老闆自行補登的筆數、375px。
+- `punch-fix-wave.spec.ts`（20 條）：總檢查修正輪（I1 退回列有「撤回」、I2 請求卡住的逾時防護、M1–M8）。逾時的測試用 `page.clock.install()` 加 `fastForward(26000)`，不真的等 25 秒。
+
+### 新增 testid
+- 員工端：`fix-banner`、`fix-banner-more`、`fix-open`、`fix-later`、`fix-close`、`fix-submit`、`fix-in`、`fix-time`、`fix-nextday`、`fix-now`（用剛才按下班的時間）、`fix-preview`、`fix-reason-<key>`、`fix-reason-text`、`fix-error`、`fix-edit`、`fix-resend`、`fix-withdraw`、`fix-dismiss`、`fix-day-open|today|yesterday|other|date`（補登打卡）。
+- 主管端：`punch-card`（`data-punch-id`、`data-status`）、`punch-approve`、`punch-reject`、`punch-flag`、`punch-waiting`、`punch-recent`、`punch-same-day`、`punch-note`、`punch-duration`、`punch-reason`、`punch-reject-sheet`、`punch-reject-text`、`punch-reject-confirm`、`punch-reject-error`、`inbox-filter-punch`。
+- 總覽：`att-fix-review-line`（N 筆補登等你確認）、`att-fix-status-<recordId>`（已申請／等員工申請）、`att-boss-self`（本月老闆自行補登）。
+
+### `insertPunch`（`helpers.ts`）
+直接對測試資料庫寫一筆打卡紀錄（不經 API，所以不受「現在時間」限制），回傳紀錄編號。
+- 上班時間二選一：`startedHoursAgo`（從現在往回推幾小時，可小數）或 `twDate` ＋ `twTime`（台灣日期與 `HH:mm`）。
+- `out`：上班後幾分鐘下班（有下班才有工時）；沒給＝還在上班中。
+- `missing: true`：標成「待補登」（下班時間複製上班時間、工時 0、`clockout_missing=1`，與後端標記的樣子一致）。
+- 只寫 `TASKFLOW_TEST_DB` 指的資料庫；底層的 `insertAttendance` 可指定任意欄位（含無時區的舊格式字串）。
+- 日期輔助：`twDate()`、`twDayOffset(n)`、`twIso(date, 'HH:mm')`，都以台灣時間（UTC+8）為準，與電腦時區無關。
+
+### 測試部門累積會讓測試變慢（清理做法）
+- 每個測試用 `createDept()` 建一個 `E2E部門-<亂數>` 部門與數個使用者，從不刪除。跑多輪之後，測試資料庫累積數千個部門（12/15 實測 6078 個 `E2E部門` 與 1264 個使用者），老闆與經理的畫面要列出全部部門，頁面越來越慢。`attendance-board` 的 B3 貼著 60 秒上限，就是因為這樣逾時（整套出現過 1 條失敗）。
+- 數字相關的測試（筆數、待確認數量）一律只看自己建的部門，或用「補登前的筆數 + 1」，不要寫死總數。老闆與經理看到的「N 筆補登等你確認」會包含資料庫裡所有人的待確認，數字很大不代表有問題。
+- 清理：**不要動 repo 的 `backend/data`**。把測試資料庫整個資料夾複製一份（含 `.db-key` 與 `taskflow.db`、`-wal`、`-shm`），在複本上用 better-sqlite3 在同一個交易裡刪掉名稱以 `E2E部門` 開頭的部門，以及這些部門與其使用者所屬的資料（假單、假額度、排班、排班規則、休假規則、批次、工作日誌、財務紀錄、上班時間設定、打卡紀錄、補登申請與提醒次數），最後 `vacuum`。清完部門只剩原本的幾個、使用者不動。後端用 `-d <複本路徑>` 啟動，`TASKFLOW_TEST_DB` 指向複本內的 `taskflow.db`。
+- 建議：每跑完約三輪完整 e2e，或發現 B3 逾時，就重新複製乾淨的一份再跑。
+
+### 其他
+- 出勤 e2e 不要在台灣時間 23:30–00:15 跑（見上面「e2e 不要跨午夜跑」）。
+- 後端 `PORT` 要用環境變數設 3001：`backend/.env` 裡的 `PORT` 比 `-p` 優先，不設會監聽在別的埠，globalSetup 會說「本機服務沒起來」。
