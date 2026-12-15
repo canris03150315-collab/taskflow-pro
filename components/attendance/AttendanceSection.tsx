@@ -20,6 +20,8 @@ interface AttendanceSectionProps {
   getDeptName: (deptId: string) => string;
   exportRef: MutableRefObject<(() => Record<string, string | number>[]) | null>;
   onExportInfo?: (info: { count: number; filtered: boolean } | null) => void;
+  /** 今日總覽點「N 筆補登等你確認」：到假表頁的待我審核 */
+  onOpenPunchReview?: () => void;
 }
 
 /**
@@ -38,6 +40,7 @@ export function AttendanceSection({
   getDeptName,
   exportRef,
   onExportInfo,
+  onOpenPunchReview,
 }: AttendanceSectionProps) {
   const isEmployee = currentUser.role === Role.EMPLOYEE;
   const canSetRules = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
@@ -90,6 +93,7 @@ export function AttendanceSection({
             canResolve={canManual}
             blockedUserId={blockedUserId}
             canSetRules={canSetRules}
+            onOpenPunchReview={onOpenPunchReview}
           />
         ) : (
           <DayDetail

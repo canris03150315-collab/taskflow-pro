@@ -40,6 +40,8 @@ interface DepartmentDataViewProps {
   tasks: Task[];
   reports: Report[];
   financeRecords: FinanceRecord[];
+  /** 今日出勤總覽點「N 筆補登等你確認」：到假表頁的待我審核 */
+  onOpenPunchReview?: () => void;
 }
 
 export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
@@ -49,6 +51,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
   tasks,
   reports,
   financeRecords,
+  onOpenPunchReview,
 }) => {
   const toast = useToast();
   const isBossRole = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
@@ -540,6 +543,7 @@ export const DepartmentDataView: React.FC<DepartmentDataViewProps> = ({
             getDeptName={getDeptName}
             exportRef={attExportRef}
             onExportInfo={setAttExportInfo}
+            onOpenPunchReview={onOpenPunchReview}
           />
         )}
         {!isAtt && !rangeError && (

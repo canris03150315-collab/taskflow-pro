@@ -441,3 +441,38 @@ export function requestReasonFields(reason: string): { chip: string; other: stri
   const chip = FIX_REASON_CHIPS.find((c) => c !== OTHER_CHIP && c === reason);
   return chip ? { chip, other: '' } : { chip: OTHER_CHIP, other: reason };
 }
+
+// ---------------------------------------------------------------------------
+// 主管端（Task 7）
+// ---------------------------------------------------------------------------
+
+/** 能看到補登申請的角色（伺服器仍會依部門與層級過濾；一般員工即使有「審核假期」權限也不行） */
+export function canSeePunchReview(role: string | undefined | null): boolean {
+  return role === 'BOSS' || role === 'MANAGER' || role === 'SUPERVISOR';
+}
+
+/**
+ * 把「待確認清單」「已處理清單」「剛處理過的」合成收件匣要的清單，同一張申請只留一份：
+ * 版本號大的贏；版本相同時 剛處理過的 > 待確認 > 已處理（剛處理過的是伺服器回傳的新狀態）。
+ * 員工退回後重送，版本會變大，所以重送的申請會蓋掉主管畫面上舊的「已退回」。
+ */
+export function mergePunchFixes(
+  pending: PunchFixReviewItem[],
+  done: PunchFixReviewItem[],
+  handled: Map<string, PunchFixReviewItem>
+): PunchFixReviewItem[] {
+  const out = new Map<string, PunchFixReviewItem>();
+  const put = (it: PunchFixReviewItem) => {
+    const cur = out.get(it.id);
+    if (!cur || it.version >= cur.version) out.set(it.id, it);
+  };
+  done.forEach(put);
+  pending.forEach(put);
+  handled.forEach(put);
+  return [...out.values()];
+}
+
+/** 部門的待確認補登筆數（部門下拉的數字用） */
+export function countPendingPunchByDept(fixes: PunchFixReviewItem[], deptId: string): number {
+  return fixes.filter((f) => f.status === 'PENDING' && f.department === deptId).length;
+}

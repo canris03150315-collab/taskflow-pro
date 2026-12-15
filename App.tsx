@@ -49,6 +49,7 @@ import {
   isStaleResponse,
   countPendingTotal,
 } from './components/leave/leaveModel';
+import { PunchFixReviewItem, canSeePunchReview } from './components/attendance/punchFixModel';
 
 // 動態載入大型組件 - 程式碼分割優化
 import { FloatingChatButton } from './components/FloatingChatButton';
@@ -149,6 +150,12 @@ function AppContent() {
   const [scheduleSignal, setScheduleSignal] = useState(0);
   const scheduleSignalTimerRef = useRef<number | null>(null);
   const punchFixTimerRef = useRef<number | null>(null);
+  // 等我確認的補登申請（伺服器已依權限過濾；只有主管、經理、老闆會抓）
+  const [pendingPunchFixes, setPendingPunchFixes] = useState<PunchFixReviewItem[]>([]);
+  const punchFetchSeqRef = useRef(0);
+  const punchReviewerRef = useRef(false);
+  // 從今日總覽點「N 筆補登等你確認」：每次 +1，假表頁據此切到待我審核
+  const [openReviewSignal, setOpenReviewSignal] = useState(0);
   // 請假 WS 事件的重抓去抖（批次批准會連發很多 LEAVE_UPDATED）；本人動作後的直接重抓不經這裡
   const leaveRefreshTimerRef = useRef<number | null>(null);
   const [backendVersion, setBackendVersion] = useState<string>('載入中...');
@@ -332,6 +339,35 @@ function AppContent() {
     }
   };
 
+  punchReviewerRef.current = canSeePunchReview(currentUser?.role);
+
+  // 只重抓等我確認的補登；失敗保留舊值（不當成 0 筆），也不影響請假與排休
+  const refreshPendingPunchFixes = async () => {
+    if (!punchReviewerRef.current) return;
+    const requestedBy = currentUserIdRef.current;
+    const seq = ++punchFetchSeqRef.current;
+    try {
+      const list = await api.attendance.fixes.review('pending');
+      // 帳號換了、或已有更新的請求：丟棄這份回應
+      if (!requestedBy || currentUserIdRef.current !== requestedBy) return;
+      if (seq !== punchFetchSeqRef.current) return;
+      setPendingPunchFixes(Array.isArray(list) ? list : []);
+    } catch (error) {
+      console.error('更新待確認補登失敗:', error);
+    }
+  };
+
+  // 換人或登出：清掉上一個人的補登清單
+  useEffect(() => {
+    punchFetchSeqRef.current++;
+    setPendingPunchFixes([]);
+  }, [currentUser?.id]);
+
+  // 離開假表頁就收掉「切到待我審核」的訊號，下次從側欄進來才不會被硬切分頁
+  useEffect(() => {
+    if (currentPage !== 'leaves') setOpenReviewSignal(0);
+  }, [currentPage]);
+
   // 側欄待審數的更新時機：登入後、回到前景、審核者每 60 秒（頁面可見時）。全 App 只有這一個計時器
   const reviewerUserId =
     currentUser && getReviewScope(currentUser) !== 'NONE' ? currentUser.id : null;
@@ -340,6 +376,7 @@ function AppContent() {
     const tick = () => {
       refreshLeaves(true);
       refreshPendingSchedules().then(() => setRefreshTick((t) => t + 1));
+      void refreshPendingPunchFixes();
     };
     tick();
     const onVisible = () => {
@@ -357,7 +394,8 @@ function AppContent() {
   }, [reviewerUserId]);
 
   const pendingReviewTotal = currentUser
-    ? countPendingTotal(leaves, pendingSchedules, currentUser)
+    ? countPendingTotal(leaves, pendingSchedules, currentUser) +
+      (canSeePunchReview(currentUser.role) ? pendingPunchFixes.length : 0)
     : 0;
 
   useEffect(() => {
@@ -521,6 +559,7 @@ function AppContent() {
         punchFixTimerRef.current = window.setTimeout(() => {
           punchFixTimerRef.current = null;
           window.dispatchEvent(new Event('punch-fix-updated'));
+          void refreshPendingPunchFixes();
         }, 500);
       }
 
@@ -2138,6 +2177,9 @@ function AppContent() {
                   refreshTick={refreshTick}
                   scheduleSignal={scheduleSignal}
                   appPendingScheduleIds={pendingSchedules.map((s) => s.id)}
+                  punchFixes={pendingPunchFixes}
+                  onPunchFixesChanged={() => void refreshPendingPunchFixes()}
+                  openReviewSignal={openReviewSignal}
                 />
               )}
               {currentPage === 'personnel' && (
@@ -2223,6 +2265,10 @@ function AppContent() {
                   tasks={tasks}
                   reports={reports}
                   financeRecords={financeRecords}
+                  onOpenPunchReview={() => {
+                    setCurrentPage('leaves');
+                    setOpenReviewSignal((n) => n + 1);
+                  }}
                 />
               )}
               {currentPage === 'forum' && (

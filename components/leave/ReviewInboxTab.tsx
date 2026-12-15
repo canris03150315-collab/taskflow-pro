@@ -19,19 +19,22 @@ import {
 } from './leaveModel';
 import { StatusChip } from './parts/StatusChip';
 import { CardMenu, MenuItem } from './parts/CardMenu';
+import { PunchFixReviewCard } from '../attendance/PunchFixReviewCard';
+import { PunchFixReviewItem, canSeePunchReview } from '../attendance/punchFixModel';
 
 type StatusView = 'pending' | 'done';
-type KindFilter = 'all' | 'leave' | 'schedule';
+type KindFilter = 'all' | 'leave' | 'schedule' | 'punch';
 
 interface InboxItem {
-  key: string; // 'leave:<id>' | 'schedule:<id>'
-  kind: 'leave' | 'schedule';
+  key: string; // 'leave:<id>' | 'schedule:<id>' | 'punch:<id>'
+  kind: 'leave' | 'schedule' | 'punch';
   ownerId: string;
   deptId: string;
   status: string;
   dateKey: string; // 排序用：請假 start_date／排休該月 1 日
   leave?: LeaveRequest;
   schedule?: ScheduleRequest;
+  punch?: PunchFixReviewItem;
 }
 
 const DONE_PAGE = 30;
@@ -63,6 +66,14 @@ interface ReviewInboxTabProps {
   /** 批次批准進行中：鎖住批次鈕與所有單張批准／駁回鈕 */
   batchBusy: boolean;
   onBatchApprove: (keys: string[]) => void;
+  /** 補登申請（已與剛處理過的合併；伺服器已依權限過濾，這裡不套請假的審核權限） */
+  punchFixes: PunchFixReviewItem[];
+  /** 補登卡片內的提示（鍵為申請編號） */
+  punchNotes: Record<string, string>;
+  onApprovePunch: (fix: PunchFixReviewItem) => Promise<boolean | void>;
+  onRejectPunch: (fix: PunchFixReviewItem) => void;
+  /** 切到「已處理」時通知 LeavePage（第一次才會去抓補登的已處理清單） */
+  onOpenDone: () => void;
 }
 
 const btn =
@@ -110,6 +121,11 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusView, kind, leaveType]);
 
+  useEffect(() => {
+    if (statusView === 'done') props.onOpenDone();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusView]);
+
   const items = useMemo<InboxItem[]>(() => {
     const out: InboxItem[] = [];
     for (const l of leaves) {
@@ -136,13 +152,29 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
         schedule: s,
       });
     }
+    for (const f of props.punchFixes) {
+      out.push({
+        key: `punch:${f.id}`,
+        kind: 'punch',
+        ownerId: f.userId,
+        deptId: f.department,
+        status: f.status,
+        dateKey: f.date,
+        punch: f,
+      });
+    }
     return out;
-  }, [leaves, schedules, canReviewItem]);
+  }, [leaves, schedules, canReviewItem, props.punchFixes]);
+
+  const nameOf = (it: InboxItem) =>
+    it.kind === 'punch' ? it.punch!.userName || getUserName(it.ownerId) : getUserName(it.ownerId);
 
   const isPendingItem = (it: InboxItem) =>
     it.kind === 'leave' ? isPendingLeave(it.status) : it.status === 'PENDING';
   const isDoneItem = (it: InboxItem) =>
-    it.status === 'APPROVED' || it.status === 'REJECTED' || it.status === 'CANCELLED';
+    it.kind === 'punch'
+      ? it.status === 'APPROVED' || it.status === 'REJECTED' || it.status === 'SUPERSEDED'
+      : it.status === 'APPROVED' || it.status === 'REJECTED' || it.status === 'CANCELLED';
 
   const q = search.trim().toLowerCase();
   const visible = useMemo(() => {
@@ -152,7 +184,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
         if (normalizeLeaveType(it.leave!.leave_type) !== leaveType) return false;
       }
       if (reviewScope === 'ALL' && dept !== 'all' && it.deptId !== dept) return false;
-      if (q && !(getUserName(it.ownerId) || '').toLowerCase().includes(q)) return false;
+      if (q && !(nameOf(it) || '').toLowerCase().includes(q)) return false;
       return statusView === 'pending'
         ? isPendingItem(it) || handledKeys.has(it.key)
         : isDoneItem(it);
@@ -189,7 +221,7 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
     const m = new Map<string, { title: string; rows: InboxItem[] }>();
     for (const it of shown) {
       const gk = reviewScope === 'ALL' ? it.deptId : it.ownerId;
-      const title = reviewScope === 'ALL' ? getDeptName(it.deptId) : getUserName(it.ownerId);
+      const title = reviewScope === 'ALL' ? getDeptName(it.deptId) : nameOf(it);
       if (!m.has(gk)) m.set(gk, { title, rows: [] });
       m.get(gk)!.rows.push(it);
     }
@@ -243,6 +275,9 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
               ['all', '全部', 'inbox-filter-all'],
               ['leave', '請假', 'inbox-filter-leave'],
               ['schedule', '排休', 'inbox-filter-schedule'],
+              ...(canSeePunchReview(currentUser.role)
+                ? ([['punch', '補登', 'inbox-filter-punch']] as const)
+                : []),
             ] as const
           ).map(([k, label, tid]) => (
             <button
@@ -334,7 +369,18 @@ export function ReviewInboxTab(props: ReviewInboxTabProps) {
               <h2 className="text-sm font-bold text-slate-500">{g.title}</h2>
             )}
             {g.rows.map((it) =>
-              it.kind === 'leave' ? (
+              it.kind === 'punch' ? (
+                <Fragment key={it.key}>
+                  <PunchReviewCardHost
+                    fix={it.punch!}
+                    deptName={getDeptName(it.deptId)}
+                    note={props.punchNotes[it.punch!.id]}
+                    locked={props.batchBusy}
+                    onApprove={props.onApprovePunch}
+                    onReject={props.onRejectPunch}
+                  />
+                </Fragment>
+              ) : it.kind === 'leave' ? (
                 <Fragment key={it.key}>
                   <LeaveReviewCard
                     leave={it.leave!}
@@ -409,6 +455,36 @@ function useBusyAction(status: string): [boolean, (run: () => Promise<boolean | 
       .finally(() => window.clearTimeout(timer));
   };
   return [busy, run];
+}
+
+/** 補登卡片：確認沿用 useBusyAction（失敗回 false 立刻解鎖），退回只是開面板 */
+function PunchReviewCardHost({
+  fix,
+  deptName,
+  note,
+  locked,
+  onApprove,
+  onReject,
+}: {
+  fix: PunchFixReviewItem;
+  deptName: string;
+  note?: string;
+  locked: boolean;
+  onApprove: (f: PunchFixReviewItem) => Promise<boolean | void>;
+  onReject: (f: PunchFixReviewItem) => void;
+}) {
+  const [busyOwn, runApprove] = useBusyAction(fix.status);
+  return (
+    <PunchFixReviewCard
+      fix={fix}
+      userName={fix.userName}
+      deptName={deptName}
+      busy={busyOwn || locked}
+      note={note}
+      onApprove={() => runApprove(() => onApprove(fix))}
+      onReject={() => onReject(fix)}
+    />
+  );
 }
 
 /** 批准後人力提示：要有文字，不能只靠顏色 */

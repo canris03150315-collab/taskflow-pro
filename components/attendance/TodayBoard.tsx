@@ -57,6 +57,8 @@ interface TodayBoardProps {
   blockedUserId?: string;
   /** 只有 BOSS／MANAGER 能設定上班時間 */
   canSetRules: boolean;
+  /** 點「N 筆補登等你確認」：到假表頁的待我審核 */
+  onOpenPunchReview?: () => void;
 }
 
 const BANNER_PREVIEW = 5;
@@ -76,6 +78,7 @@ export function TodayBoard({
   canResolve,
   blockedUserId,
   canSetRules,
+  onOpenPunchReview,
 }: TodayBoardProps) {
   const [data, setData] = useState<TodayResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -394,9 +397,16 @@ export function TodayBoard({
           >
             今天 {fmtDayLabel(data.date)}
           </h3>
-          <span data-testid="att-updated-at" className="text-xs text-slate-500">
-            更新於 {fmtHm(checkedIso || data.nowIso)}
-          </span>
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <span data-testid="att-updated-at" className="text-xs text-slate-500">
+              更新於 {fmtHm(checkedIso || data.nowIso)}
+            </span>
+            {(data.bossSelfCount ?? 0) > 0 && (
+              <span data-testid="att-boss-self" className="text-xs text-slate-600">
+                本月老闆自行補登 {data.bossSelfCount} 筆
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex gap-2 shrink-0">
           <button
@@ -541,6 +551,22 @@ export function TodayBoard({
         </div>
       )}
 
+      {/* 補登申請：等我確認的筆數（點了到待我審核）；「本月老闆自行補登」放在標題列，不佔第一屏的高度 */}
+      {(data.fixReview?.pending ?? 0) > 0 && (
+        <button
+          type="button"
+          data-testid="att-fix-review-line"
+          onClick={onOpenPunchReview}
+          className="w-full min-h-[44px] rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-left text-sm font-bold text-blue-900 hover:bg-blue-100 flex items-center justify-between gap-2"
+        >
+          <span>
+            {data.fixReview!.pending} 筆補登等你確認
+            {data.fixReview!.overdue > 0 && `，其中 ${data.fixReview!.overdue} 筆已超過 3 天`}
+          </span>
+          <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+        </button>
+      )}
+
       {/* 待補登橫幅（近 30 天）：預設單行，點右邊或「待補登」卡才展開 */}
       {fixes.length > 0 && (
         <section
@@ -591,6 +617,18 @@ export function TodayBoard({
                         {fmtDayLabel(f.date).split('（')[0]}{' '}
                         {fmtHm(f.clockIn || f.clockInAt, f.date)} 上班
                       </span>
+                      {f.requestStatus !== undefined && (
+                        <span
+                          data-testid={`att-fix-status-${f.recordId}`}
+                          className="block sm:inline sm:ml-2 text-xs font-bold text-slate-600"
+                        >
+                          {f.requestStatus === 'PENDING'
+                            ? '已申請'
+                            : typeof f.daysAgo === 'number' && f.daysAgo > 0
+                              ? `等員工申請（已 ${f.daysAgo} 天）`
+                              : '等員工申請'}
+                        </span>
+                      )}
                     </span>
                     {canResolve && canManageRow(f, blockedUserId) && (
                       <button

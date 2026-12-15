@@ -387,3 +387,63 @@ describe('補登面板輔助（Task 6）', () => {
     expect(P.requestReasonFields('電腦壞了')).toEqual({ chip: '其他', other: '電腦壞了' });
   });
 });
+
+describe('補登前端模型（主管端）', () => {
+  const item = (over = {}) => ({
+    ...req(),
+    waitingDays: 0,
+    overdue: false,
+    recentCount: 0,
+    dayInfo: null,
+    flags: [],
+    sameDayShifts: [],
+    ...over,
+  });
+
+  test('canSeePunchReview：只有老闆、經理、主管', () => {
+    expect(P.canSeePunchReview('BOSS')).toBe(true);
+    expect(P.canSeePunchReview('MANAGER')).toBe(true);
+    expect(P.canSeePunchReview('SUPERVISOR')).toBe(true);
+    expect(P.canSeePunchReview('EMPLOYEE')).toBe(false);
+    expect(P.canSeePunchReview(undefined)).toBe(false);
+  });
+
+  test('mergePunchFixes：同一張只留一份；版本大的贏，同版本 剛處理過 > 待確認 > 已處理', () => {
+    const pendingV1 = item({ id: 'a', version: 1, status: 'PENDING' });
+    const handledV2 = item({ id: 'a', version: 2, status: 'APPROVED' });
+    // 剛確認（v2）後，待確認清單還是舊的 v1：顯示剛處理過的
+    let out = P.mergePunchFixes([pendingV1], [], new Map([['a', handledV2]]));
+    expect(out).toHaveLength(1);
+    expect(out[0].status).toBe('APPROVED');
+    // 員工退回後重送（v4 待確認）：蓋掉主管畫面上舊的「已退回」（v3）
+    const rejectedV3 = item({ id: 'b', version: 3, status: 'REJECTED' });
+    const resentV4 = item({ id: 'b', version: 4, status: 'PENDING' });
+    out = P.mergePunchFixes([resentV4], [], new Map([['b', rejectedV3]]));
+    expect(out[0].status).toBe('PENDING');
+    // 同版本：待確認贏過已處理清單
+    out = P.mergePunchFixes(
+      [item({ id: 'c', version: 2, status: 'PENDING' })],
+      [item({ id: 'c', version: 2, status: 'APPROVED' })],
+      new Map()
+    );
+    expect(out[0].status).toBe('PENDING');
+    // 不同張都保留
+    out = P.mergePunchFixes(
+      [item({ id: 'x' })],
+      [item({ id: 'y', status: 'APPROVED' })],
+      new Map()
+    );
+    expect(out.map((i) => i.id).sort()).toEqual(['x', 'y']);
+  });
+
+  test('countPendingPunchByDept：只算該部門、只算待確認', () => {
+    const list = [
+      item({ id: '1', department: 'A' }),
+      item({ id: '2', department: 'A', status: 'APPROVED' }),
+      item({ id: '3', department: 'B' }),
+    ];
+    expect(P.countPendingPunchByDept(list, 'A')).toBe(1);
+    expect(P.countPendingPunchByDept(list, 'B')).toBe(1);
+    expect(P.countPendingPunchByDept(list, 'C')).toBe(0);
+  });
+});

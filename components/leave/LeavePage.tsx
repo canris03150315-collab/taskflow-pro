@@ -56,6 +56,13 @@ import { RulesSheet } from './RulesSheet';
 import { DayPickerSheet, DayPickerMode } from './DayPickerSheet';
 import { RejectSheet } from './RejectSheet';
 import { ListSkeleton } from './parts/ListSkeleton';
+import { PunchRejectSheet } from '../attendance/PunchFixReviewCard';
+import {
+  PunchFixReviewItem,
+  canSeePunchReview,
+  countPendingPunchByDept,
+  mergePunchFixes,
+} from '../attendance/punchFixModel';
 
 type TabKey = 'mine' | 'review' | 'team';
 
@@ -96,6 +103,12 @@ interface LeavePageProps {
   scheduleSignal: number;
   /** App 目前的待審排休 id */
   appPendingScheduleIds: string[];
+  /** 等我確認的補登申請（App 抓；伺服器已依權限過濾，前端不另套請假的審核權限） */
+  punchFixes: PunchFixReviewItem[];
+  /** 補登處理後或需要重抓時，請 App 重抓等我確認的清單 */
+  onPunchFixesChanged: () => void;
+  /** 每次 +1 就切到「待我審核」（從今日總覽點進來） */
+  openReviewSignal: number;
 }
 
 export function LeavePage({
@@ -109,6 +122,9 @@ export function LeavePage({
   refreshTick,
   scheduleSignal,
   appPendingScheduleIds,
+  punchFixes,
+  onPunchFixesChanged,
+  openReviewSignal,
 }: LeavePageProps) {
   const toast = useToast();
 
@@ -189,16 +205,35 @@ export function LeavePage({
   // 動作後卡片留在原位：記「本次檢視中剛處理過的單」（D-1）
   const [handledKeys, setHandledKeys] = useState<Set<string>>(new Set());
   const markHandled = (key: string) => setHandledKeys((prev) => new Set(prev).add(key));
-  const clearHandled = useCallback(
-    () => setHandledKeys((prev) => (prev.size ? new Set() : prev)),
-    []
-  );
+  // 補登：剛處理過的（用伺服器回傳的新狀態）、已處理清單、卡片內的提示、退回面板
+  const [handledPunches, setHandledPunches] = useState<Map<string, PunchFixReviewItem>>(new Map());
+  const [donePunches, setDonePunches] = useState<PunchFixReviewItem[]>([]);
+  const doneLoadedRef = useRef(false);
+  const doneLoadingRef = useRef(false);
+  const [punchNotes, setPunchNotes] = useState<Record<string, string>>({});
+  const [punchRejectTarget, setPunchRejectTarget] = useState<PunchFixReviewItem | null>(null);
+  const [punchRejectBusy, setPunchRejectBusy] = useState(false);
+  const [punchRejectError, setPunchRejectError] = useState<string | null>(null);
+  const showPunch = canSeePunchReview(currentUser.role);
+  const clearHandled = useCallback(() => {
+    setHandledKeys((prev) => (prev.size ? new Set() : prev));
+    setHandledPunches((prev) => (prev.size ? new Map() : prev));
+    setPunchNotes((prev) => (Object.keys(prev).length ? {} : prev));
+  }, []);
 
   const pickTab = (tab: TabKey) => {
     userPickedTabRef.current = true;
     clearHandled();
     setActiveTab(tab);
   };
+
+  // 從今日總覽點「N 筆補登等你確認」：切到待我審核，之後不會被資料晚到的自動切換搶走（已掛載也有效）
+  useEffect(() => {
+    if (openReviewSignal <= 0 || !canApprove) return;
+    autoSwitchedRef.current = true;
+    pickTab('review');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openReviewSignal]);
 
   // 停在「我的假」滿 3 秒，或離開這個分頁／頁面時，把目前狀態寫回「已看過」
   // （資料還沒載入時不動作，也避免開發模式 StrictMode 的假卸載提早寫入）
@@ -534,6 +569,110 @@ export function LeavePage({
         pendingSignalRef.current = false;
         if (!reloaded) loadSchedules();
       }
+    }
+  };
+
+  // ---- 補登（等我確認的申請；不進批次批准）----
+  const punchItems = useMemo(
+    () => (showPunch ? mergePunchFixes(punchFixes, donePunches, handledPunches) : []),
+    [showPunch, punchFixes, donePunches, handledPunches]
+  );
+  const punchItemsRef = useRef(punchItems);
+  punchItemsRef.current = punchItems;
+  const rememberPunchHandled = (fix: PunchFixReviewItem, res: Partial<PunchFixReviewItem>) => {
+    setHandledPunches((prev) => new Map(prev).set(fix.id, { ...fix, ...res }));
+    markHandled(`punch:${fix.id}`);
+  };
+  const setPunchNote = (id: string, text: string | null) =>
+    setPunchNotes((prev) => {
+      if (text === null) {
+        if (!(id in prev)) return prev;
+        const { [id]: _drop, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [id]: text };
+    });
+
+  /** 已處理分頁第一次打開才抓（失敗下次再試）；之後只在待確認清單變動時悄悄更新 */
+  const loadDonePunches = async () => {
+    if (!showPunch || doneLoadingRef.current) return;
+    doneLoadingRef.current = true;
+    const requestedBy = currentUser.id;
+    try {
+      const list = await api.attendance.fixes.review('done');
+      if (isStaleResponse(requestedBy, currentUserIdRef.current)) return;
+      setDonePunches(Array.isArray(list) ? list : []);
+      doneLoadedRef.current = true;
+    } catch (error) {
+      console.error('載入已處理補登失敗:', error);
+    } finally {
+      doneLoadingRef.current = false;
+    }
+  };
+  const openPunchDone = () => {
+    if (!doneLoadedRef.current) void loadDonePunches();
+  };
+  const punchIdsKey = punchFixes.map((f) => `${f.id}:${f.version}`).join(',');
+  useEffect(() => {
+    if (doneLoadedRef.current) void loadDonePunches();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [punchIdsKey]);
+
+  const handleApprovePunch = async (fix: PunchFixReviewItem): Promise<boolean> => {
+    setPunchNote(fix.id, null);
+    try {
+      const res = await api.attendance.fixes.approve(fix.id, fix.version);
+      toast.success('已確認補登');
+      rememberPunchHandled(fix, res);
+      onPunchFixesChanged();
+      return true;
+    } catch (error: any) {
+      const msg = error?.message || '確認失敗';
+      if (error?.status === 400 || error?.code === 'CLOCK_IN_CHANGED') {
+        // 時間檢查沒過（含部分重疊）、上班時間被改：留在卡片內，主管可以退回
+        setPunchNote(fix.id, msg);
+      } else {
+        // 409 已變更、404／403：顯示伺服器文字並重抓
+        toast.error(msg);
+        onPunchFixesChanged();
+      }
+      return false;
+    }
+  };
+
+  const openPunchReject = (fix: PunchFixReviewItem) => {
+    setPunchRejectError(null);
+    setPunchRejectTarget(fix);
+  };
+  const closePunchReject = () => {
+    setPunchRejectTarget(null);
+    setPunchRejectError(null);
+  };
+  const handleConfirmPunchReject = async (reason: string) => {
+    if (!punchRejectTarget || punchRejectBusy || !reason) return;
+    // 用最新的版本（面板開著時資料可能已重抓）
+    const fix =
+      punchItemsRef.current.find((f) => f.id === punchRejectTarget.id) || punchRejectTarget;
+    setPunchRejectBusy(true);
+    setPunchRejectError(null);
+    try {
+      const res = await api.attendance.fixes.reject(fix.id, fix.version, reason);
+      toast.success('已退回補登');
+      rememberPunchHandled(fix, res);
+      setPunchNote(fix.id, null);
+      closePunchReject();
+      onPunchFixesChanged();
+    } catch (error: any) {
+      const msg = error?.message || '退回失敗';
+      if (error?.status === 400) {
+        setPunchRejectError(msg);
+      } else {
+        toast.error(msg);
+        closePunchReject();
+        onPunchFixesChanged();
+      }
+    } finally {
+      setPunchRejectBusy(false);
     }
   };
 
@@ -1190,9 +1329,16 @@ export function LeavePage({
             canReviewItem={canReviewItem}
             handledKeys={handledKeys}
             onClearHandled={clearHandled}
-            pendingByDept={pendingByDept}
+            pendingByDept={(deptId) =>
+              pendingByDept(deptId) + (showPunch ? countPendingPunchByDept(punchFixes, deptId) : 0)
+            }
             getUserName={getUserName}
             getDeptName={getDeptName}
+            punchFixes={punchItems}
+            punchNotes={punchNotes}
+            onApprovePunch={handleApprovePunch}
+            onRejectPunch={openPunchReject}
+            onOpenDone={openPunchDone}
             onApproveLeave={handleApproveLeave}
             onApproveSchedule={(s) => handleApproveSchedule(s.id)}
             onReject={openRejectModal}
@@ -1277,6 +1423,17 @@ export function LeavePage({
           onSubmit={handlePickerSubmit}
           dismissible={!submitting}
           onClose={closePicker}
+        />
+      )}
+
+      {punchRejectTarget && (
+        <PunchRejectSheet
+          fix={punchRejectTarget}
+          userName={punchRejectTarget.userName}
+          submitting={punchRejectBusy}
+          error={punchRejectError}
+          onConfirm={(reason) => void handleConfirmPunchReject(reason)}
+          onClose={closePunchReject}
         />
       )}
 
