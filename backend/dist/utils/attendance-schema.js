@@ -15,4 +15,61 @@ const CREATE_SHIFT_RULES_SQL = `CREATE TABLE IF NOT EXISTS attendance_shift_rule
   updated_at TEXT
 )`;
 
-module.exports = { SHIFT_RULES_TABLE, CREATE_SHIFT_RULES_SQL };
+// ---------------------------------------------------------------------------
+// 補登申請（員工送出、主管確認後才寫進打卡紀錄）
+// 全部是 IF NOT EXISTS，可重複執行；migration 與 punch-fix-store.ensureTables 共用這一份。
+// 時間欄位（orig_clock_in、clock_in、clock_out）皆存 UTC ISO。
+// ---------------------------------------------------------------------------
+const FIX_REQUESTS_TABLE = 'attendance_fix_requests';
+const FIX_PROMPTS_TABLE = 'attendance_fix_prompts';
+
+const CREATE_FIX_REQUESTS_SQL = `CREATE TABLE IF NOT EXISTS attendance_fix_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('CLOCK_OUT', 'FULL_DAY')),
+  record_id TEXT,
+  date TEXT NOT NULL,
+  orig_clock_in TEXT,
+  clock_in TEXT NOT NULL,
+  clock_out TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN', 'SUPERSEDED')),
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at TEXT,
+  decision_note TEXT,
+  result_record_id TEXT,
+  self_handled INTEGER NOT NULL DEFAULT 0,
+  seen_at TEXT
+)`;
+
+const CREATE_FIX_PROMPTS_SQL = `CREATE TABLE IF NOT EXISTS attendance_fix_prompts (
+  record_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0
+)`;
+
+// 部分唯一索引：同一筆待補登紀錄只能有一張等確認的單；整天補登以（員工、上班時間）限制
+const CREATE_FIX_INDEX_SQLS = [
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_fix_pending_clock_out
+   ON attendance_fix_requests (record_id) WHERE status = 'PENDING' AND kind = 'CLOCK_OUT'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_fix_pending_full_day
+   ON attendance_fix_requests (user_id, clock_in) WHERE status = 'PENDING' AND kind = 'FULL_DAY'`,
+  `CREATE INDEX IF NOT EXISTS idx_fix_user_status ON attendance_fix_requests (user_id, status)`,
+];
+
+// 依序執行的全部建表語句（每一句都可獨立重複執行）
+const FIX_REQUESTS_STATEMENTS = [CREATE_FIX_REQUESTS_SQL, ...CREATE_FIX_INDEX_SQLS, CREATE_FIX_PROMPTS_SQL];
+
+module.exports = {
+  SHIFT_RULES_TABLE,
+  CREATE_SHIFT_RULES_SQL,
+  FIX_REQUESTS_TABLE,
+  FIX_PROMPTS_TABLE,
+  CREATE_FIX_REQUESTS_SQL,
+  CREATE_FIX_PROMPTS_SQL,
+  CREATE_FIX_INDEX_SQLS,
+  FIX_REQUESTS_STATEMENTS,
+};

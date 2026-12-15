@@ -181,10 +181,11 @@ function checkManagePermission(actor, target) {
 }
 
 // 上下班時間驗證：下班要晚於上班、不超過 16 小時、不可晚於現在。通過回 null，否則回錯誤訊息。
-function validateTimes(inMs, outMs, nowMs) {
+// opts.tooLongMessage：超過 16 小時時改用的文字（沒傳時文字與原本完全相同）
+function validateTimes(inMs, outMs, nowMs, opts) {
   if (!Number.isFinite(inMs) || !Number.isFinite(outMs)) return '時間格式不正確';
   if (outMs <= inMs) return '下班要晚於上班（跨日請勾「隔天」）';
-  if (calc.minutesBetween(inMs, outMs) > MAX_SHIFT_MINUTES) return '本班超過 16 小時，請確認日期與時間';
+  if (calc.minutesBetween(inMs, outMs) > MAX_SHIFT_MINUTES) return (opts && opts.tooLongMessage) || '本班超過 16 小時，請確認日期與時間';
   if (outMs > nowMs) return '下班時間不可晚於現在';
   return null;
 }
