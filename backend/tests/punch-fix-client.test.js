@@ -66,12 +66,17 @@ describe('補登 API client', () => {
 
   const REQ = { id: 'rq-1', status: 'PENDING', version: 1 };
 
-  test('九個方法的路徑、方法、body 與回傳值', async () => {
+  test('十個方法的路徑、方法、body 與回傳值', async () => {
     const F = api.attendance.fixes;
 
     respond = () =>
       reply(200, { success: true, nowIso: 'N', missing: [{ recordId: 'r1' }], requests: [REQ] });
-    expect(await F.mine()).toEqual({ nowIso: 'N', missing: [{ recordId: 'r1' }], requests: [REQ] });
+    expect(await F.mine()).toEqual({
+      nowIso: 'N',
+      missing: [{ recordId: 'r1' }],
+      requests: [REQ],
+      absent: [],
+    });
 
     respond = () => reply(200, { success: true, request: REQ });
     const body = {
@@ -91,6 +96,8 @@ describe('補登 API client', () => {
     expect(await F.seen('rq-1')).toBeUndefined();
     respond = () => reply(200, { success: true, count: 2 });
     expect(await F.prompt('r1')).toBe(2);
+    respond = () => reply(200, { success: true });
+    expect(await F.absentReply('2026-12-14', 'OTHER', '去看醫生')).toBeUndefined();
     respond = () => reply(200, { success: true, requests: [REQ] });
     expect(await F.review()).toEqual([REQ]);
     expect(await F.review('done')).toEqual([REQ]);
@@ -104,6 +111,11 @@ describe('補登 API client', () => {
       ['POST', '/api/attendance/fixes/rq-1/reject', { version: 4, reason: '時間不對' }],
       ['POST', '/api/attendance/fixes/rq-1/seen', {}],
       ['POST', '/api/attendance/fixes/prompt', { recordId: 'r1' }],
+      [
+        'POST',
+        '/api/attendance/fixes/absent-reply',
+        { date: '2026-12-14', reply: 'OTHER', note: '去看醫生' },
+      ],
       ['GET', '/api/attendance/fixes/review?status=pending', undefined],
       ['GET', '/api/attendance/fixes/review?status=done', undefined],
     ]);

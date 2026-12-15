@@ -47,6 +47,7 @@ export function usePunchFixes(userId: string | undefined): {
         nowIso: res.nowIso,
         missing: Array.isArray(res.missing) ? res.missing : [],
         requests: Array.isArray(res.requests) ? res.requests : [],
+        absent: Array.isArray(res.absent) ? res.absent : [],
       };
       // 已有更新的請求：不蓋掉較新的資料，但仍把拿到的內容交給呼叫端（例如打卡後要判斷跳不跳面板）
       if (seq === seqRef.current) setState({ uid, data });

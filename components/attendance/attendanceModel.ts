@@ -258,6 +258,15 @@ export function fmtMdHm(value: string | null | undefined): string {
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 
+/** 整天沒打卡時，員工回覆「不是漏打」的原因 */
+export type AbsenceReply = 'LEAVE' | 'OFF' | 'OTHER';
+
+export const ABSENCE_REPLY_LABEL: Record<AbsenceReply, string> = {
+  LEAVE: '那天請假',
+  OFF: '那天沒有班',
+  OTHER: '其他',
+};
+
 /** '2026-12-07' -> '12/07（一）' */
 export function fmtDayLabel(dateStr: string): string {
   if (!isValidDateStr(dateStr)) return dateStr;

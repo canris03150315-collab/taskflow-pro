@@ -19,6 +19,7 @@ import {
   currentFixedClockIn,
   fixTimeError,
   fmtFixDateTime,
+  initialDayChoice,
   outsideBannerWindow,
   previewFix,
   quickDays,
@@ -45,7 +46,7 @@ export type PunchFixTarget =
       countPrompt?: boolean;
     }
   | { mode: 'edit'; requestId: string }
-  | { mode: 'day' };
+  | { mode: 'day'; /** 從「整天沒打卡」橫幅進來時先選好的日期 */ date?: string };
 
 interface Props {
   target: PunchFixTarget;
@@ -171,7 +172,13 @@ export const PunchFixSheet: React.FC<Props> = ({
   const fixedIn = !dayLike; // 上班時間是唯讀的（漏下班卡）
 
   // ---- 表單：只在開啟時用目標初始化；之後資料變動不覆蓋使用者已填的內容 ----
-  const [form, setForm] = useState<Form>(() => (editReq ? formFromRequest(editReq) : emptyForm()));
+  const [form, setForm] = useState<Form>(() =>
+    editReq
+      ? formFromRequest(editReq)
+      : cur.mode === 'day' && cur.date
+        ? { ...emptyForm(), ...initialDayChoice(cur.date, Date.now()) }
+        : emptyForm()
+  );
   const patch = (p: Partial<Form>) => setForm((f) => ({ ...f, ...p }));
 
   useEffect(() => {

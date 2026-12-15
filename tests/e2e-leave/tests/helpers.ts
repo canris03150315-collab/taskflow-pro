@@ -490,6 +490,56 @@ export function deleteUserRowOnly(userId: string) {
   }
 }
 
+/** 把某個帳號的建立日改成 n 天前（UTC，SQLite 的 'YYYY-MM-DD HH:MM:SS' 格式）。只動測試資料庫。 */
+export function setUserCreatedAt(userId: string, daysAgo: number) {
+  const Database = require(path.join(REPO, 'backend', 'node_modules', 'better-sqlite3'));
+  const db = new Database(TEST_DB, { timeout: 10_000 });
+  try {
+    db.prepare("UPDATE users SET created_at = datetime('now', ?) WHERE id = ?").run(
+      `-${daysAgo} days`,
+      userId
+    );
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 「整天沒打卡」e2e 用的世界：一個部門（09:00 上班）、主管與員工各一、建立日 40 天前、
+ * 回看視窗（昨天往前 14 天）跨到的每個月都有核准的空排休；主管在視窗內每天都有打卡，
+ * 所以每天應到 2、實到 1（員工是整天沒打卡），不會被當成休息日。
+ * 休息日保險看全公司的到班比例，所以請用當天新建的乾淨測試庫。
+ */
+export async function seedAbsentWorld(): Promise<{
+  dept: { id: string; name: string };
+  sup: TestUser;
+  emp: TestUser;
+}> {
+  const dept = await createDept();
+  await setShiftRuleApi(dept.id, '09:00', 0);
+  const sup = await createUser({ role: 'SUPERVISOR', department: dept.id, label: '主管' });
+  const emp = await createUser({ role: 'EMPLOYEE', department: dept.id, label: '員工' });
+  for (const u of [sup, emp]) setUserCreatedAt(u.id, 40);
+  const months = new Set<string>();
+  for (let n = 1; n <= 14; n++) months.add(twDayOffset(-n).slice(0, 7));
+  for (const ym of months) {
+    const [year, month] = ym.split('-').map(Number);
+    for (const u of [sup, emp]) {
+      insertSchedule({
+        user_id: u.id,
+        department_id: dept.id,
+        year,
+        month,
+        days: [],
+        status: 'APPROVED',
+      });
+    }
+  }
+  for (let n = 1; n <= 14; n++)
+    insertPunch(sup, { twDate: twDayOffset(-n), twTime: '09:00', out: 540 });
+  return { dept, sup, emp };
+}
+
 /** 今日總覽的待補登橫幅預設收成一行；要點補登鈕或看明細列前先展開（已展開就不動）。 */
 export async function openFixBanner(page: Page) {
   const toggle = page.getByTestId('att-fix-toggle');

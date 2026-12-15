@@ -114,9 +114,11 @@ export interface MyFixes {
   missing: MissingItem[];
   /** 等確認、已退回，以及還沒看過結果的已確認／主管已直接處理 */
   requests: PunchFix[];
+  /** 過完卻整天沒打卡、還沒處理的日子（YYYY-MM-DD，舊的在前）；舊版後端沒有這個欄位 */
+  absent: string[];
 }
 
-export type BannerKind = 'rejected' | 'missing' | 'pending' | 'result';
+export type BannerKind = 'rejected' | 'missing' | 'absent' | 'pending' | 'result';
 
 export interface BannerItem {
   kind: BannerKind;
@@ -125,6 +127,8 @@ export interface BannerItem {
   request: PunchFix | null;
   /** 對應的漏卡紀錄；整天補登與已處理完的結果沒有 */
   item: MissingItem | null;
+  /** 整天沒打卡（kind='absent'）的日期 */
+  date?: string;
 }
 
 /** 整天補登還沒有編號時，用上班時間辨認「是不是已經送出」 */
@@ -259,7 +263,7 @@ export function pickPromptTarget(mine: MyFixes | null | undefined): MissingItem 
 }
 
 /**
- * 橫幅清單，順序依設計 6.1：已退回 -> 未申請（舊的在前）-> 等確認 -> 結果通知。
+ * 橫幅清單，順序依設計 6.1：已退回 -> 未申請（舊的在前）-> 整天沒打卡（舊的在前）-> 等確認 -> 結果通知。
  * 同一筆只出現一次（漏卡項目底下的申請與 requests 裡是同一張）；已撤回的不顯示。
  * 同一類內，已退回、等確認、結果通知照伺服器給的順序（最近更新的在前）。
  */
@@ -293,6 +297,9 @@ export function bannerItems(mine: MyFixes | null | undefined): BannerItem[] {
     else unrequested.push(it);
   }
   unrequested.sort((a, b) => itemTime(a) - itemTime(b));
+  const absentDays = (Array.isArray(mine.absent) ? mine.absent : [])
+    .filter((d) => typeof d === 'string' && isValidDateStr(d))
+    .sort();
 
   return [
     ...rejected,
@@ -301,6 +308,13 @@ export function bannerItems(mine: MyFixes | null | undefined): BannerItem[] {
       key: it.recordId,
       request: null,
       item: it,
+    })),
+    ...absentDays.map<BannerItem>((d) => ({
+      kind: 'absent',
+      key: `absent:${d}`,
+      request: null,
+      item: null,
+      date: d,
     })),
     ...pending,
     ...results,
@@ -472,6 +486,19 @@ export function checkApplyDate(day: string, nowMs: number = Date.now()): string 
 /** 這個營業日是不是在橫幅回看範圍外（寧可多判成範圍外：這種漏卡不會出現在 mine.missing 裡） */
 export function outsideBannerWindow(day: string, nowMs: number = Date.now()): boolean {
   return isValidDateStr(day) && day < addDaysStr(bizToday(nowMs), -(BANNER_WINDOW_DAYS - 1));
+}
+
+/**
+ * 從橫幅按［補登］打開面板時，先選好日期：昨天就選「昨天」，更早的選「其他日期」並帶入；
+ * 沒給日期就都不選。只預選日期，上下班時間不代填。
+ */
+export function initialDayChoice(
+  date: string | undefined,
+  nowMs: number
+): { dayChoice: 'yesterday' | 'other' | null; otherDate: string } {
+  if (!date || !isValidDateStr(date)) return { dayChoice: null, otherDate: '' };
+  if (date === quickDays(nowMs).yesterday) return { dayChoice: 'yesterday', otherDate: '' };
+  return { dayChoice: 'other', otherDate: date };
 }
 
 /** 「今天」「昨天」按鈕對應的營業日 */

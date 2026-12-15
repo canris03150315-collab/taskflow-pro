@@ -27,6 +27,7 @@ import type {
   TodayResponse,
   DaysResponse,
   ShiftRule,
+  AbsenceReply,
 } from '../components/attendance/attendanceModel';
 import type {
   MyFixes,
@@ -825,7 +826,12 @@ const RealApi = {
       /** 我的漏卡清單與申請狀態（隨打卡卡片載入、回前景、送出後更新） */
       mine: async (): Promise<MyFixes> => {
         const res = await request<MyFixes & { success: boolean }>('GET', '/attendance/fixes/mine');
-        return { nowIso: res.nowIso, missing: res.missing || [], requests: res.requests || [] };
+        return {
+          nowIso: res.nowIso,
+          missing: res.missing || [],
+          requests: res.requests || [],
+          absent: Array.isArray(res.absent) ? res.absent : [],
+        };
       },
       /**
        * 送出申請。CLOCK_OUT 帶 recordId；FULL_DAY 帶 date 與 clockIn（HH:mm）。
@@ -883,6 +889,14 @@ const RealApi = {
           recordId,
         });
         return res.count;
+      },
+      /** 整天沒打卡：員工回覆「不是漏打」；之後這一天不再提醒，也不會建立假單 */
+      absentReply: async (date: string, reply: AbsenceReply, note?: string): Promise<void> => {
+        await request<{ success: boolean }>('POST', '/attendance/fixes/absent-reply', {
+          date,
+          reply,
+          ...(note !== undefined ? { note } : {}),
+        });
       },
       /** 主管清單：pending＝等我確認；done＝近 60 天已處理（最多 100 筆） */
       review: async (status: 'pending' | 'done' = 'pending'): Promise<PunchFixReviewItem[]> => {

@@ -106,6 +106,44 @@ describe('補登前端模型', () => {
     expect(P.pickPromptTarget(mineOf([broken]))).toBe(broken);
   });
 
+  test('整天沒打卡排在漏下班卡之後、等確認之前，舊的在前', () => {
+    const m = {
+      ...mineOf(
+        [item('r1', '2026-12-14', IN_20)],
+        [req({ id: 'q1', status: 'PENDING', recordId: null })]
+      ),
+      absent: ['2026-12-14', '2026-12-10'],
+    };
+    const out = P.bannerItems(m);
+    expect(out.map((b) => b.key)).toEqual(['r1', 'absent:2026-12-10', 'absent:2026-12-14', 'q1']);
+    const a = out.find((b) => b.key === 'absent:2026-12-10');
+    expect(a.kind).toBe('absent');
+    expect(a.date).toBe('2026-12-10');
+  });
+
+  test('舊版後端沒有 absent：不出錯，也不多項目', () => {
+    const m = mineOf([]);
+    delete m.absent;
+    expect(P.bannerItems(m)).toEqual([]);
+  });
+
+  test('只有整天沒打卡時不彈窗', () => {
+    expect(P.pickPromptTarget({ ...mineOf([]), absent: ['2026-12-14'] })).toBeNull();
+  });
+
+  test('預選日期：昨天、更早、沒給', () => {
+    const now = Date.parse('2026-12-15T01:00:00+08:00');
+    expect(P.initialDayChoice('2026-12-14', now)).toEqual({
+      dayChoice: 'yesterday',
+      otherDate: '',
+    });
+    expect(P.initialDayChoice('2026-12-10', now)).toEqual({
+      dayChoice: 'other',
+      otherDate: '2026-12-10',
+    });
+    expect(P.initialDayChoice(undefined, now)).toEqual({ dayChoice: null, otherDate: '' });
+  });
+
   test('bannerItems：排序與去重；空資料回 []', () => {
     expect(P.bannerItems(mineOf([], []))).toEqual([]);
 
