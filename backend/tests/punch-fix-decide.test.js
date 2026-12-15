@@ -536,6 +536,48 @@ describe('approve', () => {
     expect(approve(U.supA, request).ok).toBe(true);
   });
 
+  test.each(['writeClockOut', 'insertShift'])(
+    '%s 先改了紀錄再回 ok:false：approve 回 409，申請與打卡紀錄逐欄不變',
+    (fn) => {
+      const { request } =
+        fn === 'writeClockOut' ? clockOutReq(U.empA) : { request: fullDayReq(U.empA) };
+      const recBefore = allRecords();
+      const reqBefore = JSON.stringify(reqRows());
+      const logCount = () => raw.prepare('SELECT COUNT(*) AS n FROM system_logs').get().n;
+      const logsBefore = logCount();
+      const orig = attendanceStore[fn];
+      const spy = jest.spyOn(attendanceStore, fn).mockImplementation((...args) => {
+        orig(...args); // 真的把紀錄寫了
+        return { ok: false, status: 409, error: '這筆已被處理，請重新整理' };
+      });
+      let res;
+      try {
+        res = approve(U.supA, request);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(res).toEqual({ ok: false, status: 409, error: '這筆已被處理，請重新整理' });
+      expect(JSON.stringify(reqRows())).toBe(reqBefore);
+      expect(reqRow(request.id)).toMatchObject({ status: 'PENDING', version: 1, decided_by: null });
+      expect(allRecords()).toBe(recBefore);
+      expect(logCount()).toBe(logsBefore);
+    }
+  );
+
+  test('一般員工對已刪帳號者的申請呼叫 approve／reject：403，申請狀態不變', () => {
+    const request = fullDayReq(U.empA);
+    raw.prepare('DELETE FROM users WHERE id = ?').run(U.empA.id);
+    const before = JSON.stringify(reqRows());
+    const noPerm = { ok: false, status: 403, error: '沒有權限處理這筆' };
+    expect(approve(U.empPerm, request)).toEqual(noPerm);
+    expect(reject(U.empPerm, request)).toEqual(noPerm);
+    expect(approve(U.empA2, request)).toEqual(noPerm);
+    expect(approve(undefined, request)).toEqual(noPerm);
+    expect(JSON.stringify(reqRows())).toBe(before);
+    expect(reqRow(request.id).status).toBe('PENDING');
+    expect(logs('ATTENDANCE_FIX_SUPERSEDE')).toHaveLength(0);
+  });
+
   test('稽核寫入失敗不影響確認；處理人、時間、結果存在申請表', () => {
     const { request } = clockOutReq(U.empA);
     raw.prepare('DROP TABLE system_logs').run();
@@ -716,6 +758,7 @@ describe('自動結案', () => {
     expect(res.ok).toBe(true);
     expect(res.closedFixIds).toEqual([request.id]);
     expect(reqRow(request.id).status).toBe('SUPERSEDED');
+    expect(reqRow(request.id).decision_note).toBe('時間不對'); // 保留原本的退回理由
   });
 
   test('已撤回與已確認的申請不被結案動到', () => {
@@ -738,10 +781,11 @@ describe('自動結案', () => {
     expect(logs('ATTENDANCE_FIX_SUPERSEDE')).toHaveLength(0);
   });
 
-  test('主管用 /manual 直接補了整天：重疊的 FULL_DAY 申請（待確認與已退回）變 SUPERSEDED，不重疊的狀態不變', async () => {
-    const a = fullDayReq(U.empA, { inHm: '09:00', outHm: '10:30' }); // 待確認、重疊
-    const b = fullDayReq(U.empA, { inHm: '13:00', outHm: '14:00' });
-    expect(reject(U.supA, b).ok).toBe(true); // 已退回、重疊
+  test('主管用 /manual 直接補了整天：被完整涵蓋的 FULL_DAY 申請（待確認與已退回）變 SUPERSEDED，部分重疊與不重疊的狀態不變', async () => {
+    const a = fullDayReq(U.empA, { inHm: '09:00', outHm: '10:30' }); // 待確認、被涵蓋
+    const b = fullDayReq(U.empA, { inHm: '13:00', outHm: '15:00' });
+    expect(reject(U.supA, b).ok).toBe(true); // 已退回、被涵蓋（下班剛好相等）
+    const e = fullDayReq(U.empA, { inHm: '14:00', outHm: '16:00' }); // 待確認、部分重疊（15:00–16:00 沒被涵蓋）
     const c = fullDayReq(U.empA, { inHm: '17:00', outHm: '18:00' }); // 不重疊
     const d = fullDayReq(U.empA2, { inHm: '09:00', outHm: '10:30' }); // 別人的，不動
     const w = fullDayReq(U.empA, { inHm: '08:30', outHm: '09:00' }); // 先撤回的，不動
@@ -764,10 +808,68 @@ describe('自動結案', () => {
     expect(reqRow(b.id)).toMatchObject({ status: 'SUPERSEDED', decided_by: U.supA.id });
     expect(reqRow(c.id)).toMatchObject({ status: 'PENDING', version: 1, decided_by: null });
     expect(reqRow(d.id)).toMatchObject({ status: 'PENDING', version: 1 });
+    expect(reqRow(e.id)).toMatchObject({ status: 'PENDING', version: 1, decided_by: null });
     expect(reqRow(w.id).status).toBe('WITHDRAWN');
     expect(logs('ATTENDANCE_FIX_SUPERSEDE')).toHaveLength(2);
-    // 結案後原本被擋的重疊不再存在：c 仍可確認
+    // 部分重疊的 e 確認時被擋（和剛補的班重疊），不會有人憑空少掉時數
+    expect(approve(U.supA, e)).toMatchObject({ ok: false, status: 400 });
+    expect(reqRow(e.id).status).toBe('PENDING');
     expect(approve(U.supA, c).ok).toBe(true);
+  });
+
+  test('老闆用 PUT /:id 把上午的班延長到部分蓋住下午申請：申請保持 PENDING，確認時回重疊的 400', async () => {
+    const morning = insertRecord(U.empA, {
+      date: Y,
+      clock_in: iso(Y, '08:00'),
+      clock_out: iso(Y, '12:00'),
+      duration_minutes: 240,
+    });
+    const afternoon = fullDayReq(U.empA, { inHm: '13:00', outHm: '18:00' });
+    const res = await api('PUT', `/${morning}`, U.boss, { clock_out: iso(Y, '13:30') });
+    expect(res.status).toBe(200);
+    expect(recRow(morning).clock_out).toBe(iso(Y, '13:30'));
+    expect(reqRow(afternoon.id)).toMatchObject({ status: 'PENDING', version: 1, decided_by: null });
+    expect(logs('ATTENDANCE_FIX_SUPERSEDE')).toHaveLength(0);
+    const recBefore = allRecords();
+    const r = approve(U.supA, afternoon);
+    expect(r).toMatchObject({ ok: false, status: 400 });
+    expect(r.error).toMatch(/^和 \d+\/\d+ 08:00 的班重疊，請確認時間$/);
+    expect(allRecords()).toBe(recBefore);
+    expect(reqRow(afternoon.id).status).toBe('PENDING');
+  });
+
+  test('PUT /:id 把班延長到完整涵蓋下午申請（含剛好相等）：待確認與已退回都結案', async () => {
+    const morning = insertRecord(U.empA, {
+      date: Y,
+      clock_in: iso(Y, '08:00'),
+      clock_out: iso(Y, '12:00'),
+      duration_minutes: 240,
+    });
+    const pending = fullDayReq(U.empA, { inHm: '13:00', outHm: '18:00' });
+    const rejected = fullDayReq(U.empA, { inHm: '19:00', outHm: '20:00' });
+    expect(reject(U.supA, rejected).ok).toBe(true);
+    const res = await api('PUT', `/${morning}`, U.boss, { clock_out: iso(Y, '20:00') });
+    expect(res.status).toBe(200);
+    // 08:00–20:00 涵蓋 13:00–18:00，也涵蓋 19:00–20:00（下班剛好相等）
+    expect(reqRow(pending.id).status).toBe('SUPERSEDED');
+    expect(reqRow(rejected.id).status).toBe('SUPERSEDED');
+  });
+
+  test('PUT /:id：還沒簽退（非漏卡標記）的紀錄只送 clock_out，duration_minutes 一併算出', async () => {
+    const open = insertRecord(U.empA, { date: Y, clock_in: iso(Y, '08:00') });
+    const res = await api('PUT', `/${open}`, U.boss, { clock_out: iso(Y, '12:30') });
+    expect(res.status).toBe(200);
+    expect(recRow(open)).toMatchObject({ clock_out: iso(Y, '12:30'), duration_minutes: 270 });
+    // 其他情況不變：已完整的紀錄只改 clock_in 時不重算（沿用既有行為）
+    const done = insertRecord(U.empA2, {
+      date: Y,
+      clock_in: iso(Y, '08:00'),
+      clock_out: iso(Y, '12:00'),
+      duration_minutes: 240,
+    });
+    const res2 = await api('PUT', `/${done}`, U.boss, { clock_out: iso(Y, '13:00') });
+    expect(res2.status).toBe(200);
+    expect(recRow(done).duration_minutes).toBe(240);
   });
 
   test('老闆只改上班時間（仍待補登）：申請保持 PENDING', async () => {

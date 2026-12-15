@@ -926,6 +926,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
         } else if (effOut !== null && Number(existing.clockout_missing) === 1 && effIn !== null) {
           // 待補登紀錄補上有效下班：工時一併算出，旗標歸零
           durationMinutes = calc.minutesBetween(effIn, effOut);
+        } else if (effOut !== null && effIn !== null && (existing.clock_out === null || existing.clock_out === undefined)) {
+          // 還沒簽退（非漏卡標記）的紀錄補上下班：工時一併算出，否則 duration 會維持 NULL
+          durationMinutes = calc.minutesBetween(effIn, effOut);
         }
         if (Number(existing.clockout_missing) === 1 && clock_out) clearFlag = true;
       }

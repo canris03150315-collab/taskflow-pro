@@ -520,6 +520,11 @@ function withdraw(db, { actor, id, version, nowMs } = {}) {
 // ---------------------------------------------------------------------------
 // 確認、退回、自動結案（Task 3）
 // ---------------------------------------------------------------------------
+const MSG_NO_PERM = '沒有權限處理這筆';
+// 最前面的角色閘門：只有老闆、經理、主管可能是確認人；其他人（含一般員工）不得觸發任何寫入。
+const isReviewerRole = (actor) =>
+  Boolean(actor) && (actor.role === 'BOSS' || actor.role === 'MANAGER' || actor.role === 'SUPERVISOR');
+
 // 誰能確認這筆：申請人存在、不是自己，且通過 checkManagePermission（權限規則只寫在那裡）。
 // 獨立判斷，不看「審核假期」之類的權限。
 function canReview(actor, owner) {
@@ -536,7 +541,7 @@ function supersede(raw, row, { actor, nowMs, resultRecordId }) {
     .prepare(
       `UPDATE ${REQ_TABLE}
        SET status = 'SUPERSEDED', version = version + 1, updated_at = ?, decided_by = ?, decided_at = ?,
-           decision_note = NULL, result_record_id = ?, seen_at = NULL
+           result_record_id = ?, seen_at = NULL
        WHERE id = ? AND status IN ('PENDING', 'REJECTED')`
     )
     .run(nowIso, (actor && actor.id) || null, nowIso, resultRecordId || null, row.id);
@@ -556,7 +561,8 @@ function supersede(raw, row, { actor, nowMs, resultRecordId }) {
 
 // 唯一的結案入口：打卡紀錄寫入、修改、刪除之後，在「同一個交易內」呼叫。回被結案的申請 id。
 //  1. 該紀錄已不存在，或已不是待補登 -> 對應的 CLOCK_OUT 申請（PENDING、REJECTED）結案。
-//  2. 該紀錄已有完整上下班 -> 同一員工時段重疊的 FULL_DAY 申請（PENDING、REJECTED）結案。
+//  2. 該紀錄已有完整上下班 -> 同一員工「時段被這筆完整涵蓋」的 FULL_DAY 申請（PENDING、REJECTED）結案；
+//     部分重疊不動（沒被涵蓋的那段沒有寫進任何紀錄，確認時會因重疊被擋，由員工改時間）。
 // 呼叫端要先 ensureTables（在交易外）；這條連線沒建好表就直接回 []，既有流程照常。
 function afterRecordWrite(raw, { recordId, userId, actor, nowMs } = {}) {
   if (!readyConnections.has(raw)) return [];
@@ -588,7 +594,8 @@ function afterRecordWrite(raw, { recordId, userId, actor, nowMs } = {}) {
         const pIn = calc.parseStored(row.clock_in, row.date);
         const pOut = calc.parseStored(row.clock_out, row.date);
         if (pIn === null || pOut === null) continue;
-        if (!intervalsOverlap(floorMin(pIn), floorMin(pOut), c, d)) continue;
+        // 取到分鐘後：紀錄上班 <= 申請上班，且紀錄下班 >= 申請下班（剛好相等算涵蓋）
+        if (!(c <= floorMin(pIn) && d >= floorMin(pOut))) continue;
         if (supersede(raw, row, { actor, nowMs: now, resultRecordId: rec.id })) closed.push(row.id);
       }
     }
@@ -654,7 +661,7 @@ function loadForDecision(raw, { actor, id, version, now }) {
     supersede(raw, row, { actor, nowMs: now });
     return { error: fail(404, '申請人帳號已不存在') };
   }
-  if (!canReview(actor, owner)) return { error: fail(403, '沒有權限處理這筆') };
+  if (!canReview(actor, owner)) return { error: fail(403, MSG_NO_PERM) };
   if (row.status !== 'PENDING' || Number(version) !== row.version) return { error: fail(409, MSG_STALE) };
   return { row, owner };
 }
@@ -663,6 +670,7 @@ function loadForDecision(raw, { actor, id, version, now }) {
 // 權限 -> 版本 -> 原紀錄仍待補登且上班時間沒變 -> 重跑時間與重疊檢查 -> 申請改 APPROVED -> 寫入打卡紀錄。
 // 成功回 { ok:true, request, record, closedFixIds }。
 function approve(db, { actor, id, version, nowMs } = {}) {
+  if (!isReviewerRole(actor)) return fail(403, MSG_NO_PERM);
   if (!ensureTables(db)) return unavailable();
   const now = nowOf(nowMs);
   const raw = getRawDb(db);
@@ -707,6 +715,7 @@ function approve(db, { actor, id, version, nowMs } = {}) {
 
 // 退回：理由去空白後 1–200 字必填；不碰打卡紀錄。成功回 { ok:true, request }。
 function reject(db, { actor, id, version, reason, nowMs } = {}) {
+  if (!isReviewerRole(actor)) return fail(403, MSG_NO_PERM);
   if (!ensureTables(db)) return unavailable();
   const now = nowOf(nowMs);
   const raw = getRawDb(db);
