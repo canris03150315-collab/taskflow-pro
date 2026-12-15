@@ -269,7 +269,7 @@ test('100 人只有一人漏一天：只回那一筆', () => {
   - `POST /api/attendance/fixes/absent-reply`，body `{ date, reply, note? }`，成功 `{ success: true }`。只用 `req.user`，忽略 body 裡其他欄位。丟例外時回 503「暫時無法回覆，請稍後再試」。
   - `GET /today` 多回 `absentDays: [{ userId, name, department, date, daysAgo, status, reply, note }]`。查詢成功時一定有這一欄，沒有資料是 `[]`；失敗時省略整欄，其他欄位照常，用自己的 `try/catch`。只列 `checkManagePermission(登入者, 該人)` 通過的人，並套用既有的部門篩選；所以主管看不到同部門其他主管與經理的回覆。
 
-**開關 `ABSENT_REMINDER`（環境變數，每次呼叫時讀）：** `off`＝`listAbsentDays` 回 `[]`，`replyAbsence` 回 409；`YYYY-MM-DD`＝只問這天（含）之後；沒設、空字串或其他值＝正常回看 14 天。`deploy.sh` 有兩處 `docker run`（rollback 與 `deploy_one`），都加 `-e ABSENT_REMINDER=${ABSENT_REMINDER:-}`；它們在 `ssh "…"` 的雙引號字串裡，**不可加內層雙引號**，寫法比照同段的 `GEMINI_API_KEY`。值來自既有的 `.env.deploy`，`.env.deploy.example` 補一行說明。改完跑 `bash -n deploy/deploy.sh`。上線後誤報太多時不必改程式，但要改 `.env.deploy` 再重跑部署腳本重建容器，不是即時生效。
+**開關 `ABSENT_REMINDER`（環境變數，每次呼叫時讀）：** `off`＝`listAbsentDays` 回 `[]`，`replyAbsence` 回 409；`YYYY-MM-DD`＝只問這天（含）之後；沒設、空字串或其他值＝正常回看 14 天。`deploy.sh` 有兩處 `docker run`（rollback 與 `deploy_one`），都加 `-e ABSENT_REMINDER=${ABSENT_REMINDER:-}`；它們在 `ssh "…"` 的雙引號字串裡，**不可加內層雙引號**，寫法比照同段的 `GEMINI_API_KEY`。值來自既有的 `.env.deploy`（`deploy.sh` 第 42 行已 `source` 它），`.env.deploy.example` 補一行說明。改完跑 `bash -n deploy/deploy.sh`。上線後誤報太多時不必改程式，但要改 `.env.deploy` 再重跑部署腳本重建容器，不是即時生效。
 
 **狀態：** 由高到低 `REQUESTED`（有 `PENDING` 的 `FULL_DAY` 申請屬於那天）→ `REJECTED` → `NOT_MISSED` → `WAITING`。申請屬於哪一天用 `belongsToDay` 判斷；`WITHDRAWN`、`APPROVED`、`SUPERSEDED` 忽略。讀取申請表用 `SELECT`，不呼叫第一期的 `ensureTables`。
 
@@ -290,9 +290,9 @@ CREATE TABLE IF NOT EXISTS attendance_absence_replies (
 
 **回覆規則：** `reply` 不合法 400「請選擇原因」；`OTHER` 時 `note` 去頭尾空白後必填，否則 400「請寫下原因」；超過 200 字 400「原因最多 200 字」；`LEAVE`、`OFF` 的 `note` 存 `NULL`；日期不合法 400「日期不正確」。同一個同步交易內重算本人清單：`WAITING` 才寫入；已是 `NOT_MISSED` 回成功並保留第一次的回覆；其他 409「這一天已經不需要回覆，請重新整理」。寫稽核 `ATTENDANCE_ABSENCE_REPLY`，內容為日期、回覆、原因。
 
-**預覽腳本：** `node backend/scripts/absent-day-preview.mjs <資料庫檔路徑>`，用 better-sqlite3 的 `readonly: true, fileMustExist: true` 開檔，印出「應到條件齊全的人數、會被問的人數、總天數、每人天數分布、缺上班時間的部門數、當月缺核准排休表的人數、被問人數最多的前 5 個日期與人數」。最後一項用來看有沒有漏掉的休息日、要不要設起算日。只印日期與數字，不印姓名。沒有回覆表也要能跑，所以只呼叫 `loadAbsentInputs` 與 `findAbsentDays`。
+**預覽腳本：** `node backend/scripts/absent-day-preview.mjs <資料庫檔路徑>`，用 better-sqlite3 的 `readonly: true, fileMustExist: true` 開檔，印出「應到條件齊全的人數、會被問的人數、總天數、每人天數分布、缺上班時間的部門數、當月缺核准排休表的人數、被問人數最多的前 5 個日期與人數（人數多的在前，同人數時日期新的在前）」。支援 `--now=<ISO>` 指定現在時間，沒給用系統時間。最後一項用來看有沒有漏掉的休息日、要不要設起算日。只印日期與數字，不印姓名。沒有回覆表也要能跑，所以只呼叫 `loadAbsentInputs` 與 `findAbsentDays`。
 
-- [ ] **Step 1: 寫失敗測試。** 固定做法：`jest.spyOn(Date, 'now')` 回 `2026-12-15T14:00:00+08:00`；`makeUser` 帶 `createdAt: '2026-01-01 00:00:00'`；`beforeEach` 重設 A、B 兩部門 09:00 規則、每人 2026 年 12 月核准空排休。只 spy `Date.now`，不換掉計時器。人員固定如下，讓規則 8 不會成立：
+- [ ] **Step 1: 寫失敗測試。** 固定做法：`jest.spyOn(Date, 'now')` 回 `2026-12-15T14:00:00+08:00`；`makeUser` 帶 `createdAt: '2026-01-01 00:00:00'`；`beforeEach` 重設 A、B、M 三部門 09:00 規則、每人 2026 年 12 月核准空排休。只 spy `Date.now`，不換掉計時器。人員固定如下，讓規則 8 不會成立：
 
 | 部門（都設 09:00） | 全勤（12/01–12/14 每天有打卡） | 全部沒打卡 | 應到／實到 |
 |---|---|---|---|
@@ -341,10 +341,12 @@ test('回覆表壞掉：第一期照常', async () => {
   - `reply 不合法、OTHER 沒寫原因、201 字、日期 2026-02-30 → 400 與各自的訊息`
   - `body 帶別人的 userId：仍只寫自己的`
   - `/today：主管只看到同部門一般員工；經理看不到經理與老闆；老闆看到全部；?department=B 只回 B；員工 403`
-  - `?department=B 時，休息日保險仍用全公司人數`：另建 C、D 兩個各 1 人的部門並刪掉全部 12/14 紀錄，B 的 12/14 不在清單
+  - `?department=B 時，休息日保險仍用全公司人數`：另建 C、D 兩個各 1 人的部門（各設 09:00 規則與 12 月核准空排休）並刪掉全部 12/14 紀錄，B 的 12/14 不在清單
   - `休息日當天已有回覆：該日不出現在 absentDays，回覆仍在資料表`
-  - `回覆時查詢丟例外 → 503「暫時無法回覆，請稍後再試」`（spy `replyAbsence`）
-  - `預覽腳本：對這份測試資料印出會被問 4 人、56 天，前 5 個日期各 4 人；輸出不含任何姓名；資料庫檔雜湊不變`（先 `raw.backup` 到暫存檔，用子行程執行；腳本的「現在」可用 `--now=<ISO>` 指定）
+  - `回覆時查詢丟例外 → 503「暫時無法回覆，請稍後再試」`（連線已建過表之後 DROP 回覆表，讓真正的 SQL 失敗；路由用 `absentStore.replyAbsence(...)` 的形式呼叫，不解構）
+  - `已申請補登的人仍算應到`：另建 C 部門 3 人都沒打卡，其中 2 人已對 12/14 送出申請，第 3 人的 12/14 不在清單
+  - `主管補登會讓休息日變成要問`：上一條的 C 部門，主管替 1 人補登 12/14 後，第 3 人的 12/14 出現在清單（已知缺口，鎖定行為）
+  - `預覽腳本：對這份測試資料印出會被問 4 人、56 天，前 5 個日期各 4 人；輸出不含任何姓名；資料庫檔雜湊不變`（先 `raw.backup` 到暫存檔，用子行程執行，帶 `--now`）
   - `ABSENT_REMINDER=off：absent 與 absentDays 都是 []，回覆 409；設 2026-12-10：最早是 12/10；設亂字串：照常 14 天`
   - `查詢次數不隨人數增加`：spy `raw.prepare`，2 人與 20 人時呼叫次數相同
   - `migration up 跑兩次不出錯；第一期 migration 已跑過的庫再跑這支，表存在；down 的 dropTableIfExists 收到這張表`
