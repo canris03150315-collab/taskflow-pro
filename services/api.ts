@@ -29,6 +29,12 @@ import type {
   ShiftRule,
 } from '../components/attendance/attendanceModel';
 import type {
+  MyFixes,
+  PunchFix,
+  PunchFixKind,
+  PunchFixReviewItem,
+} from '../components/attendance/punchFixModel';
+import type {
   RangeResult,
   WorkLogRow,
   TaskRow,
@@ -127,6 +133,9 @@ export const request = async <T>(method: string, endpoint: string, body?: any): 
       const errorMessage = data.error || `API Error: ${response.statusText}`;
       const err = new Error(errorMessage);
       (err as any).status = response.status;
+      // 補登 API 的錯誤會帶 code（如 HAS_MISSING）與 item（該天的漏卡紀錄）；message 不受影響
+      if (data.code !== undefined) (err as any).code = data.code;
+      if (data.item !== undefined) (err as any).item = data.item;
       throw err;
     }
 
@@ -800,6 +809,99 @@ const RealApi = {
         `/attendance/shift-rules/${encodeURIComponent(departmentId)}`,
         body
       );
+    },
+    /**
+     * 補登申請。失敗時丟出與其他 API 相同的 Error（message 是後端中文訊息、status 是 HTTP 狀態碼），
+     * 另外帶 code（例如 409 的 'HAS_MISSING'）與 item（該天的漏卡紀錄，可能沒有）。
+     * 沒拿到回應（斷線、逾時）的錯誤沒有 status。
+     */
+    fixes: {
+      /** 我的漏卡清單與申請狀態（隨打卡卡片載入、回前景、送出後更新） */
+      mine: async (): Promise<MyFixes> => {
+        const res = await request<MyFixes & { success: boolean }>('GET', '/attendance/fixes/mine');
+        return { nowIso: res.nowIso, missing: res.missing || [], requests: res.requests || [] };
+      },
+      /**
+       * 送出申請。CLOCK_OUT 帶 recordId；FULL_DAY 帶 date 與 clockIn（HH:mm）。
+       * clockOut 是 HH:mm；下班在隔天時 clockOutDate 帶隔天日期。
+       */
+      submit: async (body: {
+        kind: PunchFixKind;
+        recordId?: string;
+        date?: string;
+        clockIn?: string;
+        clockOut: string;
+        clockOutDate?: string;
+        reason: string;
+      }): Promise<PunchFix> => {
+        const res = await request<{ request: PunchFix }>('POST', '/attendance/fixes', body);
+        return res.request;
+      },
+      /** 修改等確認或已退回的申請（重送）；version 是目前看到的版本號 */
+      edit: async (
+        id: string,
+        body: {
+          version: number;
+          clockIn?: string;
+          clockOut: string;
+          clockOutDate?: string;
+          reason: string;
+        }
+      ): Promise<PunchFix> => {
+        const res = await request<{ request: PunchFix }>(
+          'PUT',
+          `/attendance/fixes/${encodeURIComponent(id)}`,
+          body
+        );
+        return res.request;
+      },
+      withdraw: async (id: string, version: number): Promise<PunchFix> => {
+        const res = await request<{ request: PunchFix }>(
+          'POST',
+          `/attendance/fixes/${encodeURIComponent(id)}/withdraw`,
+          { version }
+        );
+        return res.request;
+      },
+      /** 標記已看過結果（已確認、主管已直接處理）；之後 mine 不再回傳 */
+      seen: async (id: string): Promise<void> => {
+        await request<{ success: boolean }>(
+          'POST',
+          `/attendance/fixes/${encodeURIComponent(id)}/seen`,
+          {}
+        );
+      },
+      /** 面板主動跳出一次就記一次（伺服器計數，換裝置不重算）；回傳目前次數 */
+      prompt: async (recordId: string): Promise<number> => {
+        const res = await request<{ count: number }>('POST', '/attendance/fixes/prompt', {
+          recordId,
+        });
+        return res.count;
+      },
+      /** 主管清單：pending＝等我確認；done＝近 60 天已處理（最多 100 筆） */
+      review: async (status: 'pending' | 'done' = 'pending'): Promise<PunchFixReviewItem[]> => {
+        const res = await request<{ requests: PunchFixReviewItem[] }>(
+          'GET',
+          `/attendance/fixes/review?status=${status}`
+        );
+        return res.requests || [];
+      },
+      approve: async (id: string, version: number): Promise<PunchFix> => {
+        const res = await request<{ request: PunchFix }>(
+          'POST',
+          `/attendance/fixes/${encodeURIComponent(id)}/approve`,
+          { version }
+        );
+        return res.request;
+      },
+      reject: async (id: string, version: number, reason: string): Promise<PunchFix> => {
+        const res = await request<{ request: PunchFix }>(
+          'POST',
+          `/attendance/fixes/${encodeURIComponent(id)}/reject`,
+          { version, reason }
+        );
+        return res.request;
+      },
     },
   },
   chat: {

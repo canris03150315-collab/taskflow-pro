@@ -778,7 +778,7 @@ describe('UX：B5 忘了打下班確認文字', () => {
   test('今天開始的班：今天 HH:mm 開始的這一班', () => {
     const t = M.forgotPrevConfirmText('2026-12-07T00:30:00.000Z', '2026-12-07', now);
     expect(t).toContain('今天 08:30 開始的這一班');
-    expect(t).toContain('下班時間會交給主管補登，這段不計工時，並立刻開始新的一班');
+    expect(t).toContain('接著請你補上下班時間，這段不計工時，並立刻開始新的一班');
   });
   test('昨天以前開始的班：MM/DD HH:mm 開始的那一班', () => {
     const t = M.forgotPrevConfirmText('2026-12-06T12:00:00.000Z', '2026-12-06', now);

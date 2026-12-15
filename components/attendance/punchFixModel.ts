@@ -1,0 +1,363 @@
+/**
+ * 補登申請的前端「純函式」與型別（員工漏打下班卡，送出申請，主管確認後才寫進打卡紀錄）。
+ *
+ * 原則：
+ *  - 時間一律 UTC+8，只用 attendanceModel.ts 既有的解析與格式函式；不用 getHours、toLocale*。
+ *  - 零 React、不碰瀏覽器專用 API；測試用 TypeScript 單檔轉譯載入（見 backend/tests/helpers）。
+ *  - 這裡只做顯示與流程判斷，真正的驗證（重疊、16 小時上限、權限）在後端。
+ *  - 下班時間不代填：attemptSuggestion 只是「建議」，要使用者自己點了才填入。
+ *
+ * 型別對應後端 GET /attendance/fixes/mine、POST /attendance/fixes 等的實際回應。
+ */
+import {
+  addDaysStr,
+  bizDate,
+  bizMinutesOfDay,
+  DASH,
+  fmtDayLabel,
+  fmtDurationZh,
+  fmtHm,
+  fmtMdHm,
+  minutesBetween,
+  parseHm,
+  parseStored,
+} from './attendanceModel';
+
+// ---------------------------------------------------------------------------
+// 常數
+// ---------------------------------------------------------------------------
+
+/** 橫幅回看天數（設計 6.1）；超過這個天數不再提醒，但 31 天內仍可申請 */
+export const BANNER_WINDOW_DAYS = 14;
+/** 可申請的最遠天數 */
+export const APPLY_WINDOW_DAYS = 31;
+/** 同一筆主動跳出面板的次數上限 */
+export const PROMPT_LIMIT = 2;
+/** 上班滿 11 小時 30 分，打卡卡片變橘色提醒 */
+export const WARN_CLOCK_OUT_MINUTES = 690;
+/** 一班上限 16 小時 */
+export const MAX_SHIFT_MINUTES = 16 * 60;
+
+export const FIX_REASON_CHIPS = ['忘了打', '手機沒電', '系統或網路問題', '其他'];
+export const REJECT_REASON_CHIPS = ['時間不對', '那天是休假', '請當面說明', '其他'];
+const OTHER_CHIP = '其他';
+
+// ---------------------------------------------------------------------------
+// 型別
+// ---------------------------------------------------------------------------
+
+export type PunchStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN' | 'SUPERSEDED';
+/** CLOCK_OUT＝補漏下班卡（對應一筆待補登紀錄）；FULL_DAY＝整天（或早上）忘了打，補一整班 */
+export type PunchFixKind = 'CLOCK_OUT' | 'FULL_DAY';
+
+/** 一張補登申請（所有時間欄位都是 UTC ISO，顯示時用台灣時間轉） */
+export interface PunchFix {
+  id: string;
+  userId: string;
+  userName: string;
+  department: string;
+  kind: PunchFixKind;
+  /** 整天補登沒有對應紀錄，為 null */
+  recordId: string | null;
+  /** 營業日 YYYY-MM-DD */
+  date: string;
+  clockIn: string;
+  clockOut: string;
+  minutes: number;
+  reason: string;
+  status: PunchStatus;
+  /** 樂觀鎖版本號：修改、撤回、確認、退回都要帶 */
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  decidedByName: string | null;
+  decidedAt: string | null;
+  /** 退回理由 */
+  decisionNote: string | null;
+  /** 老闆自己補登，送出即生效 */
+  selfHandled: boolean;
+}
+
+export type PunchFixDayInfo = 'LEAVE_FULL' | 'LEAVE_HALF' | 'OFF_DUTY' | null;
+export type PunchFixFlag = 'LONG' | 'DAY_CONFLICT';
+
+/** 主管清單（GET /fixes/review）每筆多出來的欄位 */
+export interface PunchFixReviewItem extends PunchFix {
+  waitingDays: number;
+  overdue: boolean;
+  /** 近 30 天已補登幾次（含主管直接補登） */
+  recentCount: number;
+  dayInfo: PunchFixDayInfo;
+  flags: PunchFixFlag[];
+  /** 同一天其他紀錄的上班時間（UTC ISO，升冪） */
+  sameDayShifts: string[];
+}
+
+/** 員工自己的一筆漏下班卡紀錄 */
+export interface MissingItem {
+  recordId: string;
+  date: string;
+  /** 上班時間損毀時為 null */
+  clockIn: string | null;
+  /** 已主動跳出面板幾次 */
+  promptCount: number;
+  /** 這筆已有的申請（等確認或已退回）；沒申請為 null */
+  request: PunchFix | null;
+}
+
+/** GET /fixes/mine 的回應（success 欄位不重要，不列） */
+export interface MyFixes {
+  nowIso: string;
+  /** 最新的在前 */
+  missing: MissingItem[];
+  /** 等確認、已退回，以及還沒看過結果的已確認／主管已直接處理 */
+  requests: PunchFix[];
+}
+
+export type BannerKind = 'rejected' | 'missing' | 'pending' | 'result';
+
+export interface BannerItem {
+  kind: BannerKind;
+  /** 申請編號；未申請的漏卡用紀錄編號。畫面當 React key 用 */
+  key: string;
+  request: PunchFix | null;
+  /** 對應的漏卡紀錄；整天補登與已處理完的結果沒有 */
+  item: MissingItem | null;
+}
+
+/** 整天補登還沒有編號時，用上班時間辨認「是不是已經送出」 */
+export interface NewFullDayTarget {
+  kind: 'FULL_DAY';
+  clockIn: string;
+}
+
+export type FixTarget = MissingItem | PunchFix | NewFullDayTarget;
+
+// ---------------------------------------------------------------------------
+// 狀態標籤
+// ---------------------------------------------------------------------------
+
+/** 顏色＋文字一起顯示（class 與出勤其他標籤同一組色票） */
+export const PUNCH_STATUS: Record<PunchStatus, { label: string; color: string }> = {
+  PENDING: { label: '等主管確認', color: 'bg-yellow-100 text-yellow-800' },
+  APPROVED: { label: '已確認', color: 'bg-green-100 text-green-800' },
+  REJECTED: { label: '已退回', color: 'bg-red-100 text-red-800' },
+  WITHDRAWN: { label: '已撤回', color: 'bg-stone-100 text-slate-800' },
+  SUPERSEDED: { label: '主管已直接處理', color: 'bg-blue-100 text-blue-800' },
+};
+
+// ---------------------------------------------------------------------------
+// 顯示
+// ---------------------------------------------------------------------------
+
+/** UTC ISO -> '12/14（一）20:00'（台灣時間）；空或壞掉回「—」 */
+export function fmtFixDateTime(iso: string | null | undefined): string {
+  const ms = parseStored(iso, null);
+  const day = bizDate(ms);
+  if (ms === null || !day) return DASH;
+  return `${fmtDayLabel(day)}${fmtHm(iso)}`;
+}
+
+// 上班時間 -> 毫秒；壞掉回 null
+const inMsOf = (clockInIso: string | null | undefined, date: string | null | undefined) =>
+  parseStored(clockInIso, date);
+
+/** 台灣某天 + HH:mm -> 毫秒 */
+const atTaipei = (day: string, hhmm: string) => parseStored(`${day}T${hhmm}:00+08:00`, null);
+
+/**
+ * 員工按下班才發現已超過 13 小時：把剛才按下班的時間當「建議」。
+ * 上班到按下班超過 16 小時、早於上班、跨超過隔天，或資料壞掉都回 null。
+ */
+export function attemptSuggestion(args: {
+  clockInIso: string | null | undefined;
+  date: string | null | undefined;
+  attemptedAt: string | null | undefined;
+}): { hhmm: string; nextDay: boolean } | null {
+  const inMs = inMsOf(args.clockInIso, args.date);
+  const attMs = parseStored(args.attemptedAt, null);
+  const mins = minutesBetween(inMs, attMs);
+  if (inMs === null || attMs === null || mins === null) return null;
+  if (mins <= 0 || mins > MAX_SHIFT_MINUTES) return null;
+  const inDay = bizDate(inMs);
+  const attDay = bizDate(attMs);
+  if (!inDay || !attDay) return null;
+  const nextDay = attDay !== inDay;
+  if (nextDay && attDay !== addDaysStr(inDay, 1)) return null;
+  return { hhmm: fmtHm(args.attemptedAt), nextDay };
+}
+
+/** 選的下班時間早於或等於上班時分，就是隔天（也可以由使用者手動改） */
+export function autoNextDay(
+  clockInIso: string | null | undefined,
+  date: string | null | undefined,
+  hhmm: string
+): boolean {
+  const inMin = bizMinutesOfDay(inMsOf(clockInIso, date));
+  const sel = parseHm(hhmm);
+  if (inMin === null || sel === null) return false;
+  return sel <= inMin;
+}
+
+/**
+ * 面板底部的預覽：`12/14 20:00 → 12/15 08:10，共 12 小時 10 分`。
+ * 沒填時間、格式不對、上班時間損毀、下班不晚於上班都回 null（畫面自己依有沒有填判斷要不要提示）。
+ * 只是顯示用；超過 16 小時等規則由後端擋。
+ */
+export function previewFix(args: {
+  clockInIso: string | null | undefined;
+  date: string | null | undefined;
+  hhmm: string;
+  nextDay: boolean;
+}): { text: string; minutes: number } | null {
+  const inMs = inMsOf(args.clockInIso, args.date);
+  const inDay = bizDate(inMs);
+  if (inMs === null || !inDay || parseHm(args.hhmm) === null) return null;
+  const outDay = args.nextDay ? addDaysStr(inDay, 1) : inDay;
+  const outMs = atTaipei(outDay, args.hhmm.trim());
+  const minutes = minutesBetween(inMs, outMs);
+  if (outMs === null || minutes === null || minutes <= 0) return null;
+  const outIso = new Date(outMs).toISOString();
+  const text = `${fmtMdHm(new Date(inMs).toISOString())} → ${fmtMdHm(outIso)}，共 ${fmtDurationZh(minutes)}`;
+  return { text, minutes };
+}
+
+// ---------------------------------------------------------------------------
+// 流程判斷
+// ---------------------------------------------------------------------------
+
+const isMissingItem = (t: FixTarget): t is MissingItem => 'promptCount' in t;
+
+/** 排序用的上班時間（毫秒）；壞掉用日期當零點，再壞就排最後 */
+function itemTime(it: MissingItem): number {
+  const ms = parseStored(it.clockIn, it.date);
+  if (ms !== null) return ms;
+  const fallback = parseStored('00:00', it.date);
+  return fallback === null ? Number.NEGATIVE_INFINITY : fallback - 1;
+}
+
+/** 打卡當下要主動跳面板的那一筆：最新、還沒申請、跳不到 2 次；沒有就 null */
+export function pickPromptTarget(mine: MyFixes | null | undefined): MissingItem | null {
+  if (!mine || !Array.isArray(mine.missing)) return null;
+  let best: MissingItem | null = null;
+  for (const it of mine.missing) {
+    if (it.request !== null || it.promptCount >= PROMPT_LIMIT) continue;
+    if (best === null || itemTime(it) > itemTime(best)) best = it;
+  }
+  return best;
+}
+
+/**
+ * 橫幅清單，順序依設計 6.1：已退回 -> 未申請（舊的在前）-> 等確認 -> 結果通知。
+ * 同一筆只出現一次（漏卡項目底下的申請與 requests 裡是同一張）；已撤回的不顯示。
+ * 同一類內，已退回、等確認、結果通知照伺服器給的順序（最近更新的在前）。
+ */
+export function bannerItems(mine: MyFixes | null | undefined): BannerItem[] {
+  if (!mine) return [];
+  const missing = Array.isArray(mine.missing) ? mine.missing : [];
+  const requests = Array.isArray(mine.requests) ? mine.requests : [];
+
+  const itemByRequest = new Map<string, MissingItem>();
+  for (const it of missing) if (it.request) itemByRequest.set(it.request.id, it);
+
+  const seen = new Set<string>();
+  const rejected: BannerItem[] = [];
+  const pending: BannerItem[] = [];
+  const results: BannerItem[] = [];
+  const unrequested: MissingItem[] = [];
+
+  const addRequest = (r: PunchFix) => {
+    if (seen.has(r.id)) return;
+    seen.add(r.id);
+    const item = itemByRequest.get(r.id) || null;
+    const entry = (kind: BannerKind): BannerItem => ({ kind, key: r.id, request: r, item });
+    if (r.status === 'REJECTED') rejected.push(entry('rejected'));
+    else if (r.status === 'PENDING') pending.push(entry('pending'));
+    else if (r.status === 'APPROVED' || r.status === 'SUPERSEDED') results.push(entry('result'));
+  };
+
+  for (const r of requests) addRequest(r);
+  for (const it of missing) {
+    if (it.request) addRequest(it.request);
+    else unrequested.push(it);
+  }
+  unrequested.sort((a, b) => itemTime(a) - itemTime(b));
+
+  return [
+    ...rejected,
+    ...unrequested.map<BannerItem>((it) => ({
+      kind: 'missing',
+      key: it.recordId,
+      request: null,
+      item: it,
+    })),
+    ...pending,
+    ...results,
+  ];
+}
+
+/**
+ * 用編號從最新資料取回這一筆（面板開著的時候資料可能已經變了）。
+ * 找不到（已被主管直接處理、已看過結果、資料壞掉）回 null；找得到就回「最新的」物件，
+ * 呼叫端再看它的 status、promptCount。
+ */
+export function resolveTarget(
+  target: MissingItem | PunchFix,
+  mine: MyFixes | null | undefined
+): MissingItem | PunchFix | null {
+  if (!mine) return null;
+  if (isMissingItem(target)) {
+    return (mine.missing || []).find((m) => m.recordId === target.recordId) || null;
+  }
+  const direct = (mine.requests || []).find((r) => r.id === target.id);
+  if (direct) return direct;
+  for (const m of mine.missing || []) if (m.request && m.request.id === target.id) return m.request;
+  return null;
+}
+
+/**
+ * 送出後的結果判斷。
+ * - 伺服器有回應（有 HTTP 狀態碼）：成功以外都是 'error'，錯誤文字給使用者看。
+ * - 沒拿到回應（斷線、逾時）：不知道有沒有送成功，用重抓的最新資料判斷：
+ *   該筆已經是「等確認」（修改既有申請時版本也要比送出前新）就是 'sent'，否則 'retry'。
+ * - 重抓也失敗（latest 為 null）：'retry'。
+ */
+export function submitOutcome(
+  err: unknown,
+  latest: MyFixes | null | undefined,
+  target: FixTarget
+): 'sent' | 'retry' | 'error' {
+  if (err === null || err === undefined) return 'sent';
+  if (typeof (err as { status?: unknown }).status === 'number') return 'error';
+  if (!latest) return 'retry';
+
+  if (isMissingItem(target)) {
+    const now = (latest.missing || []).find((m) => m.recordId === target.recordId);
+    return now && now.request && now.request.status === 'PENDING' ? 'sent' : 'retry';
+  }
+  if ('id' in target) {
+    const now = resolveTarget(target, latest);
+    if (!now || !('id' in now) || now.status !== 'PENDING') return 'retry';
+    return target.status !== 'PENDING' || now.version > target.version ? 'sent' : 'retry';
+  }
+  const wantMs = parseStored(target.clockIn, null);
+  const found = (latest.requests || []).some(
+    (r) =>
+      r.kind === 'FULL_DAY' &&
+      r.status === 'PENDING' &&
+      wantMs !== null &&
+      parseStored(r.clockIn, r.date) === wantMs
+  );
+  return found ? 'sent' : 'retry';
+}
+
+/** 打卡卡片的橘色提醒：已上班分鐘數 >= 690 */
+export function shouldWarnClockOut(elapsedMinutes: number): boolean {
+  return Number.isFinite(elapsedMinutes) && elapsedMinutes >= WARN_CLOCK_OUT_MINUTES;
+}
+
+/** 原因：選「其他」用輸入的文字（去頭尾空白），其餘用選的項目；空白回空字串 */
+export function resolveReason(chip: string, other: string): string {
+  if (chip === OTHER_CHIP) return (other || '').trim();
+  return (chip || '').trim();
+}

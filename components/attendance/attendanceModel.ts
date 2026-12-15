@@ -51,6 +51,10 @@ export interface PendingFix {
   clockIn: string | null;
   clockInAt: string | null;
   canManage?: boolean;
+  /** 該待補登紀錄有「等確認」的申請為 'PENDING'，否則 null；新欄位查詢失敗時整個省略 */
+  requestStatus?: 'PENDING' | null;
+  /** 今天與紀錄日期相差的天數；新欄位查詢失敗時省略 */
+  daysAgo?: number;
 }
 
 export interface TodaySummary {
@@ -74,6 +78,10 @@ export interface TodayResponse {
   rows: TodayRow[];
   pendingFixes: PendingFix[];
   rules: Record<string, { startTime: string; graceMinutes: number }>;
+  /** 登入者「可確認」的待確認補登筆數與逾期（超過 3 天）筆數；不受部門篩選影響 */
+  fixReview?: { pending: number; overdue: number };
+  /** 本月老闆自行補登筆數；只有 BOSS、MANAGER 看得到（其他角色沒有此欄） */
+  bossSelfCount?: number;
 }
 
 export interface DayShift {
@@ -772,7 +780,7 @@ export function forgotPrevConfirmText(
         ? `今天 ${fmtHm(clockIn, date)} 開始的這一班`
         : `${day.slice(5, 7)}/${day.slice(8, 10)} ${fmtHm(clockIn, date)} 開始的那一班`;
   }
-  return `${which}，下班時間會交給主管補登，這段不計工時，並立刻開始新的一班。`;
+  return `${which}，接著請你補上下班時間，這段不計工時，並立刻開始新的一班。`;
 }
 
 /** 現在時間（24 小時制 HH:mm:ss，營業日 UTC+8） */
