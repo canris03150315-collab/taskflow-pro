@@ -1,0 +1,201 @@
+import React, { useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
+import { api } from '../../services/api';
+import { useToast } from '../Toast';
+import { showConfirm } from '../../utils/dialogService';
+import { fmtDayLabel, fmtDurationZh, fmtHm, fmtMdHm } from './attendanceModel';
+import { BannerItem, MyFixes, PunchFix, bannerItems, fmtFixDateTime } from './punchFixModel';
+import { PunchStatusChip } from './PunchStatusChip';
+import type { PunchFixTarget } from './PunchFixSheet';
+
+interface Props {
+  mine: MyFixes | null;
+  onOpen: (target: PunchFixTarget) => void;
+  /** 撤回、關閉結果之後，重抓補登資料 */
+  onChanged: () => void;
+}
+
+const ROW_TONE: Record<BannerItem['kind'], string> = {
+  rejected: 'bg-red-50 border-red-200 text-red-900',
+  missing: 'bg-amber-50 border-amber-200 text-amber-900',
+  pending: 'bg-slate-50 border-slate-200 text-slate-800',
+  result: 'bg-green-50 border-green-200 text-green-900',
+};
+
+const BTN =
+  'min-h-[44px] px-3 rounded-lg border text-sm font-bold whitespace-nowrap disabled:opacity-50';
+const BTN_MAIN = `${BTN} bg-slate-800 border-slate-800 text-white hover:bg-slate-700`;
+const BTN_PLAIN = `${BTN} bg-white border-slate-300 text-slate-700 hover:bg-slate-50`;
+
+const rangeText = (r: PunchFix) =>
+  r.kind === 'FULL_DAY'
+    ? `${fmtDayLabel(r.date)}${fmtHm(r.clockIn)} → ${fmtMdHm(r.clockOut)}`
+    : `${fmtFixDateTime(r.clockIn)} → ${fmtMdHm(r.clockOut)}`;
+
+/** 打卡卡片上方的補登橫幅：只顯示第一項，其餘折成「還有 N 筆」 */
+export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => {
+  const toast = useToast();
+  const [expanded, setExpanded] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const items = bannerItems(mine);
+  if (items.length === 0) return null;
+  const shown = expanded ? items : items.slice(0, 1);
+  const rest = items.length - 1;
+
+  const withdraw = async (r: PunchFix) => {
+    if (busyKey) return;
+    const ok = await showConfirm('撤回後這筆會回到「沒有下班卡」，可以重新補登。', {
+      title: '撤回這筆補登？',
+      confirmText: '撤回',
+    });
+    if (!ok) return;
+    setBusyKey(r.id);
+    try {
+      await api.attendance.fixes.withdraw(r.id, r.version);
+      toast.success('已撤回');
+    } catch (e: any) {
+      toast.error(e?.message || '撤回失敗，請稍後再試');
+    } finally {
+      setBusyKey(null);
+      onChanged();
+    }
+  };
+
+  const dismiss = async (r: PunchFix) => {
+    if (busyKey) return;
+    setBusyKey(r.id);
+    try {
+      await api.attendance.fixes.seen(r.id);
+    } catch (e) {
+      console.error('Failed to mark punch fix as seen', e);
+    } finally {
+      setBusyKey(null);
+      onChanged();
+    }
+  };
+
+  return (
+    <div role="status" data-testid="fix-banner" className="w-full mb-3 space-y-2 text-left">
+      {shown.map((b) => {
+        const r = b.request;
+        return (
+          <div
+            key={b.key}
+            data-kind={b.kind}
+            className={`rounded-xl border px-3 py-2.5 text-sm ${ROW_TONE[b.kind]}`}
+          >
+            {b.kind === 'missing' && b.item && (
+              <>
+                <div className="flex items-start gap-2 font-bold">
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    {b.item.clockIn
+                      ? `${fmtFixDateTime(b.item.clockIn)} 上班，沒有下班卡`
+                      : `${fmtDayLabel(b.item.date)} 有一班沒有下班卡`}
+                  </span>
+                </div>
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    data-testid="fix-open"
+                    onClick={() =>
+                      onOpen({ mode: 'record', recordId: b.item!.recordId, item: b.item! })
+                    }
+                    className={`${BTN_MAIN} w-full`}
+                  >
+                    補登下班時間
+                  </button>
+                </div>
+              </>
+            )}
+
+            {b.kind === 'pending' && r && (
+              <>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <PunchStatusChip status={r.status} />
+                  <span className="font-bold">{rangeText(r)}</span>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="fix-edit"
+                    onClick={() => onOpen({ mode: 'edit', requestId: r.id })}
+                    className={BTN_PLAIN}
+                  >
+                    修改
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="fix-withdraw"
+                    disabled={busyKey === r.id}
+                    onClick={() => void withdraw(r)}
+                    className={BTN_PLAIN}
+                  >
+                    撤回
+                  </button>
+                </div>
+              </>
+            )}
+
+            {b.kind === 'rejected' && r && (
+              <>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <PunchStatusChip status={r.status} />
+                  <span className="font-bold">{rangeText(r)}</span>
+                </div>
+                <div data-testid="fix-reject-note" className="mt-1">
+                  退回理由：{r.decisionNote || '（主管沒有寫理由）'}
+                </div>
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    data-testid="fix-resend"
+                    onClick={() => onOpen({ mode: 'edit', requestId: r.id })}
+                    className={`${BTN_MAIN} w-full`}
+                  >
+                    改完重送
+                  </button>
+                </div>
+              </>
+            )}
+
+            {b.kind === 'result' && r && (
+              <>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <PunchStatusChip status={r.status} />
+                  <span className="font-bold">
+                    {r.status === 'APPROVED'
+                      ? `已確認，工時 ${fmtDurationZh(r.minutes)}`
+                      : `${fmtDayLabel(r.date)} 這一班由主管直接補登`}
+                  </span>
+                </div>
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    data-testid="fix-dismiss"
+                    disabled={busyKey === r.id}
+                    onClick={() => void dismiss(r)}
+                    className={`${BTN_PLAIN} w-full`}
+                  >
+                    關閉
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {rest > 0 && (
+        <button
+          type="button"
+          data-testid="fix-banner-more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="w-full min-h-[44px] rounded-lg text-sm font-bold text-slate-600 underline underline-offset-2 hover:text-slate-800"
+        >
+          {expanded ? '收起' : `還有 ${rest} 筆`}
+        </button>
+      )}
+    </div>
+  );
+};

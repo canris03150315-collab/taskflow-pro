@@ -627,16 +627,22 @@ const RealApi = {
     clockOut: async (
       recordId: string,
       location?: { lat: number; lng: number; address?: string } | null
-    ): Promise<AttendanceRecord> => {
+    ): Promise<AttendanceRecord & { attemptedAt?: string }> => {
       const body: Record<string, unknown> = { id: recordId };
       if (location) {
         body.location_lat = location.lat;
         body.location_lng = location.lng;
         if (location.address) body.location_address = location.address;
       }
-      const response = await request<{ record: any }>('POST', '/attendance/clock-out', body);
+      const response = await request<{ record: any; attemptedAt?: string }>(
+        'POST',
+        '/attendance/clock-out',
+        body
+      );
       const record = response.record;
       return {
+        // 超過 13 小時才按下班時，伺服器回「剛才按下班的時間」，補登面板當建議用
+        ...(response.attemptedAt ? { attemptedAt: response.attemptedAt } : {}),
         id: record.id,
         userId: record.user_id,
         date: record.date,

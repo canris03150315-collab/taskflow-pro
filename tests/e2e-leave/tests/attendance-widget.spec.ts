@@ -104,7 +104,7 @@ test('A5. 上一班忘了打下班：取消不變；確認後上一筆變待補�
 
   // 取消
   await page.getByTestId('att-forgot-prev-link').click();
-  await expect(page.getByTestId('confirm-dialog')).toContainText('這段不計工時');
+  await expect(page.getByTestId('confirm-dialog')).toContainText('這段先不計工時');
   await page.getByRole('button', { name: '取消' }).click();
   expect(attendanceOf(emp)).toHaveLength(1);
 
@@ -112,6 +112,8 @@ test('A5. 上一班忘了打下班：取消不變；確認後上一筆變待補�
   await page.getByTestId('att-forgot-prev-link').click();
   await page.getByTestId('confirm-ok').click();
   await expect(page.getByText(/上一班已交給主管補登/)).toBeVisible();
+  // 開新班後補登面板會跳出（這一筆沒申請過）：先按晚點再補，這裡只驗打卡本身
+  await page.getByTestId('fix-later').click();
   await expect.poll(() => attendanceOf(emp).length).toBe(2);
   const rows = attendanceOf(emp);
   const old = rows.find((r) => r.id === firstId);
@@ -148,6 +150,6 @@ test('A7. 已標記待補登的上一班：小工具顯示待補登說明，仍�
   });
   await uiLogin(page, emp);
   await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'pending');
-  await expect(page.getByTestId('att-widget-status')).toContainText('待補登');
+  await expect(page.getByTestId('att-widget-status')).toContainText('上一班沒有下班卡');
   await expect(page.getByTestId('att-clock-in-btn')).toContainText('上班打卡');
 });

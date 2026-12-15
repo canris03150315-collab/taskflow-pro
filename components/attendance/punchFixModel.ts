@@ -11,6 +11,8 @@
  */
 import {
   addDaysStr,
+  bizToday,
+  isValidDateStr,
   bizDate,
   bizMinutesOfDay,
   DASH,
@@ -360,4 +362,82 @@ export function shouldWarnClockOut(elapsedMinutes: number): boolean {
 export function resolveReason(chip: string, other: string): string {
   if (chip === OTHER_CHIP) return (other || '').trim();
   return (chip || '').trim();
+}
+
+// ---------------------------------------------------------------------------
+// 補登面板用（Task 6）
+// ---------------------------------------------------------------------------
+
+/** 台灣日期 + HH:mm -> UTC ISO；日期或時間格式不對回 null */
+export function buildIso(day: string, hhmm: string): string | null {
+  if (!isValidDateStr(day) || parseHm(hhmm) === null) return null;
+  const ms = atTaipei(day, hhmm.trim());
+  return ms === null ? null : new Date(ms).toISOString();
+}
+
+/**
+ * 面板上「上班時間 + 下班時分 + 當天／隔天」換成要送出的內容。
+ * 上班時間壞掉、下班時分格式不對回 null。clockOutDate 只有隔天才帶。
+ */
+export function buildFixTimes(args: {
+  clockInIso: string | null | undefined;
+  date: string | null | undefined;
+  hhmm: string;
+  nextDay: boolean;
+}): { clockInIso: string; clockOutIso: string; clockOutDate?: string; minutes: number } | null {
+  const inMs = inMsOf(args.clockInIso, args.date);
+  const inDay = bizDate(inMs);
+  if (inMs === null || !inDay || parseHm(args.hhmm) === null) return null;
+  const outDay = args.nextDay ? addDaysStr(inDay, 1) : inDay;
+  const outMs = atTaipei(outDay, args.hhmm.trim());
+  const minutes = minutesBetween(inMs, outMs);
+  if (outMs === null || minutes === null) return null;
+  return {
+    clockInIso: new Date(inMs).toISOString(),
+    clockOutIso: new Date(outMs).toISOString(),
+    ...(args.nextDay ? { clockOutDate: outDay } : {}),
+    minutes,
+  };
+}
+
+/** 送出前能在前端先擋的時間問題（其餘由後端擋）；沒問題回 null */
+export function fixTimeError(minutes: number, clockOutIso: string, nowMs: number): string | null {
+  if (minutes <= 0) return '下班時間要晚於上班時間';
+  if (minutes > MAX_SHIFT_MINUTES) return '一班最多 16 小時，請確認日期與時間';
+  const outMs = parseStored(clockOutIso, null);
+  if (outMs !== null && outMs > nowMs) return '下班時間不能晚於現在';
+  return null;
+}
+
+/** 「補登打卡」選的日期：不能是未來、不能早於 31 天前；沒問題回 null */
+export function checkApplyDate(day: string, nowMs: number = Date.now()): string | null {
+  if (!isValidDateStr(day)) return '請選擇日期';
+  const today = bizToday(nowMs);
+  if (day > today) return '不能補登未來的日期';
+  if (day < addDaysStr(today, -APPLY_WINDOW_DAYS)) return '超過 31 天，請找主管處理';
+  return null;
+}
+
+/** 這個營業日是不是在橫幅回看範圍外（寧可多判成範圍外：這種漏卡不會出現在 mine.missing 裡） */
+export function outsideBannerWindow(day: string, nowMs: number = Date.now()): boolean {
+  return isValidDateStr(day) && day < addDaysStr(bizToday(nowMs), -(BANNER_WINDOW_DAYS - 1));
+}
+
+/** 「今天」「昨天」按鈕對應的營業日 */
+export function quickDays(nowMs: number = Date.now()): { today: string; yesterday: string } {
+  const today = bizToday(nowMs);
+  return { today, yesterday: addDaysStr(today, -1) };
+}
+
+/** 申請的下班時間還原成面板欄位：時分與是否隔天 */
+export function requestOutFields(req: PunchFix): { hhmm: string; nextDay: boolean } {
+  const inDay = bizDate(parseStored(req.clockIn, req.date));
+  const outDay = bizDate(parseStored(req.clockOut, req.date));
+  return { hhmm: fmtHm(req.clockOut, req.date), nextDay: !!inDay && !!outDay && outDay > inDay };
+}
+
+/** 原因還原成面板欄位：剛好等於前三個選項就選它，否則歸「其他」 */
+export function requestReasonFields(reason: string): { chip: string; other: string } {
+  const chip = FIX_REASON_CHIPS.find((c) => c !== OTHER_CHIP && c === reason);
+  return chip ? { chip, other: '' } : { chip: OTHER_CHIP, other: reason };
 }

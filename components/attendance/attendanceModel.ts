@@ -780,7 +780,7 @@ export function forgotPrevConfirmText(
         ? `今天 ${fmtHm(clockIn, date)} 開始的這一班`
         : `${day.slice(5, 7)}/${day.slice(8, 10)} ${fmtHm(clockIn, date)} 開始的那一班`;
   }
-  return `${which}，接著請你補上下班時間，這段不計工時，並立刻開始新的一班。`;
+  return `${which}，接著請你補上下班時間；主管確認前，這段先不計工時。接著會立刻開始新的一班。`;
 }
 
 /** 現在時間（24 小時制 HH:mm:ss，營業日 UTC+8） */

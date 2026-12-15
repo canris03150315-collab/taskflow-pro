@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { AlertTriangle, Copy, MapPin, Moon, RefreshCw, Sun } from 'lucide-react';
+import { AlertTriangle, Copy, FilePlus2, MapPin, Moon, RefreshCw, Sun } from 'lucide-react';
 import { User, AttendanceRecord } from '../types';
 import { api } from '../services/api';
 import { useToast } from './Toast';
@@ -24,6 +24,10 @@ import {
   isUncertainFailure,
   devSwitchMs,
 } from './attendance/attendanceModel';
+import { usePunchFixes } from './attendance/usePunchFixes';
+import { PunchFixBanner } from './attendance/PunchFixBanner';
+import { PunchFixSheet, PunchFixTarget } from './attendance/PunchFixSheet';
+import { PunchFix, pickPromptTarget, shouldWarnClockOut } from './attendance/punchFixModel';
 
 interface AttendanceWidgetProps {
   currentUser: User;
@@ -175,6 +179,16 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   // B4：本頁剛由「上班中」簽退成「已下班」後 2 秒內，「再次上班」不能按（重新整理、回前景、隔天載入都不套用）
   const [coolingDown, setCoolingDown] = useState(false);
   const cooldownTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 補登：資料（失敗只記 console，不影響打卡）與面板
+  const { mine, refresh: refreshFixes } = usePunchFixes(currentUser?.id);
+  const [sheet, setSheet] = useState<{
+    target: PunchFixTarget;
+    justClockedInAt?: string | null;
+    auto?: boolean;
+  } | null>(null);
+  const sheetOpenRef = useRef(false);
+  sheetOpenRef.current = sheet !== null;
+  const widgetRef = useRef<HTMLDivElement>(null);
   // B1a：網路失敗後，錯誤訊息旁的「再試一次」
   const [retry, setRetry] = useState<RetryInfo | null>(null);
   // 錯誤顯示在小工具內（role=alert）；一般提示（你已在 08:32 上班…）用 notice
@@ -428,6 +442,80 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     void confirmAfterFailure(info, attemptRef.current);
   };
 
+  /** 自動跳出的面板關閉後，焦點移到打卡主按鈕（原本的上班鈕已換成下班鈕） */
+  const focusMainButton = () => {
+    requestAnimationFrame(() => {
+      const btn = widgetRef.current?.querySelector<HTMLElement>(
+        '[data-testid="att-clock-out-btn"], [data-testid="att-clock-in-btn"]'
+      );
+      btn?.focus();
+    });
+  };
+
+  /**
+   * 打卡成功「之後」才在背景讀補登資料；讀不到或很慢都不影響打卡成功的顯示。
+   * 有沒申請、跳不到 2 次的漏卡就開補登面板。
+   */
+  const promptAfterClockIn = async (clockInIso: string) => {
+    const latest = await refreshFixes();
+    if (!mountedRef.current || sheetOpenRef.current) return;
+    // 上班時間損毀的漏卡不自動跳（面板只會說請找老闆處理），橫幅仍會列出
+    const t = pickPromptTarget(
+      latest ? { ...latest, missing: latest.missing.filter((m) => m.clockIn !== null) } : null
+    );
+    if (!t) return;
+    setSheet({
+      target: { mode: 'record', recordId: t.recordId, countPrompt: true },
+      justClockedInAt: clockInIso,
+      auto: true,
+    });
+  };
+
+  /** 下班時被判定超過 13 小時：紀錄已標成待補登，直接開面板（不計次），帶剛才按下班的時間當建議 */
+  const promptAfterClockOut = async (rec: AttendanceRecord & { attemptedAt?: string }) => {
+    const latest = await refreshFixes();
+    if (!mountedRef.current || sheetOpenRef.current) return;
+    setSheet({
+      target: {
+        mode: 'record',
+        recordId: rec.id,
+        attemptedAt: rec.attemptedAt,
+        item: latest?.missing.find((m) => m.recordId === rec.id) || {
+          recordId: rec.id,
+          date: rec.date,
+          clockIn: rec.clockIn || null,
+          promptCount: 0,
+          request: null,
+        },
+      },
+      auto: true,
+    });
+  };
+
+  const closeSheet = () => {
+    const wasAuto = sheet?.auto;
+    setSheet(null);
+    void refreshFixes();
+    if (wasAuto) focusMainButton();
+  };
+
+  const handleSubmitted = (req: PunchFix | null) => {
+    const wasAuto = sheet?.auto;
+    setSheet(null);
+    if (req && req.status === 'APPROVED') {
+      // 老闆自己補登：送出即生效，不需要再看一次結果
+      setNotice(`已補登，工時 ${fmtDurationZh(req.minutes)}`);
+      void api.attendance.fixes
+        .seen(req.id)
+        .catch((e) => console.error('Failed to mark punch fix as seen', e))
+        .finally(() => void refreshFixes());
+    } else {
+      setNotice('已送出，等主管確認');
+      void refreshFixes();
+    }
+    if (wasAuto) focusMainButton();
+  };
+
   const handleClockIn = async (forgotPrevious = false, forgotPreviousId?: string) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -459,9 +547,11 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
           `上一班已交給主管補登，並開始新的一班（${fmtHm(res.record.clockIn, res.record.date)}）`
         );
         locateInBackground(res.record.id);
+        void promptAfterClockIn(res.record.clockIn);
       } else {
         toast.success(clockedInMessage(res.record.clockIn));
         locateInBackground(res.record.id);
+        void promptAfterClockIn(res.record.clockIn);
       }
     } catch (e: any) {
       console.error(e);
@@ -499,9 +589,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       const data = await withSlowGuard(api.attendance.clockOut(record.id, null));
       setRecord(data);
       if (data.clockoutMissing) {
-        toast.warning(
-          '此筆開卡已超過 13 小時未簽退，已標記為「待補登」，實際工時請聯絡主管於後台補登'
-        );
+        void promptAfterClockOut(data);
       } else {
         toast.success(clockedOutMessage(data.durationMinutes));
         locateInBackground(data.id);
@@ -613,6 +701,11 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   const isOnline = !!record && !record.clockOut;
   const isOffline = !!record && !!record.clockOut;
   const isPending = !!record && !!record.clockoutMissing;
+  // 上班滿 11 小時 30 分：狀態區改橘色，提醒下班要打卡
+  const workedMin = record
+    ? elapsedMinutes(parseStored(record.clockIn, record.date), currentTime.getTime())
+    : 0;
+  const warnClockOut = isOnline && shouldWarnClockOut(workedMin);
 
   // B2：定位被封鎖時的說明，放在打卡鈕下方、預設收成一行
   const permissionGuide = permissionDenied
@@ -693,6 +786,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
 
   return (
     <div
+      ref={widgetRef}
       data-testid="att-widget"
       data-state={isOnline ? 'working' : isPending ? 'pending' : isOffline ? 'done' : 'idle'}
       className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 flex flex-col items-center justify-between relative overflow-hidden"
@@ -701,6 +795,12 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
       <div
         className={`absolute top-0 left-0 w-full h-1.5 ${isOnline ? 'bg-emerald-500' : 'bg-slate-300'}`}
       ></div>
+
+      <PunchFixBanner
+        mine={mine}
+        onOpen={(target) => setSheet({ target })}
+        onChanged={() => void refreshFixes()}
+      />
 
       <div className="text-center w-full mb-4">
         <h3 className="text-slate-500 font-bold text-xs uppercase mb-1">現在時間</h3>
@@ -713,17 +813,33 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
         {isOnline && (
           <div
             data-testid="att-widget-status"
-            className="mt-3 rounded-xl bg-green-50 border border-green-200 px-3 py-2 text-green-900"
+            data-warn={warnClockOut ? 'true' : undefined}
+            className={`mt-3 rounded-xl border px-3 py-2 ${
+              warnClockOut
+                ? 'bg-orange-50 border-orange-300 text-orange-900'
+                : 'bg-green-50 border-green-200 text-green-900'
+            }`}
           >
-            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-green-800">
-              <span
-                className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
-                aria-hidden="true"
-              />
+            <div
+              className={`flex items-center justify-center gap-1.5 text-xs font-bold ${
+                warnClockOut ? 'text-orange-800' : 'text-green-800'
+              }`}
+            >
+              {warnClockOut ? (
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <span
+                  className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
+                  aria-hidden="true"
+                />
+              )}
               上班中
             </div>
             <div className="text-xl font-black">已上班 {fmtHm(record!.clockIn, record!.date)}</div>
-            <div className="text-sm font-bold">已上班 {workedText()}</div>
+            <div className="text-sm font-bold">
+              已上班 {workedText()}
+              {warnClockOut && '，下班記得打卡'}
+            </div>
           </div>
         )}
         {isOffline && !isPending && (
@@ -743,7 +859,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
             className="mt-3 rounded-xl bg-amber-100 border border-amber-200 px-3 py-2 text-amber-900 text-base font-bold inline-flex items-center justify-center gap-1.5"
           >
             <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
-            待補登：上一班沒有下班紀錄，請聯絡主管補登
+            上一班沒有下班卡
           </div>
         )}
       </div>
@@ -862,6 +978,19 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
 
       {permissionGuide}
 
+      <button
+        type="button"
+        data-testid="fix-day-open"
+        onClick={() => setSheet({ target: { mode: 'day' } })}
+        className="mt-4 min-h-[44px] px-3 inline-flex items-center gap-1.5 text-sm font-bold text-slate-600 underline underline-offset-2 hover:text-slate-800"
+      >
+        <FilePlus2 className="w-4 h-4" aria-hidden="true" />
+        補登打卡
+      </button>
+      <p className="text-xs text-slate-500 text-center">
+        早上忘了打上班卡、或整天忘了打，都從這裡補
+      </p>
+
       {record && (
         <div
           data-testid="att-widget-times"
@@ -870,6 +999,17 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
           <span>上班 {fmtHm(record.clockIn, record.date)}</span>
           {record.clockOut && !isPending && <span>下班 {fmtHm(record.clockOut, record.date)}</span>}
         </div>
+      )}
+
+      {sheet && (
+        <PunchFixSheet
+          target={sheet.target}
+          mine={mine}
+          refresh={refreshFixes}
+          justClockedInAt={sheet.justClockedInAt}
+          onClose={closeSheet}
+          onSubmitted={handleSubmitted}
+        />
       )}
     </div>
   );

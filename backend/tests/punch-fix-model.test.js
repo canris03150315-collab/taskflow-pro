@@ -320,3 +320,70 @@ describe('補登前端模型', () => {
     expect(local.banner.length).toBe(2);
   });
 });
+
+describe('補登面板輔助（Task 6）', () => {
+  test('buildFixTimes：當天與隔天；隔天才帶 clockOutDate；格式不對回 null', () => {
+    const a = P.buildFixTimes({
+      clockInIso: IN_20,
+      date: '2026-12-14',
+      hhmm: '08:10',
+      nextDay: true,
+    });
+    expect(a).toEqual({
+      clockInIso: IN_20,
+      clockOutIso: '2026-12-15T00:10:00.000Z',
+      clockOutDate: '2026-12-15',
+      minutes: 730,
+    });
+    const b = P.buildFixTimes({
+      clockInIso: IN_0832,
+      date: '2026-12-14',
+      hhmm: '12:00',
+      nextDay: false,
+    });
+    expect(b.clockOutDate).toBeUndefined();
+    expect(b.minutes).toBe(208);
+    expect(
+      P.buildFixTimes({ clockInIso: IN_20, date: '2026-12-14', hhmm: '', nextDay: false })
+    ).toBeNull();
+    expect(
+      P.buildFixTimes({ clockInIso: null, date: null, hhmm: '08:10', nextDay: false })
+    ).toBeNull();
+  });
+
+  test('fixTimeError：下班不晚於上班、超過 16 小時、晚於現在', () => {
+    const now = Date.parse('2026-12-15T06:00:00.000Z');
+    expect(P.fixTimeError(0, '2026-12-14T12:00:00.000Z', now)).toBe('下班時間要晚於上班時間');
+    expect(P.fixTimeError(-5, '2026-12-14T12:00:00.000Z', now)).toBe('下班時間要晚於上班時間');
+    expect(P.fixTimeError(961, '2026-12-15T04:00:00.000Z', now)).toBe(
+      '一班最多 16 小時，請確認日期與時間'
+    );
+    expect(P.fixTimeError(960, '2026-12-15T04:00:00.000Z', now)).toBeNull();
+    expect(P.fixTimeError(60, '2026-12-15T06:01:00.000Z', now)).toBe('下班時間不能晚於現在');
+    expect(P.fixTimeError(60, '2026-12-15T06:00:00.000Z', now)).toBeNull();
+  });
+
+  test('checkApplyDate：未來、31 天前、邊界', () => {
+    const now = Date.parse('2026-12-15T06:00:00.000Z'); // 台灣 12/15 14:00
+    expect(P.checkApplyDate('2026-12-15', now)).toBeNull();
+    expect(P.checkApplyDate('2026-12-16', now)).toBe('不能補登未來的日期');
+    expect(P.checkApplyDate('2026-11-14', now)).toBeNull(); // 剛好 31 天前
+    expect(P.checkApplyDate('2026-11-13', now)).toBe('超過 31 天，請找主管處理');
+    expect(P.checkApplyDate('', now)).toBe('請選擇日期');
+  });
+
+  test('outsideBannerWindow / quickDays：以台灣日期算（台灣已跨日、UTC 還沒）', () => {
+    const now = Date.parse('2026-12-14T17:00:00.000Z'); // 台灣 12/15 01:00
+    expect(P.quickDays(now)).toEqual({ today: '2026-12-15', yesterday: '2026-12-14' });
+    expect(P.outsideBannerWindow('2026-11-25', now)).toBe(true);
+    expect(P.outsideBannerWindow('2026-12-10', now)).toBe(false);
+  });
+
+  test('requestOutFields / requestReasonFields：把申請還原成面板欄位', () => {
+    const r = req({ clockOut: '2026-12-15T00:10:00.000Z' });
+    expect(P.requestOutFields(r)).toEqual({ hhmm: '08:10', nextDay: true });
+    expect(P.requestOutFields(req())).toEqual({ hhmm: '21:00', nextDay: false });
+    expect(P.requestReasonFields('手機沒電')).toEqual({ chip: '手機沒電', other: '' });
+    expect(P.requestReasonFields('電腦壞了')).toEqual({ chip: '其他', other: '電腦壞了' });
+  });
+});
