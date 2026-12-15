@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { api } from '../../services/api';
 import { useToast } from '../Toast';
@@ -39,10 +39,32 @@ const rangeText = (r: PunchFix) =>
 export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => {
   const toast = useToast();
   const [expanded, setExpanded] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  // 每一筆各自記忙碌狀態：同一筆進行中不可重送，不同筆互不阻擋（ref 防同一筆在重新渲染前連按）
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
+  const busyRef = useRef<Set<string>>(new Set());
+  const markBusy = (id: string) => {
+    busyRef.current.add(id);
+    setBusyIds(new Set(busyRef.current));
+  };
+  const clearBusy = (id: string) => {
+    busyRef.current.delete(id);
+    setBusyIds(new Set(busyRef.current));
+  };
   // 「不是漏打」面板開著的那一天；資料更新讓橫幅沒有項目時，面板仍留到使用者關閉
   const [replyDate, setReplyDate] = useState<string | null>(null);
-  const items = bannerItems(mine);
+  // 撤回、關閉成功的那一筆先收起來：重抓回來之前它還在清單裡，不能再被按到
+  const [doneKeys, setDoneKeys] = useState<ReadonlySet<string>>(new Set());
+  const allItems = bannerItems(mine);
+  const items = allItems.filter((b) => !doneKeys.has(b.key));
+  // 資料更新後已經不在清單的編號就忘掉（同一張申請撤回後重送可能沿用同一個編號，不能一直藏著）
+  useEffect(() => {
+    setDoneKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Set(allItems.map((b) => b.key));
+      const next = new Set([...prev].filter((k) => live.has(k)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [mine]); // eslint-disable-line react-hooks/exhaustive-deps
   const replySheet = replyDate && (
     <AbsentReplySheet date={replyDate} onClose={() => setReplyDate(null)} onChanged={onChanged} />
   );
@@ -51,7 +73,8 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
   const rest = items.length - 1;
 
   const withdraw = async (r: PunchFix) => {
-    if (busyKey) return;
+    if (busyRef.current.has(r.id)) return;
+    markBusy(r.id);
     const ok = await showConfirm(
       r.kind === 'FULL_DAY'
         ? '撤回後這筆申請會取消，需要時可以重新補登。'
@@ -61,28 +84,32 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
         confirmText: '撤回',
       }
     );
-    if (!ok) return;
-    setBusyKey(r.id);
+    if (!ok) {
+      clearBusy(r.id);
+      return;
+    }
     try {
       await withSlowGuard(api.attendance.fixes.withdraw(r.id, r.version));
+      setDoneKeys((p) => new Set(p).add(r.id));
       toast.success('已撤回');
     } catch (e: unknown) {
       toast.error(userErrorMessage(e, '撤回失敗，請稍後再試'));
     } finally {
-      setBusyKey(null);
+      clearBusy(r.id);
       onChanged();
     }
   };
 
   const dismiss = async (r: PunchFix) => {
-    if (busyKey) return;
-    setBusyKey(r.id);
+    if (busyRef.current.has(r.id)) return;
+    markBusy(r.id);
     try {
       await withSlowGuard(api.attendance.fixes.seen(r.id));
+      setDoneKeys((p) => new Set(p).add(r.id));
     } catch (e) {
       console.error('Failed to mark punch fix as seen', e);
     } finally {
-      setBusyKey(null);
+      clearBusy(r.id);
       onChanged();
     }
   };
@@ -171,7 +198,7 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
                     <button
                       type="button"
                       data-testid="fix-withdraw"
-                      disabled={busyKey === r.id}
+                      disabled={busyIds.has(r.id)}
                       onClick={() => void withdraw(r)}
                       className={BTN_PLAIN}
                     >
@@ -202,7 +229,7 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
                     <button
                       type="button"
                       data-testid="fix-withdraw"
-                      disabled={busyKey === r.id}
+                      disabled={busyIds.has(r.id)}
                       onClick={() => void withdraw(r)}
                       className={BTN_PLAIN}
                     >
@@ -226,7 +253,7 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
                     <button
                       type="button"
                       data-testid="fix-dismiss"
-                      disabled={busyKey === r.id}
+                      disabled={busyIds.has(r.id)}
                       onClick={() => void dismiss(r)}
                       className={`${BTN_PLAIN} w-full`}
                     >

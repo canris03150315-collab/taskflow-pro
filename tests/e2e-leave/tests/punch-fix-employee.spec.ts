@@ -588,3 +588,40 @@ test('打卡後補登資料的請求被較新的請求取代，面板仍照舊�
   await expect(page.getByTestId('fix-sheet')).toBeVisible({ timeout: 8000 });
   await expect(page.getByTestId('fix-just-in')).toContainText(/今天 \d{2}:\d{2} 已上班/);
 });
+
+test('連續關閉兩筆結果通知：第一筆的請求還沒回來時按第二筆，兩筆都要送出並消失', async ({
+  page,
+}) => {
+  const { emp } = await newEmp();
+  for (const n of [2, 3]) {
+    const rid = insertPunch(emp, { twDate: twDayOffset(-n), twTime: '09:00', missing: true });
+    const s = await submitFix(emp, {
+      kind: 'CLOCK_OUT',
+      recordId: rid,
+      clockOut: '18:00',
+      reason: '忘了打',
+    });
+    const ap = await call('POST', `/attendance/fixes/${s.json.request.id}/approve`, bossToken(), {
+      version: s.json.request.version,
+    });
+    expect(ap.status).toBe(200);
+  }
+  const seen: string[] = [];
+  await page.route('**/api/attendance/fixes/*/seen', async (route) => {
+    seen.push(route.request().url());
+    await new Promise((r) => setTimeout(r, 1000));
+    await route.continue();
+  });
+
+  await uiLogin(page, emp);
+  await expect(page.getByTestId('fix-banner-more')).toContainText('還有 1 筆');
+  await page.getByTestId('fix-banner-more').click();
+  await expect(page.getByTestId('fix-dismiss')).toHaveCount(2);
+  await page.getByTestId('fix-dismiss').nth(0).click();
+  await page.getByTestId('fix-dismiss').nth(1).click();
+
+  await expect(page.getByTestId('fix-dismiss')).toHaveCount(0);
+  expect(seen).toHaveLength(2);
+  expect(new Set(seen).size).toBe(2);
+  expect((await mine(emp)).requests).toHaveLength(0);
+});
