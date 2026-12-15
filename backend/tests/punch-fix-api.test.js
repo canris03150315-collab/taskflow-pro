@@ -372,7 +372,15 @@ describe('補登申請 API', () => {
 
   test('flags：14 小時整無 LONG，14:01 有；全天假、排休有 DAY_CONFLICT，半天假沒有', async () => {
     const users = {};
-    for (const k of ['long840', 'long841', 'leaveFull', 'offDuty', 'leaveHalf', 'none']) {
+    for (const k of [
+      'long840',
+      'long841',
+      'leaveFull',
+      'offDuty',
+      'leaveHalf',
+      'none',
+      'unapproved',
+    ]) {
       users[k] = await t.makeUser({ role: 'EMPLOYEE', department: 'A', name: k });
     }
     const out = {};
@@ -386,9 +394,20 @@ describe('補登申請 API', () => {
       await sendClockOut(users.leaveHalf, { inHm: '08:00', outHm: '17:00' })
     ).request;
     out.none = (await sendClockOut(users.none, { inHm: '08:00', outHm: '17:00' })).request;
+    out.unapproved = (
+      await sendClockOut(users.unapproved, { inHm: '08:00', outHm: '17:00' })
+    ).request;
 
     await t.insertLeave(users.leaveFull, { status: 'APPROVED', start: Y });
-    await t.insertLeave(users.leaveFull, { status: 'PENDING', start: addDays(Y, -1) }); // 未核准的不算
+    // 同一天、未核准的假與排休都不算
+    await t.insertLeave(users.unapproved, { status: 'PENDING', start: Y });
+    await t.insertSchedule(users.unapproved, {
+      dept: 'A',
+      year: Number(Y.slice(0, 4)),
+      month: Number(Y.slice(5, 7)),
+      days: [Number(Y.slice(8, 10))],
+      status: 'PENDING',
+    });
     const halfId = await t.insertLeave(users.leaveHalf, { status: 'APPROVED', start: Y });
     raw.prepare("UPDATE leave_requests SET start_period = 'AM' WHERE id = ?").run(halfId);
     await t.insertSchedule(users.offDuty, {
@@ -408,6 +427,7 @@ describe('補登申請 API', () => {
     expect(by('offDuty')).toMatchObject({ dayInfo: 'OFF_DUTY', flags: ['DAY_CONFLICT'] });
     expect(by('leaveHalf')).toMatchObject({ dayInfo: 'LEAVE_HALF', flags: [] });
     expect(by('none')).toMatchObject({ dayInfo: null, flags: [] });
+    expect(by('unapproved')).toMatchObject({ dayInfo: null, flags: [] });
   });
 
   test('recentCount 含主管直接補登，不含退回與撤回', async () => {
@@ -865,10 +885,14 @@ describe('補登申請 回應形狀與錯誤', () => {
       }
     };
     const withTwelve = count(12);
-    expect(withTwelve).toBeLessThanOrEqual(10);
+    // 排休表按月份各查一次：上限隨資料跨越的月份數計算，不受執行日期影響
+    const months = new Set([0, 1, 2, 3, 4].map((k) => addDays(Y, -k).slice(0, 7))).size;
+    const cap = 4 + months; // 固定 4 次查詢 + 每個月份一次
+    expect(withTwelve).toBeLessThanOrEqual(cap);
     raw.prepare('DELETE FROM attendance_fix_requests WHERE rowid % 2 = 0').run();
     const fewer = count(raw.prepare('SELECT COUNT(*) AS n FROM attendance_fix_requests').get().n);
-    expect(fewer).toBe(withTwelve);
+    expect(fewer).toBeLessThanOrEqual(cap);
+    expect(fewer).toBeGreaterThanOrEqual(withTwelve - months);
   });
 });
 
