@@ -447,3 +447,73 @@ describe('補登前端模型（主管端）', () => {
     expect(P.countPendingPunchByDept(list, 'C')).toBe(0);
   });
 });
+
+describe('補登前端模型（修正輪）', () => {
+  const timeout = new TypeError('Failed to fetch');
+  const dup = Object.assign(new Error('這筆已經送出過了'), { status: 409 });
+  const notPending = Object.assign(new Error('這筆不是待補登的紀錄'), { status: 400 });
+  const target = item('r1', '2026-12-14', IN_20);
+  const pendingLatest = mineOf([item('r1', '2026-12-14', IN_20, { request: req() })]);
+
+  test('M4 submitOutcome：409「這筆已經送出過了」＋重抓後已是 PENDING → sent；否則維持 error', () => {
+    expect(P.submitOutcome(dup, pendingLatest, target)).toBe('sent');
+    expect(P.submitOutcome(dup, mineOf([item('r1', '2026-12-14', IN_20)]), target)).toBe('error');
+    expect(P.submitOutcome(dup, null, target)).toBe('error');
+    // 整天補登
+    const fdTarget = { kind: 'FULL_DAY', clockIn: IN_20 };
+    const fd = req({ id: 'rq-fd', kind: 'FULL_DAY', recordId: null });
+    expect(P.submitOutcome(dup, mineOf([], [fd]), fdTarget)).toBe('sent');
+    // 別種 409（版本變了）不套用
+    const stale = Object.assign(new Error('這筆已變更，請重新整理'), { status: 409 });
+    expect(P.submitOutcome(stale, pendingLatest, target)).toBe('error');
+  });
+
+  test('M4 submitOutcome：老闆立即生效（immediate）— 漏卡已不在清單 → applied', () => {
+    const gone = mineOf([]);
+    // 沒拿到回應、400「這筆不是待補登的紀錄」兩種都算
+    expect(P.submitOutcome(timeout, gone, target, { immediate: true })).toBe('applied');
+    expect(P.submitOutcome(notPending, gone, target, { immediate: true })).toBe('applied');
+    // 不是老闆（沒有 immediate）：維持原本的 retry／error
+    expect(P.submitOutcome(timeout, gone, target)).toBe('retry');
+    expect(P.submitOutcome(notPending, gone, target, undefined)).toBe('error');
+    // 漏卡還在清單裡 → 還沒生效
+    const still = mineOf([item('r1', '2026-12-14', IN_20)]);
+    expect(P.submitOutcome(timeout, still, target, { immediate: true })).toBe('retry');
+    // 重抓失敗：不知道
+    expect(P.submitOutcome(timeout, null, target, { immediate: true })).toBe('retry');
+    // 超過橫幅回看天數的漏卡本來就不在清單：看不出來，不能當成已生效
+    const old = item('r0', '2000-01-01', '2000-01-01T12:00:00.000Z');
+    expect(P.submitOutcome(timeout, gone, old, { immediate: true })).toBe('retry');
+  });
+
+  test('M7 punchStatusLabel：主管看 PENDING 是「待確認」，員工看「等主管確認」，其他狀態兩邊相同', () => {
+    expect(P.punchStatusLabel('PENDING', 'reviewer')).toBe('待確認');
+    expect(P.punchStatusLabel('PENDING', 'employee')).toBe('等主管確認');
+    expect(P.punchStatusLabel('PENDING')).toBe('等主管確認');
+    expect(P.punchStatusLabel('APPROVED', 'reviewer')).toBe('已確認');
+    expect(P.punchStatusLabel('REJECTED', 'reviewer')).toBe('已退回');
+    expect(P.punchStatusLabel('WEIRD', 'reviewer')).toBe('WEIRD');
+  });
+
+  test('M6 currentFixedClockIn：用漏卡紀錄「目前」的上班時間，找不到才用申請裡的', () => {
+    const IN_21 = '2026-12-14T13:00:00.000Z';
+    const r = req({ clockIn: IN_20 });
+    const changed = mineOf([item('r1', '2026-12-14', IN_21, { request: r })], [r]);
+    // 修改既有申請：申請裡是 20:00，紀錄現在是 21:00
+    expect(P.currentFixedClockIn(r, null, changed)).toBe(IN_21);
+    // 從漏卡打開（recordItem 是最新的那筆）
+    expect(P.currentFixedClockIn(r, changed.missing[0], changed)).toBe(IN_21);
+    // 紀錄不在清單（超過回看天數）→ 用申請裡的
+    expect(P.currentFixedClockIn(r, null, mineOf([], [r]))).toBe(IN_20);
+    expect(P.currentFixedClockIn(r, null, null)).toBe(IN_20);
+    // 紀錄上班時間損毀（null）→ 用申請裡的
+    const broken = mineOf([item('r1', '2026-12-14', null, { request: r })], [r]);
+    expect(P.currentFixedClockIn(r, null, broken)).toBe(IN_20);
+    // 整天補登沒有對應紀錄：用申請裡的
+    const fd = req({ kind: 'FULL_DAY', recordId: null });
+    expect(P.currentFixedClockIn(fd, null, changed)).toBe(IN_20);
+    // 沒有申請、只有漏卡
+    expect(P.currentFixedClockIn(null, changed.missing[0], changed)).toBe(IN_21);
+    expect(P.currentFixedClockIn(null, null, changed)).toBeNull();
+  });
+});

@@ -243,7 +243,7 @@ test('W8. B5 「上一班忘了打下班？」確認框講明哪一班與後果�
   const dlg = page.getByTestId('confirm-dialog');
   await expect(dlg).toContainText(/今天 \d{2}:\d{2} 開始的這一班/);
   await expect(dlg).toContainText(
-    '接著請你補上下班時間；主管確認前，這段先不計工時。接著會立刻開始新的一班'
+    '，按下後會立刻開始新的一班，再請你補上這一班的下班時間；補登確認前，這段先不計工時。'
   );
   await page.getByRole('button', { name: '取消' }).click();
   await expect(dlg).toHaveCount(0);

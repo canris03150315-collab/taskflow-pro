@@ -50,6 +50,7 @@ import {
   countPendingTotal,
 } from './components/leave/leaveModel';
 import { PunchFixReviewItem, canSeePunchReview } from './components/attendance/punchFixModel';
+import { withSlowGuard } from './components/attendance/slowGuard';
 
 // 動態載入大型組件 - 程式碼分割優化
 import { FloatingChatButton } from './components/FloatingChatButton';
@@ -342,18 +343,22 @@ function AppContent() {
   punchReviewerRef.current = canSeePunchReview(currentUser?.role);
 
   // 只重抓等我確認的補登；失敗保留舊值（不當成 0 筆），也不影響請假與排休
-  const refreshPendingPunchFixes = async () => {
-    if (!punchReviewerRef.current) return;
+  // 回傳這次抓到的清單（失敗、逾時、帳號已換回 null），讓主管確認／退回斷線後能判斷「其實已處理」
+  const refreshPendingPunchFixes = async (): Promise<PunchFixReviewItem[] | null> => {
+    if (!punchReviewerRef.current) return null;
     const requestedBy = currentUserIdRef.current;
     const seq = ++punchFetchSeqRef.current;
     try {
-      const list = await api.attendance.fixes.review('pending');
-      // 帳號換了、或已有更新的請求：丟棄這份回應
-      if (!requestedBy || currentUserIdRef.current !== requestedBy) return;
-      if (seq !== punchFetchSeqRef.current) return;
-      setPendingPunchFixes(Array.isArray(list) ? list : []);
+      const list = await withSlowGuard(api.attendance.fixes.review('pending'));
+      // 帳號換了：丟棄這份回應
+      if (!requestedBy || currentUserIdRef.current !== requestedBy) return null;
+      const clean = Array.isArray(list) ? list : [];
+      // 已有更新的請求：不蓋掉較新的資料，但這份結果仍交給呼叫端判斷
+      if (seq === punchFetchSeqRef.current) setPendingPunchFixes(clean);
+      return clean;
     } catch (error) {
       console.error('更新待確認補登失敗:', error);
+      return null;
     }
   };
 
@@ -2178,7 +2183,7 @@ function AppContent() {
                   scheduleSignal={scheduleSignal}
                   appPendingScheduleIds={pendingSchedules.map((s) => s.id)}
                   punchFixes={pendingPunchFixes}
-                  onPunchFixesChanged={() => void refreshPendingPunchFixes()}
+                  onPunchFixesChanged={() => refreshPendingPunchFixes()}
                   openReviewSignal={openReviewSignal}
                 />
               )}

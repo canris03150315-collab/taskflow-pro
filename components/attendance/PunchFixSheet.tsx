@@ -3,6 +3,7 @@ import { Check, Loader2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { BottomSheet } from '../leave/parts/BottomSheet';
 import { addDaysStr, fmtDayLabel, fmtHm } from './attendanceModel';
+import { withSlowGuard } from './slowGuard';
 import {
   APPLY_WINDOW_DAYS,
   FIX_REASON_CHIPS,
@@ -15,6 +16,7 @@ import {
   buildFixTimes,
   buildIso,
   checkApplyDate,
+  currentFixedClockIn,
   fixTimeError,
   fmtFixDateTime,
   outsideBannerWindow,
@@ -53,8 +55,10 @@ interface Props {
   /** 打卡剛成功時，面板最上面顯示「今天 08:30 已上班」 */
   justClockedInAt?: string | null;
   onClose: () => void;
-  /** 送出成功（request 為 null＝斷線但伺服器已收到） */
-  onSubmitted: (request: PunchFix | null) => void;
+  /** 老闆送出即生效：斷線後重抓發現那筆漏卡已經處理完，要當成已補登，不是錯誤 */
+  immediate?: boolean;
+  /** 送出成功（request 為 null＝斷線但伺服器已收到；how 為 'applied'＝那一班已經補登完成） */
+  onSubmitted: (request: PunchFix | null, how?: 'applied') => void;
 }
 
 const REASON_KEYS = ['forgot', 'battery', 'system', 'other'];
@@ -111,6 +115,7 @@ export const PunchFixSheet: React.FC<Props> = ({
   mine,
   refresh,
   justClockedInAt,
+  immediate,
   onClose,
   onSubmitted,
 }) => {
@@ -197,8 +202,10 @@ export const PunchFixSheet: React.FC<Props> = ({
         : (recordItem?.date ?? '');
   const dateErr = cur.mode === 'day' && dayDate ? checkApplyDate(dayDate, nowMs) : null;
   const corrupt = fixedIn && !stale && !!recordItem && recordItem.clockIn === null;
+  // 漏下班卡的上班時間：用那筆紀錄「目前」的（主管確認前可能被改過），找不到才用申請裡的
+  const fixedInIso = currentFixedClockIn(editReq, recordItem, mine);
   const clockInIso: string | null = fixedIn
-    ? (editReq?.clockIn ?? recordItem?.clockIn ?? null)
+    ? fixedInIso
     : dayDate && !dateErr
       ? buildIso(dayDate, form.inHm)
       : null;
@@ -283,30 +290,36 @@ export const PunchFixSheet: React.FC<Props> = ({
     try {
       let req: PunchFix;
       if (editReq) {
-        req = await api.attendance.fixes.edit(editReq.id, {
-          version: editReq.version,
-          ...(dayLike ? { clockIn: form.inHm } : {}),
-          clockOut: form.hhmm,
-          ...(times.clockOutDate ? { clockOutDate: times.clockOutDate } : {}),
-          reason,
-        });
+        req = await withSlowGuard(
+          api.attendance.fixes.edit(editReq.id, {
+            version: editReq.version,
+            ...(dayLike ? { clockIn: form.inHm } : {}),
+            clockOut: form.hhmm,
+            ...(times.clockOutDate ? { clockOutDate: times.clockOutDate } : {}),
+            reason,
+          })
+        );
       } else if (cur.mode === 'record' && recordItem) {
-        req = await api.attendance.fixes.submit({
-          kind: 'CLOCK_OUT',
-          recordId: recordItem.recordId,
-          clockOut: form.hhmm,
-          ...(times.clockOutDate ? { clockOutDate: times.clockOutDate } : {}),
-          reason,
-        });
+        req = await withSlowGuard(
+          api.attendance.fixes.submit({
+            kind: 'CLOCK_OUT',
+            recordId: recordItem.recordId,
+            clockOut: form.hhmm,
+            ...(times.clockOutDate ? { clockOutDate: times.clockOutDate } : {}),
+            reason,
+          })
+        );
       } else {
-        req = await api.attendance.fixes.submit({
-          kind: 'FULL_DAY',
-          date: dayDate,
-          clockIn: form.inHm,
-          clockOut: form.hhmm,
-          ...(times.clockOutDate ? { clockOutDate: times.clockOutDate } : {}),
-          reason,
-        });
+        req = await withSlowGuard(
+          api.attendance.fixes.submit({
+            kind: 'FULL_DAY',
+            date: dayDate,
+            clockIn: form.inHm,
+            clockOut: form.hhmm,
+            ...(times.clockOutDate ? { clockOutDate: times.clockOutDate } : {}),
+            reason,
+          })
+        );
       }
       onSubmitted(req);
       return;
@@ -324,10 +337,15 @@ export const PunchFixSheet: React.FC<Props> = ({
         void refresh();
         return;
       }
+      // 沒拿到回應（含 25 秒逾時）：重抓資料判斷到底有沒有送成；重抓本身也有逾時，不會卡住
       const latest = await refresh();
-      const outcome = submitOutcome(err, latest, outcomeTarget);
+      const outcome = submitOutcome(err, latest, outcomeTarget, { immediate });
       if (outcome === 'sent') {
         onSubmitted(null);
+        return;
+      }
+      if (outcome === 'applied') {
+        onSubmitted(null, 'applied');
         return;
       }
       if (!mountedRef.current) return;
@@ -499,7 +517,7 @@ export const PunchFixSheet: React.FC<Props> = ({
               <dl className="bg-slate-50 rounded-lg p-3 text-sm">
                 <dt className="text-xs text-slate-500">上班（台灣時間，不能改）</dt>
                 <dd data-testid="fix-in" className="font-bold text-slate-800">
-                  {fmtFixDateTime(editReq?.clockIn ?? recordItem?.clockIn)}
+                  {fmtFixDateTime(fixedInIso)}
                 </dd>
               </dl>
             )}

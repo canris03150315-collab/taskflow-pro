@@ -61,7 +61,7 @@ export function PunchFixReviewCard({
         <span className="px-2 py-0.5 rounded text-xs font-bold bg-slate-100 text-slate-700">
           補登
         </span>
-        <PunchStatusChip status={fix.status} />
+        <PunchStatusChip status={fix.status} audience="reviewer" />
       </div>
 
       <p className="text-sm text-slate-700 break-words flex flex-wrap items-baseline gap-x-2 gap-y-0.5">

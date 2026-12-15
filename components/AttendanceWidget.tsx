@@ -15,8 +15,6 @@ import {
   clockedInMessage,
   clockedOutMessage,
   forgotPrevConfirmText,
-  SUBMIT_SLOW_MS,
-  SUBMIT_GIVEUP_MS,
   SUBMIT_SLOW_MESSAGE,
   NETWORK_CONFIRMED_FAILED_MESSAGE,
   NETWORK_CANNOT_CONFIRM_MESSAGE,
@@ -25,6 +23,7 @@ import {
   devSwitchMs,
 } from './attendance/attendanceModel';
 import { usePunchFixes } from './attendance/usePunchFixes';
+import { giveUpMs, withSlowGuard as guardRequest } from './attendance/slowGuard';
 import { PunchFixBanner } from './attendance/PunchFixBanner';
 import { PunchFixSheet, PunchFixTarget } from './attendance/PunchFixSheet';
 import { PunchFix, pickPromptTarget, shouldWarnClockOut } from './attendance/punchFixModel';
@@ -186,6 +185,8 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     justClockedInAt?: string | null;
     auto?: boolean;
   } | null>(null);
+  // 補登確認或老闆自補後，漏卡會從清單消失：此時打卡卡片的狀態區（「上一班沒有下班卡」）要跟著重抓
+  const prevMissingIdsRef = useRef<string[] | null>(null);
   const sheetOpenRef = useRef(false);
   sheetOpenRef.current = sheet !== null;
   const widgetRef = useRef<HTMLDivElement>(null);
@@ -225,6 +226,30 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     const timer = setInterval(updateTime, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  /**
+   * 補登資料顯示某筆漏卡已不在清單（確認、主管直接補登、老闆自補）：靜默重抓一次打卡狀態。
+   * 只在「清單少了一筆」的那一刻跑一次（不是看目前狀態），所以不會迴圈；打卡進行中不動，
+   * 抓的途中開始了新的打卡動作也丟掉這次結果，避免蓋掉剛打卡的畫面。
+   */
+  useEffect(() => {
+    if (!mine) return;
+    const ids = mine.missing.map((m) => m.recordId);
+    const prev = prevMissingIdsRef.current;
+    prevMissingIdsRef.current = ids;
+    if (!prev || !prev.some((id) => !ids.includes(id))) return;
+    if (busyRef.current) return;
+    const attempt = attemptRef.current;
+    void guardRequest(api.attendance.getStatus())
+      .then((data) => {
+        if (!mountedRef.current || busyRef.current || attempt !== attemptRef.current) return;
+        setRecord(data);
+        setLoadFailed(false);
+      })
+      .catch((error) =>
+        console.error('Failed to refresh attendance status after punch fix', error)
+      );
+  }, [mine]);
 
   /** 重抓目前狀態。回傳最新紀錄；請求失敗回 undefined（不把「查不到」當成「沒有紀錄」） */
   const refreshStatus = useCallback(
@@ -326,20 +351,17 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
   /**
    * B1b：只在小工具內處理逾時（不動共用的 request）。8 秒顯示「網路較慢」，25 秒不再等待，
    * 當成網路失敗（伺服器可能已經寫入，之後由 handleNetworkFailure 重抓狀態確認）。
-   * 間隔可由 window.__attSlowMs／__attGiveUpMs 縮短（e2e 用）。
+   * 逾時防護與間隔設定在 attendance/slowGuard.ts（補登面板、橫幅、主管端共用）。
    */
-  const switchSlowMs = () =>
-    devSwitchMs((window as any).__attSlowMs, SUBMIT_SLOW_MS, import.meta.env.DEV);
-  const switchGiveUpMs = () =>
-    Math.max(
-      switchSlowMs() + 500,
-      devSwitchMs((window as any).__attGiveUpMs, SUBMIT_GIVEUP_MS, import.meta.env.DEV)
-    );
+  const withSlowGuard = <T,>(p: Promise<T>): Promise<T> =>
+    guardRequest(p, () => {
+      if (mountedRef.current) setSlow(true);
+    });
 
   /** 確認狀態也套同一個逾時：逾時當成「查不到」（undefined），不會讓按鈕卡住 */
   const confirmStatus = (): Promise<AttendanceRecord | null | undefined> =>
     new Promise((resolve) => {
-      const t = setTimeout(() => resolve(undefined), switchGiveUpMs());
+      const t = setTimeout(() => resolve(undefined), giveUpMs());
       void refreshStatus(true).then((v) => {
         clearTimeout(t);
         resolve(v);
@@ -350,33 +372,6 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     recheckTimers.current.forEach((t) => clearTimeout(t));
     recheckTimers.current = [];
   };
-
-  const withSlowGuard = <T,>(p: Promise<T>): Promise<T> =>
-    new Promise<T>((resolve, reject) => {
-      const slowMs = switchSlowMs();
-      const giveUpMs = switchGiveUpMs();
-      const t1 = setTimeout(() => {
-        if (mountedRef.current) setSlow(true);
-      }, slowMs);
-      const t2 = setTimeout(() => {
-        clearTimeout(t1);
-        reject(new TypeError('Failed to fetch'));
-      }, giveUpMs);
-      const done = () => {
-        clearTimeout(t1);
-        clearTimeout(t2);
-      };
-      p.then(
-        (v) => {
-          done();
-          resolve(v);
-        },
-        (e) => {
-          done();
-          reject(e);
-        }
-      );
-    });
 
   /** 打卡已經成功之後才在背景取位置、補到該筆紀錄；任何失敗都靜默（位置只是記錄，不擋打卡） */
   const locateInBackground = (recordId: string) => {
@@ -499,10 +494,14 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
     if (wasAuto) focusMainButton();
   };
 
-  const handleSubmitted = (req: PunchFix | null) => {
+  const handleSubmitted = (req: PunchFix | null, how?: 'applied') => {
     const wasAuto = sheet?.auto;
     setSheet(null);
-    if (req && req.status === 'APPROVED') {
+    if (how === 'applied') {
+      // 老闆送出即生效，回應在路上掉了：重抓後那一班已經處理完，不是錯誤
+      setNotice('這一班已補登完成');
+      void refreshFixes();
+    } else if (req && req.status === 'APPROVED') {
       // 老闆自己補登：送出即生效，不需要再看一次結果
       setNotice(`已補登，工時 ${fmtDurationZh(req.minutes)}`);
       void api.attendance.fixes
@@ -1007,6 +1006,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
           mine={mine}
           refresh={refreshFixes}
           justClockedInAt={sheet.justClockedInAt}
+          immediate={currentUser?.role === 'BOSS'}
           onClose={closeSheet}
           onSubmitted={handleSubmitted}
         />

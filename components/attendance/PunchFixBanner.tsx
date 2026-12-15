@@ -6,6 +6,7 @@ import { showConfirm } from '../../utils/dialogService';
 import { fmtDayLabel, fmtDurationZh, fmtHm, fmtMdHm } from './attendanceModel';
 import { BannerItem, MyFixes, PunchFix, bannerItems, fmtFixDateTime } from './punchFixModel';
 import { PunchStatusChip } from './PunchStatusChip';
+import { userErrorMessage, withSlowGuard } from './slowGuard';
 import type { PunchFixTarget } from './PunchFixSheet';
 
 interface Props {
@@ -56,10 +57,10 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
     if (!ok) return;
     setBusyKey(r.id);
     try {
-      await api.attendance.fixes.withdraw(r.id, r.version);
+      await withSlowGuard(api.attendance.fixes.withdraw(r.id, r.version));
       toast.success('已撤回');
-    } catch (e: any) {
-      toast.error(e?.message || '撤回失敗，請稍後再試');
+    } catch (e: unknown) {
+      toast.error(userErrorMessage(e, '撤回失敗，請稍後再試'));
     } finally {
       setBusyKey(null);
       onChanged();
@@ -70,7 +71,7 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
     if (busyKey) return;
     setBusyKey(r.id);
     try {
-      await api.attendance.fixes.seen(r.id);
+      await withSlowGuard(api.attendance.fixes.seen(r.id));
     } catch (e) {
       console.error('Failed to mark punch fix as seen', e);
     } finally {
@@ -151,14 +152,23 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
                 <div data-testid="fix-reject-note" className="mt-1">
                   退回理由：{r.decisionNote || '（主管沒有寫理由）'}
                 </div>
-                <div className="mt-2">
+                <div className="mt-2 grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     data-testid="fix-resend"
                     onClick={() => onOpen({ mode: 'edit', requestId: r.id })}
-                    className={`${BTN_MAIN} w-full`}
+                    className={BTN_MAIN}
                   >
                     改完重送
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="fix-withdraw"
+                    disabled={busyKey === r.id}
+                    onClick={() => void withdraw(r)}
+                    className={BTN_PLAIN}
+                  >
+                    撤回
                   </button>
                 </div>
               </>

@@ -57,6 +57,8 @@ import { DayPickerSheet, DayPickerMode } from './DayPickerSheet';
 import { RejectSheet } from './RejectSheet';
 import { ListSkeleton } from './parts/ListSkeleton';
 import { PunchRejectSheet } from '../attendance/PunchFixReviewCard';
+import { userErrorMessage, withSlowGuard } from '../attendance/slowGuard';
+import { NETWORK_RETRY_LATER_MESSAGE, isUncertainFailure } from '../attendance/attendanceModel';
 import {
   PunchFixReviewItem,
   canSeePunchReview,
@@ -105,8 +107,8 @@ interface LeavePageProps {
   appPendingScheduleIds: string[];
   /** 等我確認的補登申請（App 抓；伺服器已依權限過濾，前端不另套請假的審核權限） */
   punchFixes: PunchFixReviewItem[];
-  /** 補登處理後或需要重抓時，請 App 重抓等我確認的清單 */
-  onPunchFixesChanged: () => void;
+  /** 補登處理後或需要重抓時，請 App 重抓等我確認的清單；回傳抓到的清單（失敗或逾時回 null） */
+  onPunchFixesChanged: () => Promise<PunchFixReviewItem[] | null> | void;
   /** 每次 +1 就切到「待我審核」（從今日總覽點進來） */
   openReviewSignal: number;
 }
@@ -577,8 +579,6 @@ export function LeavePage({
     () => (showPunch ? mergePunchFixes(punchFixes, donePunches, handledPunches) : []),
     [showPunch, punchFixes, donePunches, handledPunches]
   );
-  const punchItemsRef = useRef(punchItems);
-  punchItemsRef.current = punchItems;
   const rememberPunchHandled = (fix: PunchFixReviewItem, res: Partial<PunchFixReviewItem>) => {
     setHandledPunches((prev) => new Map(prev).set(fix.id, { ...fix, ...res }));
     markHandled(`punch:${fix.id}`);
@@ -618,16 +618,34 @@ export function LeavePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [punchIdsKey]);
 
+  /**
+   * 確認或退回沒拿到回應（斷線、逾時）：伺服器可能已經處理了。重抓待確認清單，
+   * 這筆已不在清單裡就是已處理完成（回 true），不要讓主管以為失敗；否則回 false，由呼叫端顯示「網路不穩」。
+   */
+  const punchAlreadyHandled = async (fix: PunchFixReviewItem): Promise<boolean> => {
+    const list = await onPunchFixesChanged();
+    if (!Array.isArray(list) || list.some((f) => f.id === fix.id && f.status === 'PENDING')) {
+      return false;
+    }
+    setPunchNote(fix.id, null);
+    toast.success('這筆已處理完成');
+    return true;
+  };
+
   const handleApprovePunch = async (fix: PunchFixReviewItem): Promise<boolean> => {
     setPunchNote(fix.id, null);
     try {
-      const res = await api.attendance.fixes.approve(fix.id, fix.version);
+      const res = await withSlowGuard(api.attendance.fixes.approve(fix.id, fix.version));
       toast.success('已確認補登');
       rememberPunchHandled(fix, res);
       onPunchFixesChanged();
       return true;
     } catch (error: any) {
-      const msg = error?.message || '確認失敗';
+      if (isUncertainFailure(error)) {
+        if (!(await punchAlreadyHandled(fix))) toast.error(NETWORK_RETRY_LATER_MESSAGE);
+        return false;
+      }
+      const msg = userErrorMessage(error, '確認失敗');
       if (error?.status === 400 || error?.code === 'CLOCK_IN_CHANGED') {
         // 時間檢查沒過（含部分重疊）、上班時間被改：留在卡片內，主管可以退回
         setPunchNote(fix.id, msg);
@@ -650,20 +668,24 @@ export function LeavePage({
   };
   const handleConfirmPunchReject = async (reason: string) => {
     if (!punchRejectTarget || punchRejectBusy || !reason) return;
-    // 用最新的版本（面板開著時資料可能已重抓）
-    const fix =
-      punchItemsRef.current.find((f) => f.id === punchRejectTarget.id) || punchRejectTarget;
+    // 用主管打開面板那一刻看到的版本：員工剛改過就讓伺服器回 409，主管看到文字後重抓再決定
+    const fix = punchRejectTarget;
     setPunchRejectBusy(true);
     setPunchRejectError(null);
     try {
-      const res = await api.attendance.fixes.reject(fix.id, fix.version, reason);
+      const res = await withSlowGuard(api.attendance.fixes.reject(fix.id, fix.version, reason));
       toast.success('已退回補登');
       rememberPunchHandled(fix, res);
       setPunchNote(fix.id, null);
       closePunchReject();
       onPunchFixesChanged();
     } catch (error: any) {
-      const msg = error?.message || '退回失敗';
+      if (isUncertainFailure(error)) {
+        if (await punchAlreadyHandled(fix)) closePunchReject();
+        else setPunchRejectError(NETWORK_RETRY_LATER_MESSAGE);
+        return;
+      }
+      const msg = userErrorMessage(error, '退回失敗');
       if (error?.status === 400) {
         setPunchRejectError(msg);
       } else {

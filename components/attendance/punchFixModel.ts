@@ -148,6 +148,15 @@ export const PUNCH_STATUS: Record<PunchStatus, { label: string; color: string }>
   SUPERSEDED: { label: '主管已直接處理', color: 'bg-blue-100 text-blue-800' },
 };
 
+/** 主管看的 PENDING 寫「待確認」；員工看（預設）寫「等主管確認」；其他狀態兩邊相同 */
+export function punchStatusLabel(
+  status: PunchStatus | string,
+  audience: 'employee' | 'reviewer' = 'employee'
+): string {
+  if (status === 'PENDING' && audience === 'reviewer') return '待確認';
+  return PUNCH_STATUS[status as PunchStatus]?.label || status;
+}
+
 // ---------------------------------------------------------------------------
 // 顯示
 // ---------------------------------------------------------------------------
@@ -317,30 +326,51 @@ export function resolveTarget(
   return null;
 }
 
+/** 伺服器對「同一筆已經有等確認申請」的回應文字（POST /fixes 的 409） */
+export const MSG_ALREADY_SENT = '這筆已經送出過了';
+/** 伺服器對「這筆已經不是待補登」的回應文字（老闆送出即生效，再送一次就會碰到） */
+export const MSG_NOT_PENDING_RECORD = '這筆不是待補登的紀錄';
+
+export type SubmitOutcome = 'sent' | 'retry' | 'error' | 'applied';
+
 /**
  * 送出後的結果判斷。
  * - 伺服器有回應（有 HTTP 狀態碼）：成功以外都是 'error'，錯誤文字給使用者看。
+ *   例外（其實第一次已經送到）：409「這筆已經送出過了」，重抓後該筆已是「等確認」就是 'sent'；
+ *   老闆（immediate）送出即生效，再送一次會回 400「這筆不是待補登的紀錄」，重抓後漏卡已不在清單就是 'applied'。
  * - 沒拿到回應（斷線、逾時）：不知道有沒有送成功，用重抓的最新資料判斷：
- *   該筆已經是「等確認」（修改既有申請時版本也要比送出前新）就是 'sent'，否則 'retry'。
- * - 重抓也失敗（latest 為 null）：'retry'。
+ *   該筆已經是「等確認」（修改既有申請時版本也要比送出前新）就是 'sent'，否則 'retry'；
+ *   老闆（immediate）的漏卡已不在清單（且不是超過橫幅回看天數的舊漏卡）是 'applied'。
+ * - 重抓也失敗（latest 為 null）：'retry'（有回應的例外情況則維持 'error'，讓使用者看到伺服器的說法）。
  */
 export function submitOutcome(
   err: unknown,
   latest: MyFixes | null | undefined,
-  target: FixTarget
-): 'sent' | 'retry' | 'error' {
+  target: FixTarget,
+  opts?: { immediate?: boolean }
+): SubmitOutcome {
   if (err === null || err === undefined) return 'sent';
-  if (typeof (err as { status?: unknown }).status === 'number') return 'error';
-  if (!latest) return 'retry';
+  const status = (err as { status?: unknown }).status;
+  const message = String((err as { message?: unknown }).message || '');
+  const hasResponse = typeof status === 'number';
+  const dup = hasResponse && status === 409 && message === MSG_ALREADY_SENT;
+  const gone =
+    hasResponse && !!opts?.immediate && status === 400 && message === MSG_NOT_PENDING_RECORD;
+  if (hasResponse && !dup && !gone) return 'error';
+  if (!latest) return hasResponse ? 'error' : 'retry';
+  const fallback: SubmitOutcome = hasResponse ? 'error' : 'retry';
 
   if (isMissingItem(target)) {
     const now = (latest.missing || []).find((m) => m.recordId === target.recordId);
-    return now && now.request && now.request.status === 'PENDING' ? 'sent' : 'retry';
+    if (now && now.request && now.request.status === 'PENDING') return 'sent';
+    if (!now && opts?.immediate && !outsideBannerWindow(target.date)) return 'applied';
+    return fallback;
   }
+  if (gone) return fallback;
   if ('id' in target) {
     const now = resolveTarget(target, latest);
-    if (!now || !('id' in now) || now.status !== 'PENDING') return 'retry';
-    return target.status !== 'PENDING' || now.version > target.version ? 'sent' : 'retry';
+    if (!now || !('id' in now) || now.status !== 'PENDING') return fallback;
+    return dup || target.status !== 'PENDING' || now.version > target.version ? 'sent' : fallback;
   }
   const wantMs = parseStored(target.clockIn, null);
   const found = (latest.requests || []).some(
@@ -350,7 +380,27 @@ export function submitOutcome(
       wantMs !== null &&
       parseStored(r.clockIn, r.date) === wantMs
   );
-  return found ? 'sent' : 'retry';
+  return found ? 'sent' : fallback;
+}
+
+/**
+ * 漏下班卡的「上班（不能改）」要顯示、預覽要用哪個時間：該筆漏卡紀錄「目前」的上班時間
+ * （申請送出後、主管確認前，紀錄的上班時間可能被別人改過）；找不到才用申請裡的值。
+ *  - recordItem：面板從漏卡打開時最新的那一筆；修改既有申請時為 null，改由申請的 recordId 去 mine.missing 找。
+ *  - 整天補登沒有對應紀錄，直接用申請裡的值；紀錄上班時間損毀（null）也退回申請裡的值。
+ */
+export function currentFixedClockIn(
+  request: PunchFix | null | undefined,
+  recordItem: MissingItem | null | undefined,
+  mine: MyFixes | null | undefined
+): string | null {
+  const own = recordItem?.clockIn ?? null;
+  if (own) return own;
+  if (request && request.kind === 'CLOCK_OUT' && request.recordId) {
+    const live = (mine?.missing || []).find((m) => m.recordId === request.recordId);
+    if (live?.clockIn) return live.clockIn;
+  }
+  return request?.clockIn ?? null;
 }
 
 /** 打卡卡片的橘色提醒：已上班分鐘數 >= 690 */

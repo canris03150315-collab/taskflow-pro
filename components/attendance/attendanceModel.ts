@@ -780,7 +780,7 @@ export function forgotPrevConfirmText(
         ? `今天 ${fmtHm(clockIn, date)} 開始的這一班`
         : `${day.slice(5, 7)}/${day.slice(8, 10)} ${fmtHm(clockIn, date)} 開始的那一班`;
   }
-  return `${which}，接著請你補上下班時間；主管確認前，這段先不計工時。接著會立刻開始新的一班。`;
+  return `${which}，按下後會立刻開始新的一班，再請你補上這一班的下班時間；補登確認前，這段先不計工時。`;
 }
 
 /** 現在時間（24 小時制 HH:mm:ss，營業日 UTC+8） */
@@ -835,6 +835,9 @@ export function devSwitchMs(raw: unknown, def: number, isDev: boolean, minMs = 1
   if (!Number.isFinite(n) || n <= 0) return def;
   return Math.max(minMs, n);
 }
+
+/** 補登的撤回、關閉、確認、退回沒拿到回應時，給使用者看的短句 */
+export const NETWORK_RETRY_LATER_MESSAGE = '網路不穩，請稍後再試';
 
 export const NETWORK_ERROR_MESSAGE =
   '網路不穩，這次可能沒有打成功。請先不要重複按，畫面會自動確認。';
