@@ -87,7 +87,7 @@ function resolveOutDate(day, clockOutDate) {
 // ---------------------------------------------------------------------------
 // 申請列 -> camelCase（Task 4 沿用並加欄位）
 // ---------------------------------------------------------------------------
-const REQUEST_SELECT = `SELECT r.*, u.name AS user_name, u.department AS user_department, d.name AS decided_by_name
+const REQUEST_SELECT = `SELECT r.*, u.name AS user_name, u.department AS user_department, u.role AS user_role, d.name AS decided_by_name
   FROM ${REQ_TABLE} r
   LEFT JOIN users u ON u.id = r.user_id
   LEFT JOIN users d ON d.id = r.decided_by`;
@@ -831,7 +831,211 @@ function listMine(db, { actor, nowMs } = {}) {
   return { missing, requests };
 }
 
+// ---------------------------------------------------------------------------
+// 主管端清單與今日總覽數字（Task 4，全部唯讀）
+// ---------------------------------------------------------------------------
+const DAY_MS = 24 * 60 * 60 * 1000;
+const OVERDUE_MS = 3 * DAY_MS; // 等超過 3 天（嚴格大於）算逾期
+const LONG_MINUTES = 840; // 超過 14 小時標黃
+const DONE_WINDOW_DAYS = 60;
+const DONE_LIMIT = 100;
+const RECENT_DAYS = 30;
+
+const placeholders = (n) => new Array(n).fill('?').join(',');
+
+// 目前申請的狀態（給路由判斷「這次呼叫有沒有把申請結案」）；查不到回 null
+function statusOf(db, id) {
+  if (!ensureTables(db)) return null;
+  const row = getRawDb(db).prepare(`SELECT status FROM ${REQ_TABLE} WHERE id = ?`).get(id);
+  return row ? row.status : null;
+}
+
+// 先用 SQL 縮小到「可能能確認」的申請（只是縮小範圍，最後仍逐筆用 canReview 判斷）。
+// 申請人帳號已刪除的不列出（inner join）；停用的照列。
+function reviewCandidates(raw, actor, { statuses, sinceIso }) {
+  const where = [`r.status IN (${placeholders(statuses.length)})`];
+  const params = [...statuses];
+  if (sinceIso) {
+    where.push('COALESCE(r.decided_at, r.updated_at) >= ?');
+    params.push(sinceIso);
+  }
+  if (actor.role === 'MANAGER') {
+    where.push("u.role NOT IN ('MANAGER', 'BOSS')", 'r.user_id != ?');
+    params.push(actor.id);
+  } else if (actor.role === 'SUPERVISOR') {
+    where.push("u.role = 'EMPLOYEE'");
+    if (actor.department) {
+      where.push('u.department = ?');
+      params.push(actor.department);
+    }
+  } else if (actor.role === 'BOSS') {
+    where.push('r.user_id != ?');
+    params.push(actor.id);
+  }
+  const rows = raw
+    .prepare(`${REQUEST_SELECT} WHERE ${where.join(' AND ')} ORDER BY COALESCE(r.decided_at, r.updated_at), r.id`)
+    .all(...params);
+  return rows.filter((row) =>
+    canReview(actor, { id: row.user_id, role: row.user_role, department: row.user_department })
+  );
+}
+
+// 今日總覽用：目前登入者可確認的待確認筆數與逾期筆數。
+function countForReview(db, { actor, nowMs } = {}) {
+  const none = { pending: 0, overdue: 0 };
+  if (!isReviewerRole(actor) || !ensureTables(db)) return none;
+  const now = nowOf(nowMs);
+  const rows = reviewCandidates(getRawDb(db), actor, { statuses: ['PENDING'] });
+  let overdue = 0;
+  for (const row of rows) {
+    const updated = calc.parseStored(row.updated_at, row.date);
+    if (updated !== null && now - updated > OVERDUE_MS) overdue += 1;
+  }
+  return { pending: rows.length, overdue };
+}
+
+// 「待我審核」清單。status：'pending'（等確認，舊的在前）｜'done'（近 60 天已處理，最多 100 筆，新的在前）。
+// 回 { ok:true, requests }；每筆是 formatRequest 加 waitingDays、overdue、recentCount、dayInfo、flags、sameDayShifts。
+function listForReview(db, { actor, status, nowMs } = {}) {
+  if (!isReviewerRole(actor)) return fail(403, MSG_NO_PERM);
+  if (!ensureTables(db)) return { ok: true, requests: [] };
+  const now = nowOf(nowMs);
+  const raw = getRawDb(db);
+  const isDone = status === 'done';
+
+  let rows = reviewCandidates(
+    raw,
+    actor,
+    isDone
+      ? { statuses: ['APPROVED', 'REJECTED', 'SUPERSEDED'], sinceIso: new Date(now - DONE_WINDOW_DAYS * DAY_MS).toISOString() }
+      : { statuses: ['PENDING'] }
+  );
+  if (isDone) rows = rows.reverse().slice(0, DONE_LIMIT);
+  if (!rows.length) return { ok: true, requests: [] };
+
+  const userIds = [...new Set(rows.map((r) => r.user_id))];
+  const dates = [...new Set(rows.map((r) => r.date))];
+  const minDate = dates.reduce((a, b) => (a < b ? a : b));
+  const maxDate = dates.reduce((a, b) => (a > b ? a : b));
+  const inUsers = placeholders(userIds.length);
+
+  // 近 30 天已生效的補登（含主管直接補登；退回與撤回的申請沒有寫進紀錄，自然不算）
+  const recentFrom = calc.addDaysStr(calc.bizToday(now), -RECENT_DAYS);
+  const recentRows = raw
+    .prepare(
+      `SELECT user_id, COUNT(*) AS n FROM attendance_records
+       WHERE is_manual = 1 AND clock_out IS NOT NULL AND COALESCE(clockout_missing, 0) = 0
+         AND date >= ? AND user_id IN (${inUsers}) GROUP BY user_id`
+    )
+    .all(recentFrom, ...userIds);
+  const recentOf = new Map(recentRows.map((r) => [r.user_id, r.n]));
+
+  const leaves = raw
+    .prepare(
+      `SELECT * FROM leave_requests WHERE status = 'APPROVED' AND user_id IN (${inUsers})
+       AND start_date <= ? AND end_date >= ?`
+    )
+    .all(...userIds, maxDate, minDate);
+  const monthKeys = [...new Set(dates.map((d) => d.slice(0, 7)))];
+  const schedules = [];
+  for (const key of monthKeys) {
+    schedules.push(
+      ...raw
+        .prepare(
+          `SELECT * FROM schedules WHERE status = 'APPROVED' AND year = ? AND month = ? AND user_id IN (${inUsers})`
+        )
+        .all(Number(key.slice(0, 4)), Number(key.slice(5, 7)), ...userIds)
+    );
+  }
+  const sameDay = raw
+    .prepare(
+      `SELECT id, user_id, date, clock_in FROM attendance_records
+       WHERE user_id IN (${inUsers}) AND date >= ? AND date <= ?`
+    )
+    .all(...userIds, minDate, maxDate);
+
+  const dayInfoOf = (userId, date) => {
+    let half = false;
+    for (const l of leaves) {
+      if (l.user_id !== userId || l.start_date > date || l.end_date < date) continue;
+      const isHalf =
+        (l.start_date === date && !calc.isFullPeriod(l.start_period)) ||
+        (l.end_date === date && !calc.isFullPeriod(l.end_period));
+      if (!isHalf) return 'LEAVE_FULL';
+      half = true;
+    }
+    const dayOfMonth = Number(date.slice(8, 10));
+    for (const s of schedules) {
+      if (s.user_id !== userId || Number(s.year) !== Number(date.slice(0, 4)) || Number(s.month) !== Number(date.slice(5, 7))) continue;
+      if (calc.parseSelectedDays(s.selected_days).includes(dayOfMonth)) return 'OFF_DUTY';
+    }
+    return half ? 'LEAVE_HALF' : null;
+  };
+
+  const requests = rows.map((row) => {
+    const req = formatRequest(row);
+    const pendingRow = row.status === 'PENDING';
+    const updated = calc.parseStored(row.updated_at, row.date);
+    const waited = pendingRow && updated !== null ? Math.max(0, now - updated) : 0;
+    const dayInfo = dayInfoOf(row.user_id, row.date);
+    const flags = [];
+    if (req.minutes > LONG_MINUTES) flags.push('LONG');
+    if (dayInfo === 'LEAVE_FULL' || dayInfo === 'OFF_DUTY') flags.push('DAY_CONFLICT');
+    const skip = new Set([row.record_id, row.result_record_id].filter(Boolean));
+    const sameDayShifts = sameDay
+      .filter((r) => r.user_id === row.user_id && r.date === row.date && !skip.has(r.id))
+      .map((r) => calc.parseStored(r.clock_in, r.date))
+      .filter((ms) => ms !== null)
+      .sort((a, b) => a - b)
+      .map((ms) => new Date(ms).toISOString());
+    return {
+      ...req,
+      waitingDays: Math.floor(waited / DAY_MS),
+      overdue: pendingRow && waited > OVERDUE_MS,
+      recentCount: recentOf.get(row.user_id) || 0,
+      dayInfo,
+      flags,
+      sameDayShifts,
+    };
+  });
+  return { ok: true, requests };
+}
+
+// 今日總覽：這些待補登紀錄裡，哪些已有「等確認」的申請。回 Set<recordId>
+function pendingRecordIds(db, recordIds) {
+  if (!recordIds.length || !ensureTables(db)) return new Set();
+  const rows = getRawDb(db)
+    .prepare(
+      `SELECT record_id FROM ${REQ_TABLE} WHERE kind = 'CLOCK_OUT' AND status = 'PENDING'
+       AND record_id IN (${placeholders(recordIds.length)})`
+    )
+    .all(...recordIds);
+  return new Set(rows.map((r) => r.record_id));
+}
+
+// 本月（台灣日期，依 manual_at）老闆自己補自己的筆數：申請與直接補登都算。
+function bossSelfCount(db, { nowMs } = {}) {
+  const raw = getRawDb(db);
+  const first = calc.bizToday(nowOf(nowMs)).slice(0, 7) + '-01';
+  const next = calc.addDaysStr(first, 32).slice(0, 7) + '-01';
+  const fromIso = new Date(calc.parseStored(first + 'T00:00:00', first)).toISOString();
+  const toIso = new Date(calc.parseStored(next + 'T00:00:00', next)).toISOString();
+  const row = raw
+    .prepare(
+      `SELECT COUNT(*) AS n FROM attendance_records a JOIN users u ON u.id = a.user_id
+       WHERE a.is_manual = 1 AND a.manual_by = a.user_id AND u.role = 'BOSS'
+         AND a.manual_at >= ? AND a.manual_at < ?`
+    )
+    .get(fromIso, toIso);
+  return row ? row.n : 0;
+}
+
 module.exports = {
+  statusOf,
+  countForReview,
+  listForReview,
+  pendingRecordIds,
+  bossSelfCount,
   ensureTables,
   submit,
   edit,

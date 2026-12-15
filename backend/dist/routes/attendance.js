@@ -5,6 +5,9 @@ const router = express.Router();
 const attendanceStore = require('../utils/attendance-store');
 const calc = require('../utils/attendance-calc');
 const { todayTaipei } = require('../utils/leave-policy');
+const punchFixStore = require('../utils/punch-fix-store');
+const { punchFixRoutes } = require('./punch-fixes');
+const { notifyPunchFixClosed } = require('../utils/punch-fix-notify');
 
 console.log('[Attendance V37.3] Module loading (With History Route)...');
 
@@ -77,6 +80,9 @@ const dbCall = async (db, method, sql, params = []) => {
     throw new Error(`Database method ${method} or ${asyncMethod} not found`);
 };
 
+// 補登申請 API：必須在所有帶參數的路由（/:id/resolve、PUT /:id、DELETE /:id…）之前掛上
+router.use('/fixes', punchFixRoutes);
+
 // GET / - Get attendance history (Missing in V37.2)
 router.get('/', authenticateToken, async (req, res) => {
     try {
@@ -127,7 +133,7 @@ function writeAndClose(db, actor, recordId, userId, write) {
     let closedFixIds = [];
     raw.transaction(() => {
         write(raw);
-        closedFixIds = require('../utils/punch-fix-store').afterRecordWrite(raw, {
+        closedFixIds = punchFixStore.afterRecordWrite(raw, {
             recordId,
             userId,
             actor,
@@ -257,7 +263,8 @@ router.post('/clock-out', authenticateToken, async (req, res) => {
             console.log(`[Attendance] Clock-out on stale record ${activeRecord.id} → flagged missing-clockout`);
             return res.json({
                 success: true,
-                message: '偵測到此筆開卡已超過 12 小時未簽退，已標記為「可能未打卡」，實際工時請聯絡主管於後台補登。',
+                message: '已超過 13 小時沒有下班卡，請補上下班時間',
+                attemptedAt: new Date(Date.now()).toISOString(),
                 record: { ...activeRecord, clock_out: flaggedClockOut, duration_minutes: 0, status: 'OFFLINE', clockout_missing: 1 }
             });
         }
@@ -400,12 +407,14 @@ router.post('/manual', authenticateToken, async (req, res) => {
         actor: currentUser,
       });
       if (!result.ok) return res.status(result.status).json({ error: result.error });
+      notifyPunchFixClosed(req, result.closedFixIds);
       return res.json({ success: true, mode: 'update', record: attendanceStore.formatRecord(result.row) });
     }
 
     // No existing record - CREATE mode
     const created = attendanceStore.insertManual(db, { userId, date, clockIn, clockOut, reason, actor: currentUser });
     if (!created.ok) return res.status(created.status).json({ error: created.error });
+    notifyPunchFixClosed(req, created.closedFixIds);
     res.json({ success: true, mode: 'create', record: attendanceStore.formatRecord(created.row) });
   } catch (error) {
     console.error('Manual attendance error:', error);
@@ -426,6 +435,7 @@ router.post('/:id/resolve', authenticateToken, (req, res) => {
       actor: req.user,
     });
     if (!result.ok) return res.status(result.status).json({ success: false, error: result.error });
+    notifyPunchFixClosed(req, result.closedFixIds);
     res.json({ success: true, record: attendanceStore.formatRecord(result.row), before: result.before });
   } catch (error) {
     console.error('[Attendance] resolve error:', error.message);
@@ -484,6 +494,30 @@ router.get('/today', authenticateToken, (req, res) => {
     // canManage：目前登入者能不能補登／處理這個人的紀錄（規則與 checkManagePermission 一致），前端據此顯示按鈕
     const userById = new Map(rosterUsers.map((u) => [u.id, u]));
     const canManageUser = (uid) => attendanceStore.checkManagePermission(currentUser, userById.get(uid)).ok === true;
+
+    // 補登申請的新欄位：查詢失敗不得讓 /today 變 500。失敗時 fixReview 回 0、其餘新欄位省略。
+    let fixReview = { pending: 0, overdue: 0 };
+    let requestedIds = null; // 已有「等確認」申請的待補登紀錄 id
+    let bossSelfCount = null;
+    try {
+      const review = punchFixStore.countForReview(req.db, { actor: currentUser, nowMs });
+      const ids = punchFixStore.pendingRecordIds(
+        req.db,
+        roster.pendingFixes.map((p) => p.recordId)
+      );
+      const self =
+        currentUser.role === 'BOSS' || currentUser.role === 'MANAGER'
+          ? punchFixStore.bossSelfCount(req.db, { nowMs })
+          : null;
+      fixReview = review;
+      requestedIds = ids;
+      bossSelfCount = self;
+    } catch (fixErr) {
+      console.error('[Attendance] today fix fields error:', fixErr && fixErr.message);
+    }
+    const daysAgoOf = (date) =>
+      Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000);
+
     res.json({
       success: true,
       date: roster.date,
@@ -499,8 +533,13 @@ router.get('/today', authenticateToken, (req, res) => {
         clockIn: p.clockIn,
         clockInAt: p.clockInMs === null ? null : new Date(p.clockInMs).toISOString(),
         canManage: canManageUser(p.userId),
+        ...(requestedIds
+          ? { requestStatus: requestedIds.has(p.recordId) ? 'PENDING' : null, daysAgo: daysAgoOf(p.date) }
+          : {}),
       })),
       rules,
+      fixReview,
+      ...(bossSelfCount !== null ? { bossSelfCount } : {}),
     });
   } catch (error) {
     console.error('[Attendance] today error:', error.message);
@@ -748,7 +787,7 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
     if (attendanceStore.isPlaceholderOut(existing, outProvided ? outMs : null)) {
       if (inProvided && inMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
       let updatedPh;
-      writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+      const closedPh = writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
         tx
           .prepare('UPDATE attendance_records SET clock_in = ?, manual_reason = ?, manual_at = ? WHERE id = ?')
           .run(inProvided ? new Date(inMs).toISOString() : existing.clock_in, newReason, now, id);
@@ -763,6 +802,7 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
           clockOutIgnored: true,
         });
       });
+      notifyPunchFixClosed(req, closedPh);
       return res.json({
         success: true,
         clockOutIgnored: true,
@@ -795,7 +835,7 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
       };
     }
     let updated;
-    writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+    const closedIds = writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
       tx.prepare(update.sql).run(...update.params);
       updated = tx.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
       attendanceStore.audit(tx, currentUser, 'ATTENDANCE_EDIT', {
@@ -808,6 +848,7 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
       });
     });
 
+    notifyPunchFixClosed(req, closedIds);
     res.json({ success: true, record: attendanceStore.formatRecord(updated) });
   } catch (error) {
     console.error('Update manual attendance error:', error);
@@ -843,7 +884,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 
     // 同步刪除，成功後留稽核（含整筆刪除前的內容，可供備查還原）
     let deleted = false;
-    writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+    const closedDel = writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
       const info = tx.prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
       deleted = info.changes > 0;
       if (!deleted) return;
@@ -855,6 +896,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
         'DANGER'
       );
     });
+    notifyPunchFixClosed(req, closedDel);
     if (!deleted) return res.status(404).json({ error: '記錄不存在' });
 
     console.log('[Attendance] Deleted record:', id, 'by:', currentUser.name);
@@ -938,7 +980,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     const note = typeof notes === 'string' ? notes.trim() : '';
     // 寫入＋稽核＋結案是同一個同步交易（上面最後一個 await 之後到這裡都沒有 await）
     let updated;
-    writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+    const closedPut = writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
       tx
         .prepare(
           'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, clockout_missing = ?, manual_reason = ? WHERE id = ?'
@@ -963,6 +1005,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
       });
     });
 
+    notifyPunchFixClosed(req, closedPut);
     const body = { message: '打卡記錄已更新', record: updated };
     if (clockOutIgnored) body.clockOutIgnored = true;
     res.json(body);

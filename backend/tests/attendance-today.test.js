@@ -120,7 +120,9 @@ describe('GET /today 內容', () => {
   test('回應形狀', async () => {
     const r = await today(U.boss);
     expect(Object.keys(r.body).sort()).toEqual([
+      'bossSelfCount',
       'date',
+      'fixReview',
       'nowIso',
       'pendingFixes',
       'rows',
@@ -257,9 +259,11 @@ describe('GET /today 內容', () => {
       'clockIn',
       'clockInAt',
       'date',
+      'daysAgo',
       'department',
       'name',
       'recordId',
+      'requestStatus',
       'userId',
     ]);
   });

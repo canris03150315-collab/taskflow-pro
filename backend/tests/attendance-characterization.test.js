@@ -242,7 +242,7 @@ describe('13 小時門檻（忘記簽退）', () => {
     // 直接打 clock-out（先不經過 status/clock-in 的標記）
     const r = await t.api('POST', '/api/attendance/clock-out', U.empA.token, {});
     expect(r.status).toBe(200);
-    expect(r.body.message).toMatch(/已標記為「可能未打卡」/);
+    expect(r.body.message).toBe('已超過 13 小時沒有下班卡，請補上下班時間');
     expect(r.body.record.clockout_missing).toBe(1);
     const row = rec(id);
     expect(row.clock_out).toBe(ci);

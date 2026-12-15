@@ -457,4 +457,6 @@ module.exports = {
   isLate,
   lateMinutes,
   buildRoster,
+  parseSelectedDays,
+  isFullPeriod,
 };
