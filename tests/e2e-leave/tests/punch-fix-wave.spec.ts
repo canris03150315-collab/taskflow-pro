@@ -463,16 +463,31 @@ test('M5 員工端每 60 秒更新補登資料：頁面可見才抓、隱藏時�
     });
   });
   await page.clock.install();
-  await uiLogin(page, emp);
+  // 監聽在登入前就掛好；同時算「已送出」與「已結束（回應、失敗）」，快轉前要等進行中的請求歸零
+  // （回應還沒回來就快轉，slowGuard 的 25 秒計時器會被假時鐘提早觸發）
   let n = 0;
+  let inflight = 0;
+  const isMine = (r: { url(): string }) => /\/api\/attendance\/fixes\/mine/.test(r.url());
   page.on('request', (r) => {
-    if (/\/api\/attendance\/fixes\/mine/.test(r.url())) n++;
+    if (isMine(r)) {
+      n++;
+      inflight++;
+    }
   });
+  const onEnd = (r: { url(): string }) => {
+    if (isMine(r)) inflight--;
+  };
+  page.on('requestfinished', onEnd);
+  page.on('requestfailed', onEnd);
+  const settle = () => expect.poll(() => inflight).toBe(0);
+  await uiLogin(page, emp);
   await expect(page.getByTestId('fix-banner')).toBeVisible();
+  await settle();
   const base = n;
 
   await page.clock.fastForward(61000);
   await expect.poll(() => n).toBe(base + 1);
+  await settle();
 
   // 隱藏時不抓
   await page.evaluate(() => ((window as any).__hid = true));
@@ -484,6 +499,7 @@ test('M5 員工端每 60 秒更新補登資料：頁面可見才抓、隱藏時�
   await page.evaluate(() => ((window as any).__hid = false));
   await page.clock.fastForward(61000);
   await expect.poll(() => n).toBe(base + 2);
+  await settle();
 
   // 卸載：離開首頁（打卡卡片不在了）後計時器已清掉
   await page.getByTestId('nav-leaves').click();
