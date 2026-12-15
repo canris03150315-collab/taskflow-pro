@@ -929,3 +929,58 @@ describe('UX 終審修正：確認訊息、逾時開關、不確定失敗、匯�
     expect(M.exportButtonLabel(3, true)).toBe('匯出篩選後 3 列');
   });
 });
+
+describe('主管端：整天沒打卡清單', () => {
+  const day = (over) => ({
+    userId: 'u1',
+    name: '小明',
+    department: 'd1',
+    date: '2026-12-10',
+    daysAgo: 5,
+    status: 'WAITING',
+    reply: null,
+    note: null,
+    ...over,
+  });
+  test('absentBannerTitle：空清單、只有已申請補登都不顯示', () => {
+    expect(M.absentBannerTitle([])).toBeNull();
+    expect(M.absentBannerTitle(undefined)).toBeNull();
+    expect(M.absentBannerTitle([day({ status: 'REQUESTED' })])).toBeNull();
+  });
+  test('absentBannerTitle：只有等員工處理（含被退回）', () => {
+    expect(M.absentBannerTitle([day(), day({ date: '2026-12-09', status: 'REJECTED' })])).toBe(
+      '2 筆整天沒打卡，等員工處理（近 14 天）'
+    );
+  });
+  test('absentBannerTitle：只有員工回報非漏打', () => {
+    expect(
+      M.absentBannerTitle([
+        day({ status: 'NOT_MISSED', reply: 'LEAVE' }),
+        day({ status: 'REQUESTED' }),
+      ])
+    ).toBe('1 筆員工回報非漏打（近 14 天）');
+  });
+  test('absentBannerTitle：兩者都有', () => {
+    expect(
+      M.absentBannerTitle([
+        day(),
+        day({ date: '2026-12-09' }),
+        day({ date: '2026-12-08', status: 'NOT_MISSED', reply: 'OFF' }),
+      ])
+    ).toBe('2 筆整天沒打卡，等員工處理；1 筆員工回報非漏打（近 14 天）');
+  });
+  test('absentStatusText：四種狀態與其他原因', () => {
+    expect(M.absentStatusText(day({ daysAgo: 3 }))).toBe('等員工回覆（已 3 天）');
+    expect(M.absentStatusText(day({ status: 'REJECTED' }))).toBe('補登已退回，等員工重送');
+    expect(M.absentStatusText(day({ status: 'REQUESTED' }))).toBe('已申請補登');
+    expect(M.absentStatusText(day({ status: 'NOT_MISSED', reply: 'LEAVE' }))).toBe(
+      '員工回報：那天請假'
+    );
+    expect(M.absentStatusText(day({ status: 'NOT_MISSED', reply: 'OFF' }))).toBe(
+      '員工回報：那天沒有班'
+    );
+    expect(
+      M.absentStatusText(day({ status: 'NOT_MISSED', reply: 'OTHER', note: '出差在外' }))
+    ).toBe('員工回報：其他（出差在外）');
+  });
+});

@@ -82,6 +82,8 @@ export interface TodayResponse {
   fixReview?: { pending: number; overdue: number };
   /** 本月老闆自行補登筆數；只有 BOSS、MANAGER 看得到（其他角色沒有此欄） */
   bossSelfCount?: number;
+  /** 近 14 天整天沒打卡的清單（登入者有權處理、符合部門篩選）；查詢失敗時整個欄位省略 */
+  absentDays?: AbsentDay[];
 }
 
 export interface DayShift {
@@ -266,6 +268,49 @@ export const ABSENCE_REPLY_LABEL: Record<AbsenceReply, string> = {
   OFF: '那天沒有班',
   OTHER: '其他',
 };
+
+/** 主管端「整天沒打卡」清單的一列（後端 GET /today 的 absentDays） */
+export interface AbsentDay {
+  userId: string;
+  name: string | null;
+  /** 部門 id */
+  department: string | null;
+  date: string;
+  daysAgo: number;
+  status: 'WAITING' | 'REJECTED' | 'REQUESTED' | 'NOT_MISSED';
+  reply: AbsenceReply | null;
+  note: string | null;
+}
+
+/** 橫幅標題：等員工處理（WAITING、REJECTED）與員工回報非漏打（NOT_MISSED）；REQUESTED 已在「等你確認」計數 */
+export function absentBannerTitle(list: AbsentDay[] | null | undefined): string | null {
+  const days = list || [];
+  const n = days.filter((d) => d.status === 'WAITING' || d.status === 'REJECTED').length;
+  const m = days.filter((d) => d.status === 'NOT_MISSED').length;
+  if (n > 0 && m > 0) {
+    return `${n} 筆整天沒打卡，等員工處理；${m} 筆員工回報非漏打（近 14 天）`;
+  }
+  if (n > 0) return `${n} 筆整天沒打卡，等員工處理（近 14 天）`;
+  if (m > 0) return `${m} 筆員工回報非漏打（近 14 天）`;
+  return null;
+}
+
+/** 清單每列的狀態文字 */
+export function absentStatusText(day: AbsentDay): string {
+  switch (day.status) {
+    case 'WAITING':
+      return day.daysAgo > 0 ? `等員工回覆（已 ${day.daysAgo} 天）` : '等員工回覆';
+    case 'REJECTED':
+      return '補登已退回，等員工重送';
+    case 'REQUESTED':
+      return '已申請補登';
+    default: {
+      const label = day.reply ? ABSENCE_REPLY_LABEL[day.reply] : '';
+      if (day.reply === 'OTHER') return `員工回報：${label}${day.note ? `（${day.note}）` : ''}`;
+      return `員工回報：${label}`;
+    }
+  }
+}
 
 /** '2026-12-07' -> '12/07（一）' */
 export function fmtDayLabel(dateStr: string): string {

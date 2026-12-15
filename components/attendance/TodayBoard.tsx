@@ -13,6 +13,7 @@ import { api } from '../../services/api';
 import { LEAVE_TYPES, normalizeLeaveType } from '../leave/leaveModel';
 import { ResolveSheet, ResolveTarget } from './ResolveSheet';
 import { ShiftRulesSheet } from './ShiftRulesSheet';
+import { AbsentDaysPanel } from './AbsentDaysPanel';
 import {
   COUNT_CARDS,
   CountKey,
@@ -656,6 +657,11 @@ export function TodayBoard({
             </>
           )}
         </section>
+      )}
+
+      {/* 整天沒打卡（近 14 天）：員工回覆與補登進度，預設收合 */}
+      {data.absentDays && data.absentDays.length > 0 && (
+        <AbsentDaysPanel days={data.absentDays} getDeptName={getDeptName} />
       )}
 
       {/* 名單 */}

@@ -7,6 +7,9 @@ import {
   uiLogin,
   insertPunch,
   seedAbsentWorld,
+  openDataCenter,
+  createDept,
+  createUser,
   twDayOffset,
   noHorizontalScroll,
   TestUser,
@@ -215,4 +218,111 @@ test('多筆與手機：375px 只展開一筆並有「還有 N 筆」，沒有�
   await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'working');
   await expect(page.getByTestId('fix-sheet')).toHaveCount(0);
   await expect(page.getByTestId('absent-reply-sheet')).toHaveCount(0);
+});
+
+/** 主管端：今日出勤總覽的「整天沒打卡」清單（用自己部門的主管帳號斷言，不用老闆） */
+test('主管端：看到等員工回覆的筆數；員工回覆後重新整理，標題與列文字改變；別部門主管看不到', async ({
+  page,
+  newCtx,
+}) => {
+  const { sup, emp } = await seedAbsentWorld();
+  await uiLogin(page, sup);
+  await openDataCenter(page);
+
+  const banner = page.getByTestId('att-absent-banner');
+  await expect(banner).toBeVisible();
+  await expect(page.getByTestId('att-absent-title')).toHaveText(
+    '14 筆整天沒打卡，等員工處理（近 14 天）'
+  );
+  // 預設收合：沒有列
+  await expect(page.getByTestId('att-absent-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(banner.locator('li')).toHaveCount(0);
+
+  // 展開：先列 5 筆，日期新的在前
+  await page.getByTestId('att-absent-toggle').click();
+  await expect(banner.locator('li')).toHaveCount(5);
+  const newest = twDayOffset(-1);
+  await expect(banner.locator('li').first()).toHaveAttribute(
+    'data-testid',
+    `att-absent-${emp.id}-${newest}`
+  );
+  await expect(page.getByTestId(`att-absent-${emp.id}-${newest}`)).toContainText(
+    /員工.*等員工回覆（已 1 天）/
+  );
+  await page.getByTestId('att-absent-more').click();
+  await expect(banner.locator('li')).toHaveCount(14);
+  await expect(page.getByTestId('att-absent-more')).toHaveText('收合');
+
+  // 員工回覆：一筆「請假」、一筆「其他」
+  const d3 = twDayOffset(-3);
+  const d4 = twDayOffset(-4);
+  const r1 = await call('POST', '/attendance/fixes/absent-reply', emp.token, {
+    date: d3,
+    reply: 'LEAVE',
+  });
+  expect(r1.status).toBe(200);
+  const r2 = await call('POST', '/attendance/fixes/absent-reply', emp.token, {
+    date: d4,
+    reply: 'OTHER',
+    note: '去外縣市支援',
+  });
+  expect(r2.status).toBe(200);
+
+  await page.reload();
+  await openDataCenter(page);
+  await expect(page.getByTestId('att-absent-title')).toHaveText(
+    '12 筆整天沒打卡，等員工處理；2 筆員工回報非漏打（近 14 天）'
+  );
+  await page.getByTestId('att-absent-toggle').click();
+  await page.getByTestId('att-absent-more').click();
+  await expect(page.getByTestId(`att-absent-${emp.id}-${d3}`)).toContainText('員工回報：那天請假');
+  await expect(page.getByTestId(`att-absent-${emp.id}-${d4}`)).toContainText(
+    '員工回報：其他（去外縣市支援）'
+  );
+
+  // 別的部門主管：看不到這個員工的清單
+  const dept2 = await createDept();
+  const sup2 = await createUser({ role: 'SUPERVISOR', department: dept2.id, label: '他部主管' });
+  const { page: page2 } = await newCtx();
+  await uiLogin(page2, sup2);
+  await openDataCenter(page2);
+  await expect(page2.getByTestId('att-board')).toBeVisible();
+  await expect(page2.getByTestId('att-absent-banner')).toHaveCount(0);
+});
+
+test('主管端 375px：沒有橫向捲軸、展開鈕至少 44px、長原因換行不截斷', async ({ newCtx }) => {
+  const { sup, emp } = await seedAbsentWorld();
+  const longNote =
+    '這是一段很長的原因說明，包含去外縣市支援客戶的活動並且當天沒有排班所以沒有打卡紀錄請主管知悉';
+  const dOther = twDayOffset(-1);
+  const rr = await call('POST', '/attendance/fixes/absent-reply', emp.token, {
+    date: dOther,
+    reply: 'OTHER',
+    note: longNote,
+  });
+  expect(rr.status).toBe(200);
+
+  const { page } = await newCtx({ viewport: { width: 375, height: 812 } });
+  await uiLogin(page, sup);
+  await openDataCenter(page, true);
+  const toggle = page.getByTestId('att-absent-toggle');
+  await expect(toggle).toBeVisible();
+  const box = (await toggle.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(43.5);
+  expect(box.width).toBeGreaterThanOrEqual(43.5);
+  await noHorizontalScroll(page);
+
+  await toggle.click();
+  const row = page.getByTestId(`att-absent-${emp.id}-${dOther}`);
+  await expect(row).toContainText(`員工回報：其他（${longNote}）`);
+  const rb = (await row.boundingBox())!;
+  expect(rb.x + rb.width).toBeLessThanOrEqual(375);
+  await noHorizontalScroll(page);
+  // 全文都在畫面內：文字節點沒被截斷（scrollWidth 不大於 clientWidth）
+  const clipped = await row.evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(clipped).toBe(false);
+  await page.getByTestId('att-absent-more').click();
+  await noHorizontalScroll(page);
+  const more = (await page.getByTestId('att-absent-more').boundingBox())!;
+  expect(more.height).toBeGreaterThanOrEqual(43.5);
 });
