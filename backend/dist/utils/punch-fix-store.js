@@ -851,9 +851,9 @@ function statusOf(db, id) {
 }
 
 // 先用 SQL 縮小到「可能能確認」的申請（只是縮小範圍，最後仍逐筆用 canReview 判斷）。
-// 申請人帳號已刪除的不列出（inner join）；停用的照列。
+// 申請人帳號已刪除的不列出（REQUEST_SELECT 是 LEFT JOIN，所以明確加 u.id IS NOT NULL）；停用的照列。
 function reviewCandidates(raw, actor, { statuses, sinceIso }) {
-  const where = [`r.status IN (${placeholders(statuses.length)})`];
+  const where = [`r.status IN (${placeholders(statuses.length)})`, 'u.id IS NOT NULL'];
   const params = [...statuses];
   if (sinceIso) {
     where.push('COALESCE(r.decided_at, r.updated_at) >= ?');

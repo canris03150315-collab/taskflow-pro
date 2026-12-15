@@ -1129,3 +1129,25 @@ describe('補登申請 即時通知', () => {
     expect(calls).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+describe('補登申請 申請人帳號已刪除', () => {
+  test('老闆的待確認清單與筆數都不含已刪帳號的申請', () => {
+    const live = storeClockOut(U.empA, { date: Y });
+    const gone = storeClockOut(U.empA2, { date: addDays(Y, -1) });
+    const before = store.listForReview(t.db, { actor: U.boss, status: 'pending', nowMs: NOW });
+    expect(before.requests.map((x) => x.id).sort()).toEqual(
+      [live.request.id, gone.request.id].sort()
+    );
+    expect(store.countForReview(t.db, { actor: U.boss, nowMs: NOW }).pending).toBe(2);
+
+    raw.prepare('DELETE FROM users WHERE id = ?').run(U.empA2.id);
+
+    const after = store.listForReview(t.db, { actor: U.boss, status: 'pending', nowMs: NOW });
+    expect(after.requests.map((x) => x.id)).toEqual([live.request.id]);
+    expect(store.countForReview(t.db, { actor: U.boss, nowMs: NOW }).pending).toBe(1);
+    // 已處理清單也一樣
+    const done = store.listForReview(t.db, { actor: U.boss, status: 'done', nowMs: NOW });
+    expect(done.requests.map((x) => x.id)).not.toContain(gone.request.id);
+  });
+});
