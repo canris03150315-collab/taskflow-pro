@@ -6,6 +6,7 @@ const attendanceStore = require('../utils/attendance-store');
 const calc = require('../utils/attendance-calc');
 const { todayTaipei } = require('../utils/leave-policy');
 const punchFixStore = require('../utils/punch-fix-store');
+const absentStore = require('../utils/absent-day-store');
 const { punchFixRoutes } = require('./punch-fixes');
 const { notifyPunchFixClosed } = require('../utils/punch-fix-notify');
 
@@ -518,6 +519,26 @@ router.get('/today', authenticateToken, (req, res) => {
     const daysAgoOf = (date) =>
       Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000);
 
+    // 整天沒打卡（第二期）：只列登入者有權處理、且在目前部門篩選內的人。
+    // 查詢失敗時省略整個欄位，其他欄位照常。
+    let absentDays = null;
+    try {
+      const visibleIds = rosterUsers.filter((u) => canManageUser(u.id)).map((u) => u.id);
+      absentDays = absentStore.listAbsentDays(req.db, { userIds: visibleIds, nowMs }).map((a) => ({
+        userId: a.userId,
+        name: userById.get(a.userId).name,
+        department: deptOf.get(a.userId) || '',
+        date: a.date,
+        daysAgo: daysAgoOf(a.date),
+        status: a.status,
+        reply: a.reply,
+        note: a.note,
+      }));
+    } catch (absentErr) {
+      console.error('[Attendance] today absentDays error:', absentErr && absentErr.message);
+      absentDays = null;
+    }
+
     res.json({
       success: true,
       date: roster.date,
@@ -540,6 +561,7 @@ router.get('/today', authenticateToken, (req, res) => {
       rules,
       fixReview,
       ...(bossSelfCount !== null ? { bossSelfCount } : {}),
+      ...(absentDays !== null ? { absentDays } : {}),
     });
   } catch (error) {
     console.error('[Attendance] today error:', error.message);

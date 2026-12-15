@@ -105,6 +105,7 @@ if [ "$1" = "rollback" ]; then
       -e SERVICE_TOKEN=${SERVER_TOKEN[$HOST]} \
       -e JWT_SECRET=${SERVER_JWT[$HOST]} \
       -e GEMINI_API_KEY=$GEMINI_KEY \
+      -e ABSENT_REMINDER=${ABSENT_REMINDER:-} \
       -v taskflow_data:/app/backend/data \
       -v /opt/ssl:/opt/ssl:ro \
       --restart unless-stopped \
@@ -229,6 +230,7 @@ deploy_one() {
         -e SERVICE_TOKEN=$TOKEN \
         -e JWT_SECRET=$JWT \
         -e GEMINI_API_KEY=$GEMINI_KEY \
+        -e ABSENT_REMINDER=${ABSENT_REMINDER:-} \
         -v taskflow_data:/app/backend/data \
         -v /opt/ssl:/opt/ssl:ro \
         --restart unless-stopped \

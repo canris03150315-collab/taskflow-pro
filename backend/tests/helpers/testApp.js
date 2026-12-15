@@ -142,7 +142,13 @@ async function createTestApp(opts = {}) {
   }
 
   // 建立使用者，回 { id, token, name, role, department }
-  async function makeUser({ role = 'EMPLOYEE', department = 'A', permissions = null, name } = {}) {
+  async function makeUser({
+    role = 'EMPLOYEE',
+    department = 'A',
+    permissions = null,
+    name,
+    createdAt,
+  } = {}) {
     userSeq += 1;
     const id = `u-${userSeq}-${Math.random().toString(36).slice(2, 7)}`;
     const uname = name || `${role.toLowerCase()}${userSeq}`;
@@ -158,6 +164,9 @@ async function createTestApp(opts = {}) {
         permissions ? JSON.stringify(permissions) : null,
       ]
     );
+    // createdAt 選用：沒給時沿用資料庫預設值（行為不變）
+    if (createdAt !== undefined)
+      await db.run('UPDATE users SET created_at = ? WHERE id = ?', [createdAt, id]);
     return { id, token: jwt.sign({ id }, JWT_SECRET), name: uname, role, department };
   }
 

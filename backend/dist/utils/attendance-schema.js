@@ -63,7 +63,24 @@ const CREATE_FIX_INDEX_SQLS = [
 // 依序執行的全部建表語句（每一句都可獨立重複執行）
 const FIX_REQUESTS_STATEMENTS = [CREATE_FIX_REQUESTS_SQL, ...CREATE_FIX_INDEX_SQLS, CREATE_FIX_PROMPTS_SQL];
 
+// ---------------------------------------------------------------------------
+// 整天沒打卡的回覆（補登第二期）：員工對某一天回覆「不是漏打」。一人一天一筆。
+// migration 與 absent-day-store.ensureReplyTable 共用這一句。
+// ---------------------------------------------------------------------------
+const ABSENCE_REPLIES_TABLE = 'attendance_absence_replies';
+
+const CREATE_ABSENCE_REPLIES_SQL = `CREATE TABLE IF NOT EXISTS attendance_absence_replies (
+  user_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  reply TEXT NOT NULL CHECK (reply IN ('LEAVE', 'OFF', 'OTHER')),
+  note TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, date)
+)`;
+
 module.exports = {
+  ABSENCE_REPLIES_TABLE,
+  CREATE_ABSENCE_REPLIES_SQL,
   SHIFT_RULES_TABLE,
   CREATE_SHIFT_RULES_SQL,
   FIX_REQUESTS_TABLE,

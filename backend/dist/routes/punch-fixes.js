@@ -4,6 +4,7 @@
 const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const store = require('../utils/punch-fix-store');
+const absentStore = require('../utils/absent-day-store');
 const { notifyPunchFix, notifyPunchFixClosed } = require('../utils/punch-fix-notify');
 
 const router = express.Router();
@@ -11,6 +12,7 @@ const router = express.Router();
 const MSG_NO_PERM = '沒有權限處理這筆';
 const MSG_NEED_VERSION = '缺少版本資訊，請重新整理後再試';
 const MSG_SERVER = '伺服器內部錯誤';
+const MSG_ABSENT_UNAVAILABLE = '暫時無法回覆，請稍後再試';
 
 router.use(authenticateToken);
 
@@ -56,7 +58,24 @@ router.get('/mine', (req, res) => {
   try {
     const nowMs = Date.now();
     const mine = store.listMine(req.db, { actor: req.user, nowMs });
-    res.json({ success: true, nowIso: new Date(nowMs).toISOString(), missing: mine.missing, requests: mine.requests });
+    // 整天沒打卡（第二期）：自己的 try/catch，壞了只回空陣列，不影響第一期的欄位
+    let absent = [];
+    try {
+      absent = absentStore
+        .listAbsentDays(req.db, { userIds: [req.user.id], nowMs })
+        .filter((x) => x.status === 'WAITING')
+        .map((x) => x.date);
+    } catch (absentErr) {
+      console.error('[PunchFix] mine absent error:', absentErr && absentErr.message);
+      absent = [];
+    }
+    res.json({
+      success: true,
+      nowIso: new Date(nowMs).toISOString(),
+      missing: mine.missing,
+      requests: mine.requests,
+      absent,
+    });
   } catch (error) {
     sendServerError(res, 'mine', error);
   }
@@ -96,6 +115,25 @@ router.post('/prompt', (req, res) => {
     res.json({ success: true, count: result.count });
   } catch (error) {
     sendServerError(res, 'prompt', error);
+  }
+});
+
+// 員工對「整天沒打卡」回覆「不是漏打」。只用 req.user，忽略 body 裡的其他欄位。
+router.post('/absent-reply', (req, res) => {
+  try {
+    const b = req.body || {};
+    const result = absentStore.replyAbsence(req.db, {
+      actor: req.user,
+      date: b.date,
+      reply: b.reply,
+      note: b.note,
+      nowMs: Date.now(),
+    });
+    if (!result.ok) return sendFail(res, result);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[PunchFix] absent-reply error:', error && error.message);
+    res.status(503).json({ success: false, error: MSG_ABSENT_UNAVAILABLE });
   }
 });
 

@@ -120,6 +120,7 @@ describe('GET /today 內容', () => {
   test('回應形狀', async () => {
     const r = await today(U.boss);
     expect(Object.keys(r.body).sort()).toEqual([
+      'absentDays',
       'bossSelfCount',
       'date',
       'fixReview',
