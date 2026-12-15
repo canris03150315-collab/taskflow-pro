@@ -7,6 +7,9 @@
 // 缺上班時間的部門數、當月缺核准排休表的人數、被問人數最多的前 5 個日期。
 // 最後一項用來看有沒有漏掉的休息日、要不要設起算日（ABSENT_REMINDER=YYYY-MM-DD）。
 // 只印日期與數字，不印姓名。
+//
+// 注意：要對「完整備份」執行。資料庫用 WAL 模式，只複製主檔 .db 會漏掉還沒寫回的資料；
+// 複製前先做 wal_checkpoint(TRUNCATE)，或用 sqlite 的 backup。副本所在的資料夾要可寫。
 import { createRequire } from 'module';
 import Database from 'better-sqlite3';
 
@@ -36,24 +39,13 @@ try {
   const inputs = store.loadAbsentInputs(db, nowMs);
   const found = calc.findAbsentDays({ ...inputs, nowMs, windowDays: store.WINDOW_DAYS });
 
-  // 帳號建立日能不能解析（與 attendance-calc 的 accountCreatedDay 同規則：空值＝舊帳號可用；
-  // 沒有時區標記的字串是 SQLite 的 UTC 時間，先補 Z）。該函式沒有 export，這裡只需要「解不解析得出來」。
-  const createdOk = (value) => {
-    if (value === null || value === undefined || value === '') return true;
-    if (typeof value !== 'string') return false;
-    const s = value.trim();
-    const hasZone = /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(s);
-    return calc.parseStored(hasZone ? s : `${s}Z`, null) !== null;
-  };
-
   // 應到條件齊全：在職、要打卡、帳號建立日可解析、部門有可用的上班時間（findAbsentDays 的規則 1–3）
   const eligible = inputs.users.filter(
     (u) =>
       Number(u.is_active) !== 0 &&
       Number(u.exclude_from_attendance) !== 1 &&
-      createdOk(u.created_at) &&
-      inputs.rules[u.department] &&
-      calc.parseHm(inputs.rules[u.department].startTime) !== null
+      calc.accountCreatedDay(u.created_at) !== null &&
+      calc.normalizeRule(inputs.rules[u.department]) !== null
   );
 
   const today = calc.bizToday(nowMs);
@@ -70,7 +62,7 @@ try {
       .map((u) => u.department)
   );
   const noRuleDepts = [...activeDepts].filter(
-    (d) => !inputs.rules[d] || calc.parseHm(inputs.rules[d].startTime) === null
+    (d) => calc.normalizeRule(inputs.rules[d]) === null
   ).length;
 
   const perUser = new Map();

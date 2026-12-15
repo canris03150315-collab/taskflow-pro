@@ -470,6 +470,7 @@ function strictSelectedDays(value) {
 
 // 帳號建立日（台灣日期）。空值＝舊帳號回 ''（任何日期都晚於它）；有值但解析不出來回 null。
 // 沒有時區標記的字串是 SQLite 的 UTC 時間，先補 Z。
+// 只有日期、沒有時間的 created_at（例如 2026-01-01）解析不出來，這個人不會被問。
 function accountCreatedDay(createdAt) {
   if (createdAt === null || createdAt === undefined || createdAt === '') return '';
   if (typeof createdAt !== 'string') return null;
@@ -586,4 +587,6 @@ module.exports = {
   isFullPeriod,
   belongsToDay,
   findAbsentDays,
+  accountCreatedDay,
+  normalizeRule,
 };
