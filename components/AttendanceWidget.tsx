@@ -544,7 +544,7 @@ export const AttendanceWidget: React.FC<AttendanceWidgetProps> = ({ currentUser 
         setNotice(`你已在 ${fmtHm(res.record.clockIn, res.record.date)} 上班`);
       } else if (forgotPrevious) {
         toast.success(
-          `上一班已交給主管補登，並開始新的一班（${fmtHm(res.record.clockIn, res.record.date)}）`
+          `已開始新的一班（${fmtHm(res.record.clockIn, res.record.date)}），請補上一班的下班時間`
         );
         locateInBackground(res.record.id);
         void promptAfterClockIn(res.record.clockIn);

@@ -379,7 +379,7 @@ export const PunchFixSheet: React.FC<Props> = ({
               disabled={busy}
               className="min-h-[44px] px-4 rounded-lg font-bold bg-slate-200 text-slate-700 hover:bg-slate-300 disabled:opacity-50"
             >
-              晚點再補
+              {cur.mode === 'record' ? '晚點再補' : '取消'}
             </button>
           )}
           <button

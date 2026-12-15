@@ -128,7 +128,7 @@ test('F3. 「上一班忘了打下班？」連點只出現一個確認框；確�
   });
   await expect(page.getByTestId('confirm-dialog')).toHaveCount(1);
   await page.getByTestId('confirm-ok').click();
-  await expect(page.getByText(/上一班已交給主管補登/)).toBeVisible();
+  await expect(page.getByText(/已開始新的一班.*請補上一班的下班時間/)).toBeVisible();
   // 補登面板會跳出：先按晚點再補，這裡只驗「只標記那一筆」
   await page.getByTestId('fix-later').click();
   await page.waitForTimeout(600);

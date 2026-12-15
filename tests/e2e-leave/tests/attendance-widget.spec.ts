@@ -111,7 +111,7 @@ test('A5. 上一班忘了打下班：取消不變；確認後上一筆變待補�
   // 確認
   await page.getByTestId('att-forgot-prev-link').click();
   await page.getByTestId('confirm-ok').click();
-  await expect(page.getByText(/上一班已交給主管補登/)).toBeVisible();
+  await expect(page.getByText(/已開始新的一班.*請補上一班的下班時間/)).toBeVisible();
   // 開新班後補登面板會跳出（這一筆沒申請過）：先按晚點再補，這裡只驗打卡本身
   await page.getByTestId('fix-later').click();
   await expect.poll(() => attendanceOf(emp).length).toBe(2);

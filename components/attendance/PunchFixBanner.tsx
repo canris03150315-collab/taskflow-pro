@@ -44,10 +44,15 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
 
   const withdraw = async (r: PunchFix) => {
     if (busyKey) return;
-    const ok = await showConfirm('撤回後這筆會回到「沒有下班卡」，可以重新補登。', {
-      title: '撤回這筆補登？',
-      confirmText: '撤回',
-    });
+    const ok = await showConfirm(
+      r.kind === 'FULL_DAY'
+        ? '撤回後這筆申請會取消，需要時可以重新補登。'
+        : '撤回後這筆會回到「沒有下班卡」，可以重新補登。',
+      {
+        title: '撤回這筆補登？',
+        confirmText: '撤回',
+      }
+    );
     if (!ok) return;
     setBusyKey(r.id);
     try {
@@ -165,8 +170,8 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
                   <PunchStatusChip status={r.status} />
                   <span className="font-bold">
                     {r.status === 'APPROVED'
-                      ? `已確認，工時 ${fmtDurationZh(r.minutes)}`
-                      : `${fmtDayLabel(r.date)} 這一班由主管直接補登`}
+                      ? `${fmtDayLabel(r.date)}已確認，工時 ${fmtDurationZh(r.minutes)}`
+                      : `${fmtDayLabel(r.date)}這一班主管已直接處理`}
                   </span>
                 </div>
                 <div className="mt-2">

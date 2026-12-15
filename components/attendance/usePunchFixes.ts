@@ -7,7 +7,8 @@ import type { MyFixes } from './punchFixModel';
  *  - 載入、回前景、收到 `punch-fix-updated`（App 收到推播後送出）時更新。
  *  - 失敗回 null，只 console.error；不丟例外，打卡不受影響。
  *  - 用 ref 記住帳號：回應回來時帳號已換、或元件已卸載就丟棄；帳號變動時立刻清空（不會短暫看到上一個人的橫幅）。
- *  - 同時多個請求時只採用最後送出的那一個。
+ *  - 同時多個請求時，只有最後送出的那一個會寫進狀態；較舊的回應仍回傳給呼叫端，只是不 setState。
+ *    帳號換了或元件已卸載才回 null。
  */
 export function usePunchFixes(userId: string | undefined): {
   mine: MyFixes | null;
@@ -35,14 +36,15 @@ export function usePunchFixes(userId: string | undefined): {
     const seq = ++seqRef.current;
     try {
       const res = await api.attendance.fixes.mine();
-      // 帳號換了、元件卸載、或已有更新的請求：這份回應過期，丟棄
-      if (!mountedRef.current || userIdRef.current !== uid || seq !== seqRef.current) return null;
+      // 帳號換了、元件卸載：這份回應不屬於現在，丟棄
+      if (!mountedRef.current || userIdRef.current !== uid) return null;
       const data: MyFixes = {
         nowIso: res.nowIso,
         missing: Array.isArray(res.missing) ? res.missing : [],
         requests: Array.isArray(res.requests) ? res.requests : [],
       };
-      setState({ uid, data });
+      // 已有更新的請求：不蓋掉較新的資料，但仍把拿到的內容交給呼叫端（例如打卡後要判斷跳不跳面板）
+      if (seq === seqRef.current) setState({ uid, data });
       return data;
     } catch (error) {
       console.error('Failed to load punch fixes', error);

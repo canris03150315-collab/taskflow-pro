@@ -56,6 +56,8 @@ test('昨天忘打下班卡：按上班打卡 → 卡先成立 → 面板跳出 
   const sheet = page.getByTestId('fix-sheet');
   await expect(sheet).toBeVisible();
   await expect(page.getByTestId('fix-just-in')).toContainText(/今天 \d{2}:\d{2} 已上班/);
+  // 打卡後自動跳出的漏下班卡面板：次要按鈕維持「晚點再補」
+  await expect(page.getByTestId('fix-later')).toHaveText('晚點再補');
   await expect(page.getByTestId('fix-time')).toHaveValue('');
   await expect(page.getByTestId('fix-submit')).toBeDisabled();
 
@@ -166,6 +168,13 @@ test('被退回：看到理由，改完重送', async ({ page }) => {
   const sheet = page.getByTestId('fix-sheet');
   await expect(sheet).toBeVisible();
   await expect(page.getByTestId('fix-time')).toHaveValue('18:00');
+  // 修改面板的次要按鈕是「取消」，按了只關面板，不動申請
+  await expect(page.getByTestId('fix-later')).toHaveText('取消');
+  await page.getByTestId('fix-later').click();
+  await expect(sheet).toHaveCount(0);
+  await expect(banner).toContainText('已退回');
+  await page.getByTestId('fix-resend').click();
+  await expect(sheet).toBeVisible();
   await page.getByTestId('fix-time').fill('17:30');
   await page.getByTestId('fix-submit').click();
   await expect(sheet).toHaveCount(0);
@@ -250,6 +259,8 @@ test('中午才打上班卡：當天從補登打卡補 08:30–12:00 並送出',
 
   await page.getByTestId('fix-day-open').click();
   await expect(page.getByTestId('fix-sheet')).toBeVisible();
+  // 「補登打卡」面板的次要按鈕是「取消」
+  await expect(page.getByTestId('fix-later')).toHaveText('取消');
   await page.getByTestId('fix-day-today').click();
   await expect(page.getByTestId('fix-day-today')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('fix-in-time').fill(inHm);
@@ -511,8 +522,8 @@ test('橫幅各狀態：等確認可撤回、已確認可關閉、主管已直�
   await expect(banner).toContainText('等主管確認'); // 第一項
   await expect(page.getByTestId('fix-banner-more')).toContainText('還有 2 筆');
   await page.getByTestId('fix-banner-more').click();
-  await expect(banner).toContainText('已確認，工時 9 小時');
-  await expect(banner).toContainText('主管已直接處理');
+  await expect(banner).toContainText(new RegExp(`${md(twDayOffset(-3))}（.）已確認，工時 9 小時`));
+  await expect(banner).toContainText(new RegExp(`${md(twDayOffset(-4))}（.）這一班主管已直接處理`));
   await page.getByTestId('fix-dismiss').first().click();
   await page.getByTestId('fix-dismiss').first().click();
   await expect(page.getByTestId('fix-dismiss')).toHaveCount(0);
@@ -527,4 +538,53 @@ test('橫幅各狀態：等確認可撤回、已確認可關閉、主管已直�
   const m = await mine(emp);
   expect(m.requests.filter((r: any) => r.id === s1.json.request.id)).toHaveLength(0);
   expect(s3.status).toBe(200);
+});
+
+test('整天補登撤回：確認框寫「這筆申請會取消」，撤回後申請不再出現', async ({ page }) => {
+  const { emp } = await newEmp();
+  const d = twDayOffset(-3);
+  const sub = await submitFix(emp, {
+    kind: 'FULL_DAY',
+    date: d,
+    clockIn: '09:00',
+    clockOut: '18:00',
+    reason: '忘了打',
+  });
+  expect(sub.status).toBe(200);
+  await uiLogin(page, emp);
+  await page.getByTestId('fix-withdraw').click();
+  await expect(page.getByTestId('confirm-dialog')).toContainText(
+    '撤回後這筆申請會取消，需要時可以重新補登。'
+  );
+  await page.getByTestId('confirm-ok').click();
+  await expect(page.getByTestId('fix-banner')).toHaveCount(0);
+  const m = await mine(emp);
+  expect(m.requests.filter((r: any) => r.status === 'PENDING')).toHaveLength(0);
+});
+
+test('打卡後補登資料的請求被較新的請求取代，面板仍照舊跳出', async ({ page }) => {
+  const { emp } = await newEmp();
+  insertPunch(emp, { twDate: twDayOffset(-1), twTime: '20:00', missing: true });
+  await uiLogin(page, emp);
+  await expect(page.getByTestId('fix-banner')).toContainText('沒有下班卡');
+
+  // 打卡後的第一個 mine 請求故意拖慢；期間另一個請求先回來，讓它變成「較舊的請求」
+  let armed = true;
+  let calls = 0;
+  await page.route('**/api/attendance/fixes/mine', async (route) => {
+    calls++;
+    if (armed) {
+      armed = false;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    await route.continue();
+  });
+  await page.getByTestId('att-clock-in-btn').click();
+  await expect(page.getByTestId('att-widget')).toHaveAttribute('data-state', 'working');
+  await expect.poll(() => calls).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new Event('punch-fix-updated')));
+  await expect.poll(() => calls).toBe(2);
+  // 較舊的那個回來後，面板仍要跳出
+  await expect(page.getByTestId('fix-sheet')).toBeVisible({ timeout: 8000 });
+  await expect(page.getByTestId('fix-just-in')).toContainText(/今天 \d{2}:\d{2} 已上班/);
 });
