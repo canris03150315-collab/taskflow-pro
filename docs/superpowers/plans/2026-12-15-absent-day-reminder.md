@@ -54,7 +54,7 @@
 
 **Files:**
 - Modify: `backend/dist/utils/attendance-calc.js`
-- Test: `backend/tests/absent-days-calc.test.js`（新）、`backend/tests/helpers/attendance-calc-tz-probe.js`（加案例；`attendance-calc.test.js` 既有的時區測試會自動比對）
+- Test: `backend/tests/absent-days-calc.test.js`（新）、`backend/tests/helpers/attendance-calc-tz-probe.js`（加三個鍵）、`backend/tests/attendance-calc.test.js`（寫死的 `expected` 物件同步加三個鍵）
 
 **Interfaces:**
 - Produces（都要 export）：
@@ -70,7 +70,7 @@
 5. D 所屬年月有 `APPROVED` 排休列，且 `selected_days` 可解析成陣列、不含 D 的日。空陣列有效；壞掉的 JSON 或不是陣列視為沒有排休表，不問。`parseSelectedDays` 對壞資料也回 `[]`，要另外判斷。
 6. 沒有涵蓋 D 的 `APPROVED`、`PENDING`、`CONFLICT` 假單（含半天、多天的中間日）。
 7. 沒有任何打卡紀錄 `belongsToDay`。只看上班時間，不看下班時間。
-8. **休息日保險：** 通過 1–6 的人是「那天應到」。令 E＝應到人數，P＝應到的人之中有打卡的人數。E ≥ 3 且 P × 5 ≤ E（到的人不超過兩成）時，視為休息日或系統異常，不問。先用部門的人數判斷；再用全公司的人數判斷一次。任一成立就不問。
+8. **休息日保險：** 通過 1–6 的人是「那天應到」。令 E＝應到人數，P＝應到的人之中有打卡的人數。E ≥ 3 且 P × 5 ≤ E（到的人不超過兩成）時，視為休息日或系統異常，不問。先用部門的人數判斷；再用全公司的人數判斷一次。任一成立就不問。E 與 P 只算同一批人：排休或請假的人即使來打卡也不算進 P。E、P 在看申請與回覆之前就算好，`REQUESTED`、`REJECTED`、`NOT_MISSED` 的人仍在 E 裡。被判為休息日的日期不會出現在任何清單，包括已經回覆過的；回覆仍留在資料表與稽核裡。
 
 規則 8 的理由：系統沒有國定假日或公司休息日資料。人數不到 3 人的部門只靠全公司那一次判斷。代價是全部門真的一起忘打時不會被提醒，主管仍可從每日總覽發現。
 
@@ -163,10 +163,11 @@ test('多人多部門互不影響', () => {
     others: [user('u2', { department: 'B' })],
     rules: { A: { startTime: '09:00' }, B: { startTime: '20:00' } },
     schedules: [sched('u1', 2026, 12), sched('u2', 2026, 12, '[10]')],
-    records: [rec('u1', '2026-12-14', '09:00')],
+    records: [rec('u1', '2026-12-13', '09:00')],
     now: '2026-12-15T07:00:00+08:00',
   };
-  expect(datesOf(o)).toEqual(range('2026-12-01', '2026-12-13'));
+  // u1 的 12/13 打卡不能擋掉 u2 的 12/13；u2 是夜班，07:00 時還不問 12/14
+  expect(datesOf(o)).toEqual(range('2026-12-01', '2026-12-14').filter((d) => d !== '2026-12-13'));
   expect(datesOf({ ...o, who: 'u2' })).toEqual(range('2026-12-01', '2026-12-13').filter((d) => d !== '2026-12-10'));
 });
 
@@ -196,22 +197,55 @@ describe('休息日保險（規則 8）', () => {
     const schedules = ['u1', 'm2', 'm3'].map((id) => sched(id, 2026, 12));
     expect(datesOf({ rules, others, schedules })).toEqual([]);
   });
-});
-test('100 人、每人 14 筆紀錄：500 毫秒內算完', () => {
-  const ids = Array.from({ length: 100 }, (_, i) => `p${i}`);
-  const t0 = performance.now();
-  calc.findAbsentDays({
-    users: ids.map((id) => user(id)), schedules: ids.map((id) => sched(id, 2026, 12)), leaves: [],
-    records: ids.flatMap((id) => range('2026-12-01', '2026-12-14').map((d) => rec(id, d, '09:00'))),
-    rules: { A: { startTime: '09:00' } }, nowMs: Date.parse(NOW),
+  test('先看部門：A 部門 5 人到 1 人不問，即使全公司到班很高', () => {
+    const o = team(5, 1);
+    const b = Array.from({ length: 20 }, (_, i) => `b${i}`);
+    o.others.push(...b.map((id) => user(id, { department: 'B' })));
+    o.schedules.push(...b.map((id) => sched(id, 2026, 12)));
+    o.records.push(...b.map((id) => rec(id, '2026-12-14', '09:00')));
+    o.rules = { A: { startTime: '09:00' }, B: { startTime: '09:00' } };
+    expect(datesOf(o)).not.toContain('2026-12-14');
   });
-  expect(performance.now() - t0).toBeLessThan(500);
+  test.each(['PENDING', 'CONFLICT', 'APPROVED'])('%s 假單的人不算應到', (s) => {
+    expect(datesOf({ ...team(3, 0), leaves: [leave('m3', '2026-12-14', '2026-12-14', s)] })).toContain('2026-12-14');
+  });
+  test.each([{ is_active: 0 }, { exclude_from_attendance: 1 }])('%j 的人不算應到', (flag) => {
+    const o = team(3, 0);
+    o.others[1] = user('m3', flag);
+    expect(datesOf(o)).toContain('2026-12-14');
+  });
+  test('排休的人來打卡不算實到：應到 3 人、實到 0 人，不問', () => {
+    const o = team(4, 0);
+    o.schedules[3] = sched('m4', 2026, 12, '[14]');
+    o.records = [rec('m4', '2026-12-14', '09:00')];
+    expect(datesOf(o)).not.toContain('2026-12-14');
+  });
+  test('日夜班混合：夜班滿 12 小時後才算進應到與實到', () => {
+    const night = ['n1', 'n2', 'n3'];
+    const o = {
+      rules: { A: { startTime: '09:00' }, C: { startTime: '09:00' }, B: { startTime: '20:00' } },
+      others: [user('m2'), user('m3', { department: 'C' }), ...night.map((id) => user(id, { department: 'B' }))],
+      schedules: ['u1', 'm2', 'm3', ...night].map((id) => sched(id, 2026, 12)),
+      records: night.map((id) => rec(id, '2026-12-14', '20:00')),
+    };
+    expect(datesOf({ ...o, now: '2026-12-15T07:59:00+08:00' })).not.toContain('2026-12-14');
+    expect(datesOf({ ...o, now: '2026-12-15T08:00:00+08:00' })).toContain('2026-12-14');
+  });
+});
+test('100 人只有一人漏一天：只回那一筆', () => {
+  const ids = Array.from({ length: 100 }, (_, i) => `p${i}`);
+  const records = ids.flatMap((id) => range('2026-12-01', '2026-12-14').map((d) => rec(id, d, '09:00')))
+    .filter((r) => r.id !== 'p7-2026-12-14-09:00');
+  expect(calc.findAbsentDays({
+    users: ids.map((id) => user(id)), schedules: ids.map((id) => sched(id, 2026, 12)), leaves: [], records,
+    rules: { A: { startTime: '09:00' } }, nowMs: Date.parse(NOW),
+  })).toEqual([{ userId: 'p7', date: '2026-12-14' }]);
 });
 ```
 
 - [ ] **Step 2:** `cd backend && npx jest absent-days-calc`，預期失敗：`calc.findAbsentDays is not a function`。
 - [ ] **Step 3: 實作兩個函式。** 同一指令，預期通過。
-- [ ] **Step 4:** 時區探針加三個結果：`created_at: '2026-12-09 17:00:00'` 的第一個日期、夜班前一晚案例、00:00 上班案例。跑 `npx jest attendance-calc absent-days-calc`，預期各時區結果相同。
+- [ ] **Step 4:** 時區探針加三個鍵，並在 `attendance-calc.test.js` 的 `expected` 補上寫死的值：`absent_createdAt`（無時區建立日 `2026-12-09 17:00:00`，回第一個日期）＝`'2026-12-11'`；`absent_night`（12/12 20:00 夜班一筆，回 12/13 在不在清單）＝`true`；`absent_midnight`（00:00 上班、12/13 23:55 打卡，回 12/14 在不在清單）＝`false`。跑 `npx jest attendance-calc absent-days-calc`，預期各時區全過。
 - [ ] **Step 5: Commit** `feat(attendance): 判定哪些天整天沒打卡`
 
 ---
@@ -220,7 +254,7 @@ test('100 人、每人 14 筆紀錄：500 毫秒內算完', () => {
 
 **Files:**
 - Create: `backend/dist/utils/absent-day-store.js`、`backend/migrations/20261216000000_create_attendance_absence_replies.js`、`backend/scripts/absent-day-preview.mjs`
-- Modify: `backend/dist/utils/attendance-schema.js`、`backend/dist/routes/punch-fixes.js`、`backend/dist/routes/attendance.js`（`GET /today`）、`deploy/deploy.sh`、`backend/tests/helpers/testApp.js`（`makeUser` 加選用參數 `createdAt`，沒給時行為不變）
+- Modify: `backend/dist/utils/attendance-schema.js`、`backend/dist/routes/punch-fixes.js`、`backend/dist/routes/attendance.js`（`GET /today`）、`deploy/deploy.sh`（兩處 `docker run`）、`deploy/.env.deploy.example`、`backend/tests/helpers/testApp.js`（`makeUser` 加選用參數 `createdAt`，沒給時行為不變）
 - Test: `backend/tests/absent-days-api.test.js`（新）、`backend/tests/attendance-today.test.js`（「回應形狀」的預期欄位加 `absentDays`）
 
 **Interfaces:**
@@ -228,13 +262,14 @@ test('100 人、每人 14 筆紀錄：500 毫秒內算完', () => {
 - Produces（`absent-day-store.js`）：
   - `listAbsentDays(db, { userIds, nowMs }) => [{ userId, date, status, reply, note }]`。`status`：`'WAITING' | 'REQUESTED' | 'REJECTED' | 'NOT_MISSED'`。`userIds` 省略表示全部；計算時一律載入全公司，最後才篩選。
   - `replyAbsence(db, { actor, date, reply, note, nowMs }) => { ok: true, date, reply } | { ok: false, status, error }`。
-  - 兩者查詢失敗時直接丟例外，由呼叫端處理。
+  - `loadAbsentInputs(raw, nowMs) => { users, records, leaves, schedules, rules }`：只讀，不建表。`listAbsentDays` 與預覽腳本共用，兩邊讀到的資料才會一致。
+  - `listAbsentDays`、`replyAbsence` 一進來先呼叫 `ensureReplyTable`（在交易外）。兩者查詢失敗時直接丟例外，由呼叫端處理。
 - Produces（HTTP）：
   - `GET /api/attendance/fixes/mine` 多回 `absent: string[]`，只含本人 `WAITING` 的日期，舊的在前。`listMine` 不改；由路由另外呼叫，包在自己的 `try/catch`，失敗時 `console.error` 並回 `absent: []`。
   - `POST /api/attendance/fixes/absent-reply`，body `{ date, reply, note? }`，成功 `{ success: true }`。只用 `req.user`，忽略 body 裡其他欄位。丟例外時回 503「暫時無法回覆，請稍後再試」。
   - `GET /today` 多回 `absentDays: [{ userId, name, department, date, daysAgo, status, reply, note }]`。查詢成功時一定有這一欄，沒有資料是 `[]`；失敗時省略整欄，其他欄位照常，用自己的 `try/catch`。只列 `checkManagePermission(登入者, 該人)` 通過的人，並套用既有的部門篩選；所以主管看不到同部門其他主管與經理的回覆。
 
-**開關 `ABSENT_REMINDER`（環境變數，每次呼叫時讀）：** `off`＝`listAbsentDays` 回 `[]`，`replyAbsence` 回 409；`YYYY-MM-DD`＝只問這天（含）之後；沒設、空字串或其他值＝正常回看 14 天。`deploy.sh` 的 `docker run` 加 `-e ABSENT_REMINDER="${ABSENT_REMINDER:-}"`，值從既有的 `.env.deploy` 來。用途是上線後誤報太多時，不必改程式就能關掉。
+**開關 `ABSENT_REMINDER`（環境變數，每次呼叫時讀）：** `off`＝`listAbsentDays` 回 `[]`，`replyAbsence` 回 409；`YYYY-MM-DD`＝只問這天（含）之後；沒設、空字串或其他值＝正常回看 14 天。`deploy.sh` 有兩處 `docker run`（rollback 與 `deploy_one`），都加 `-e ABSENT_REMINDER=${ABSENT_REMINDER:-}`；它們在 `ssh "…"` 的雙引號字串裡，**不可加內層雙引號**，寫法比照同段的 `GEMINI_API_KEY`。值來自既有的 `.env.deploy`，`.env.deploy.example` 補一行說明。改完跑 `bash -n deploy/deploy.sh`。上線後誤報太多時不必改程式，但要改 `.env.deploy` 再重跑部署腳本重建容器，不是即時生效。
 
 **狀態：** 由高到低 `REQUESTED`（有 `PENDING` 的 `FULL_DAY` 申請屬於那天）→ `REJECTED` → `NOT_MISSED` → `WAITING`。申請屬於哪一天用 `belongsToDay` 判斷；`WITHDRAWN`、`APPROVED`、`SUPERSEDED` 忽略。讀取申請表用 `SELECT`，不呼叫第一期的 `ensureTables`。
 
@@ -255,9 +290,17 @@ CREATE TABLE IF NOT EXISTS attendance_absence_replies (
 
 **回覆規則：** `reply` 不合法 400「請選擇原因」；`OTHER` 時 `note` 去頭尾空白後必填，否則 400「請寫下原因」；超過 200 字 400「原因最多 200 字」；`LEAVE`、`OFF` 的 `note` 存 `NULL`；日期不合法 400「日期不正確」。同一個同步交易內重算本人清單：`WAITING` 才寫入；已是 `NOT_MISSED` 回成功並保留第一次的回覆；其他 409「這一天已經不需要回覆，請重新整理」。寫稽核 `ATTENDANCE_ABSENCE_REPLY`，內容為日期、回覆、原因。
 
-**預覽腳本：** `node backend/scripts/absent-day-preview.mjs <資料庫檔路徑>`，用 better-sqlite3 的 `readonly: true, fileMustExist: true` 開檔，印出「應到條件齊全的人數、會被問的人數、總天數、每人天數分布、缺上班時間的部門數、當月缺核准排休表的人數」。只印數字，不印姓名。沒有回覆表也要能跑，所以只呼叫 `findAbsentDays`。
+**預覽腳本：** `node backend/scripts/absent-day-preview.mjs <資料庫檔路徑>`，用 better-sqlite3 的 `readonly: true, fileMustExist: true` 開檔，印出「應到條件齊全的人數、會被問的人數、總天數、每人天數分布、缺上班時間的部門數、當月缺核准排休表的人數、被問人數最多的前 5 個日期與人數」。最後一項用來看有沒有漏掉的休息日、要不要設起算日。只印日期與數字，不印姓名。沒有回覆表也要能跑，所以只呼叫 `loadAbsentInputs` 與 `findAbsentDays`。
 
-- [ ] **Step 1: 寫失敗測試。** 固定做法：`jest.spyOn(Date, 'now')` 回 `2026-12-15T14:00:00+08:00`；`makeUser` 帶 `createdAt: '2026-01-01 00:00:00'`；`beforeEach` 重設 A、B 兩部門 09:00 規則、每人 2026 年 12 月核准空排休。每部門只放 2 個符合條件的人，並讓其他人 12 月都有打卡，避免碰到規則 8。登入權杖若受固定時間影響，只 spy、不換掉計時器。
+- [ ] **Step 1: 寫失敗測試。** 固定做法：`jest.spyOn(Date, 'now')` 回 `2026-12-15T14:00:00+08:00`；`makeUser` 帶 `createdAt: '2026-01-01 00:00:00'`；`beforeEach` 重設 A、B 兩部門 09:00 規則、每人 2026 年 12 月核准空排休。只 spy `Date.now`，不換掉計時器。人員固定如下，讓規則 8 不會成立：
+
+| 部門（都設 09:00） | 全勤（12/01–12/14 每天有打卡） | 全部沒打卡 | 應到／實到 |
+|---|---|---|---|
+| A | supA（主管）、wA | empA、supA2（主管） | 4／2 |
+| B | wB | empB | 2／1 |
+| M | mgr（經理）、boss | mgr2（經理） | 3／2 |
+
+全公司應到 9、實到 5。依此，`/today` 的 `absentDays`：supA 只看到 empA；mgr 看到 empA、supA2、empB；boss 看到四位。
 
 ```js
 test('申請 → 撤回：狀態與 mine.absent 跟著變', async () => {
@@ -298,13 +341,16 @@ test('回覆表壞掉：第一期照常', async () => {
   - `reply 不合法、OTHER 沒寫原因、201 字、日期 2026-02-30 → 400 與各自的訊息`
   - `body 帶別人的 userId：仍只寫自己的`
   - `/today：主管只看到同部門一般員工；經理看不到經理與老闆；老闆看到全部；?department=B 只回 B；員工 403`
-  - `?department=A 時，休息日保險仍用全公司人數`
+  - `?department=B 時，休息日保險仍用全公司人數`：另建 C、D 兩個各 1 人的部門並刪掉全部 12/14 紀錄，B 的 12/14 不在清單
+  - `休息日當天已有回覆：該日不出現在 absentDays，回覆仍在資料表`
+  - `回覆時查詢丟例外 → 503「暫時無法回覆，請稍後再試」`（spy `replyAbsence`）
+  - `預覽腳本：對這份測試資料印出會被問 4 人、56 天，前 5 個日期各 4 人；輸出不含任何姓名；資料庫檔雜湊不變`（先 `raw.backup` 到暫存檔，用子行程執行；腳本的「現在」可用 `--now=<ISO>` 指定）
   - `ABSENT_REMINDER=off：absent 與 absentDays 都是 []，回覆 409；設 2026-12-10：最早是 12/10；設亂字串：照常 14 天`
   - `查詢次數不隨人數增加`：spy `raw.prepare`，2 人與 20 人時呼叫次數相同
   - `migration up 跑兩次不出錯；第一期 migration 已跑過的庫再跑這支，表存在；down 的 dropTableIfExists 收到這張表`
 - [ ] **Step 2:** `cd backend && npx jest absent-days-api`，預期失敗。
 - [ ] **Step 3: 實作**，同一指令，預期通過。
-- [ ] **Step 4:** `npx jest` 全部，預期全過。對一份測試庫副本跑預覽腳本，確認有輸出，且檔案雜湊前後相同。
+- [ ] **Step 4:** `npx jest` 全部與 `bash -n deploy/deploy.sh`，預期全過。
 - [ ] **Step 5: Commit** `feat(attendance): 整天沒打卡的狀態、回覆與開關`
 
 ---
@@ -362,7 +408,7 @@ test('預選日期：昨天、更早、沒給', () => {
   `mine`、`miss`、`req` 依該測試檔既有的小工具調整呼叫方式，預期值不變。
 - [ ] **Step 2:** `cd backend && npx jest punch-fix-model punch-fix-client`，預期失敗；改好 model、hook、api 後通過。
 - [ ] **Step 3: 實作橫幅、預選日期與 `AbsentReplySheet`。**
-- [ ] **Step 4: 寫並執行 e2e**（每條都先 `seedAbsentWorld()`；台灣時間 23:30–00:15 不跑）
+- [ ] **Step 4: 寫並執行 e2e**（每條都先 `seedAbsentWorld()`；台灣時間 23:30–00:15 不跑；**一律用當天新建的乾淨測試庫**，因為休息日保險看全公司到班比例，幾天前殘留的帳號會影響結果。每個 world 是應到 2、實到 1，全公司比例維持五成）
   - 補登較早的一天：橫幅第一筆是最舊的那天，按 `absent-fix`，日期已選好、時間空白；填 09:00–18:00 與原因送出，那天改成「等主管確認」。
   - 補登昨天：其他日子先塞打卡紀錄，只剩昨天，按 `absent-fix` 後「昨天」是選取狀態。
   - 回覆：未選時送出鈕停用；選「其他」未填字仍停用；填字送出後該日消失，重新整理仍不出現，資料庫有原因。
@@ -409,7 +455,7 @@ test('預選日期：昨天、更早、沒給', () => {
   - 兩期一次上線的完整範圍；三張新表、兩支 migration；「第一期不會提醒整天沒打卡」改成現在的條件。
   - **上線前先準備：** 各部門上班時間；當月與上月已核准的排休表；外勤等不用打卡的人先標「不列入出勤」。缺前兩項的人不會被提醒。
   - **上線前預覽：** 部署前用當天的備份副本跑預覽腳本，看會問幾個人、幾天，給老闆決定照 14 天或設起算日。取用正式站備份要老闆先同意。
-  - **關閉方法：** `ABSENT_REMINDER=off` 的設定步驟。
+  - **關閉方法：** 在 `.env.deploy` 設 `ABSENT_REMINDER=off` 再重跑部署腳本；會重建容器，需要幾分鐘，也算一次部署。
   - 休息日保險的規則與代價；第一天最多一次出現 14 天份；回報是員工自述，不會產生假單，也不進請假統計；主管要追問就當面處理。
   - 員工與主管的試用清單各加對應項目。
 - [ ] **Step 4: Commit** `docs(attendance): 補登第二期上線說明`
@@ -422,3 +468,6 @@ test('預選日期：昨天、更早、沒給', () => {
 - 回報請假不會產生假單；系統不收過去日期的假單，這次不改。
 - 部門只有一兩人上班的假日，且全公司到班超過兩成時，其他人仍會被問一次。
 - 前一晚很晚才打卡（與隔天上班時間相差不到 12 小時）的人，隔天整天沒打卡不會被問。
+- 全公司應到不足 3 人時，休息日保險不會啟動。
+- 兩成是固定門檻。同一天的結果可能改變：夜班滿 12 小時後才計入，主管補登也會讓實到人數增加，原本不問的日子可能開始問。
+- `/fixes/mine` 每次都讀全公司 16 天的資料。目前每台 2 到 15 人，不加快取。
