@@ -183,7 +183,7 @@ test('listMine：14 天內、不列入出勤回空、執行前後資料庫 total
 **規則：**
 - **`afterRecordWrite` 是唯一的結案入口**，與打卡紀錄的寫入在同一個 `raw.transaction`。呼叫點：`writeClockOut`、`insertShift`、`PUT /manual/:id`、`PUT /:id`、`DELETE /:id`。這三個路由的「寫入＋稽核＋結案」改成一個同步交易區塊。它做兩件事：
   1. 該紀錄已不存在，或 `calc.isPendingFix(row, nowMs)` 為否 → 對應的 `PENDING`、`REJECTED` 改 `SUPERSEDED`。
-  2. 該紀錄已有完整上下班 → 同一員工時段重疊的 `PENDING`、`REJECTED` `FULL_DAY` 申請改 `SUPERSEDED`。重疊的算法與 `findOverlap` 共用同一個區間比較函式。
+  2. 該紀錄已有完整上下班 → 該紀錄時段**完整涵蓋**（取到分鐘後 `上班 <= 申請上班` 且 `下班 >= 申請下班`）的同一員工 `PENDING`、`REJECTED` `FULL_DAY` 申請改 `SUPERSEDED`；只重疊一部分的不動，避免沒涵蓋到的工時消失。
 - 呼叫端在開交易前先 `ensureTables`；回 false 時略過結案，其餘照常。既有打卡、補登、刪除不得因新表不存在而失敗。
 - `approve` 在一個 `raw.transaction` 內。會把申請改成 `SUPERSEDED` 的兩條路（第 1、4 步）用 `return` 正常結束交易，讓狀態真的存下來；只有第 6 步寫入失敗才丟例外回復：
   1. 申請不存在 → 404。申請人帳號已刪除 → 申請改 `SUPERSEDED`，回 404「申請人帳號已不存在」。
@@ -214,7 +214,7 @@ test('上班時間是無時區舊格式的紀錄可以確認');
 test('送出後開了會重疊的班：確認 400，申請仍 PENDING、打卡紀錄不變');
 test.each(['writeClockOut', 'insertShift'])('%s 途中失敗：申請狀態一併回復');
 test.each(['resolve', 'manual', 'PUT /manual/:id', 'PUT /:id', 'DELETE', 'createManual'])('%s 處理後對應申請變 SUPERSEDED');
-test('主管用 /manual 直接補了整天：重疊的 FULL_DAY 申請（待確認與已退回）變 SUPERSEDED，不重疊的狀態不變');
+test('主管用 /manual 直接補了整天：被完整涵蓋的 FULL_DAY 申請（待確認與已退回）變 SUPERSEDED，部分重疊與不重疊的狀態不變');
 test('老闆只改上班時間（仍待補登）：申請保持 PENDING');
 test('模擬舊版後端直接改紀錄（不結案）：確認回 409，重新查資料庫申請確實是 SUPERSEDED');
 test('申請人帳號已刪除：確認回 404，重新查資料庫申請確實是 SUPERSEDED');
