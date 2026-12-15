@@ -2,6 +2,7 @@ import { MutableRefObject } from 'react';
 import { DepartmentDef, Role, User } from '../../types';
 import { DayDetail } from './DayDetail';
 import { TodayBoard } from './TodayBoard';
+import { blockedUserIdFor } from './attendanceModel';
 
 export type AttendanceSubTab = 'today' | 'detail';
 
@@ -42,7 +43,7 @@ export function AttendanceSection({
   const canSetRules = currentUser.role === Role.BOSS || currentUser.role === Role.MANAGER;
   const canManual = !isEmployee;
   const canEdit = currentUser.role === Role.BOSS;
-  const blockedUserId = currentUser.role === Role.SUPERVISOR ? currentUser.id : undefined;
+  const blockedUserId = blockedUserIdFor(currentUser);
   const active: AttendanceSubTab = isEmployee ? 'detail' : subTab;
 
   const tabs: { key: AttendanceSubTab; label: string }[] = [

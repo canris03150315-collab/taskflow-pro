@@ -839,6 +839,19 @@ describe('UX：C5 整天補登的員工名單', () => {
     expect(ids(M.manualCandidates(users, boss, 'd2'))).toEqual(['e2']);
     expect(ids(M.manualCandidates(users, boss, 'd1'))).toEqual(['m', 's', 'e1']);
   });
+  test('manualCandidates：MANAGER 看不到自己、其他經理、老闆', () => {
+    const more = [...users, { id: 'm2', role: 'MANAGER', department: 'd2' }];
+    const mgr = users[1];
+    expect(ids(M.manualCandidates(more, mgr, 'ALL'))).toEqual(['s', 'e1', 'e2']);
+    expect(ids(M.manualCandidates(more, mgr, 'd1'))).toEqual(['s', 'e1']);
+    expect(ids(M.manualCandidates(more, mgr, 'd2'))).toEqual(['e2']);
+  });
+  test('blockedUserIdFor：SUPERVISOR、MANAGER 回自己的 id；BOSS、EMPLOYEE 回 undefined', () => {
+    expect(M.blockedUserIdFor({ id: 's', role: 'SUPERVISOR' })).toBe('s');
+    expect(M.blockedUserIdFor({ id: 'm', role: 'MANAGER' })).toBe('m');
+    expect(M.blockedUserIdFor({ id: 'b', role: 'BOSS' })).toBeUndefined();
+    expect(M.blockedUserIdFor({ id: 'e', role: 'EMPLOYEE' })).toBeUndefined();
+  });
   test('SUPERVISOR：同部門且不含自己（沿用原邏輯）；EMPLOYEE：沒有人', () => {
     expect(ids(M.manualCandidates(users, users[2], 'd1'))).toEqual(['b', 'm', 'e1']);
     expect(ids(M.manualCandidates(users, users[2], 'd2'))).toEqual([]);

@@ -161,11 +161,17 @@ function formatRecord(row) {
   };
 }
 
-// 主管補登／編輯／刪除權限：BOSS／MANAGER 任何人；SUPERVISOR 只限同部門「一般員工」
+// 補登／編輯／刪除權限：BOSS 任何人；MANAGER 只限一般員工與主管（不能動自己、其他經理、老闆；
+// 查不到對象＝帳號已刪，仍可）；SUPERVISOR 只限同部門「一般員工」
 // （主管不能動自己的，也不能動其他主管的）；其他角色一律不行。
 function checkManagePermission(actor, target) {
   const role = actor && actor.role;
-  if (role === 'BOSS' || role === 'MANAGER') return { ok: true };
+  if (role === 'BOSS') return { ok: true };
+  if (role === 'MANAGER') {
+    if (target && target.id === actor.id) return fail(403, '不能處理自己的打卡紀錄');
+    if (target && (target.role === 'MANAGER' || target.role === 'BOSS')) return fail(403, '請由老闆處理');
+    return { ok: true };
+  }
   if (role === 'SUPERVISOR') {
     if (!target || target.department !== actor.department) return fail(403, '只能處理同部門下屬的紀錄');
     if (target.role !== 'EMPLOYEE') return fail(403, '只能處理一般員工的紀錄');

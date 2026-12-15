@@ -357,15 +357,9 @@ router.post('/manual', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: '用戶不存在' });
     }
 
-    // SUPERVISOR permission check
-    if (currentUser.role === 'SUPERVISOR') {
-      if (targetUser.department !== currentUser.department) {
-        return res.status(403).json({ error: '只能為同部門下屬補登' });
-      }
-      if (targetUser.role !== 'EMPLOYEE') {
-        return res.status(403).json({ error: '只能為一般員工補登' });
-      }
-    }
+    // 角色細則只寫在 checkManagePermission（BOSS／MANAGER／SUPERVISOR 各自的處理範圍）
+    const perm = attendanceStore.checkManagePermission(currentUser, targetUser);
+    if (!perm.ok) return res.status(perm.status).json({ error: perm.error });
 
     // 同日要處理的那筆：待補登／未簽退優先，其次最晚的
     const raw = attendanceStore.getRawDb(db);
@@ -710,8 +704,8 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: '只能修改補登記錄' });
     }
 
-    // SUPERVISOR 只能動同部門「一般員工」的紀錄，不能動自己的（與補登規則一致）
-    if (currentUser.role === 'SUPERVISOR') {
+    // 處理範圍依角色，規則只寫在 checkManagePermission（與補登規則一致）
+    {
       const targetUser = await dbCall(db, 'get', 'SELECT * FROM users WHERE id = ?', [existing.user_id]);
       const perm = attendanceStore.checkManagePermission(currentUser, targetUser);
       if (!perm.ok) return res.status(perm.status).json({ error: perm.error });
@@ -816,8 +810,8 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: '記錄不存在' });
     }
 
-    // SUPERVISOR 只能刪同部門「一般員工」的紀錄，不能刪自己的（與補登規則一致）
-    if (currentUser.role === 'SUPERVISOR') {
+    // 處理範圍依角色，規則只寫在 checkManagePermission（與補登規則一致）
+    {
       const targetUser = await dbCall(db, 'get', 'SELECT * FROM users WHERE id = ?', [existing.user_id]);
       const perm = attendanceStore.checkManagePermission(currentUser, targetUser);
       if (!perm.ok) return res.status(perm.status).json({ error: perm.error });

@@ -223,6 +223,16 @@ describe('權限（AI 助手路徑；service 的虛擬老闆不受限）', () =>
     expect(recs(U.empB)[0].manual_by).toBe('service-boss');
   });
 
+  test('AI 補登 createManual：經理補自己 → success false「不能處理自己的打卡紀錄」；補老闆 → 請由老闆處理', () => {
+    const base = { date: day, clockIn: '09:00', clockOut: '18:00', actor: U.mgr };
+    const self = store.createManual(t.db, { ...base, userName: '經理' });
+    expect(self.success).toBe(false);
+    expect(self.message).toBe('不能處理自己的打卡紀錄');
+    const boss = store.createManual(t.db, { ...base, userName: '老闆' });
+    expect(boss.success).toBe(false);
+    expect(boss.message).toBe('請由老闆處理');
+  });
+
   test('EMPLOYEE 呼叫 createManual 本身也被拒（縱深防禦）', () => {
     const r = store.createManual(t.db, {
       userName: '李大華',

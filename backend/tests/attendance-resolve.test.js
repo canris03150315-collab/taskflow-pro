@@ -30,6 +30,7 @@ beforeEach(async () => {
   U = {
     boss: await t.makeUser({ role: 'BOSS', department: 'Management' }),
     mgr: await t.makeUser({ role: 'MANAGER', department: 'Management' }),
+    mgr2: await t.makeUser({ role: 'MANAGER', department: 'Management' }),
     supA: await t.makeUser({ role: 'SUPERVISOR', department: 'A' }),
     supA2: await t.makeUser({ role: 'SUPERVISOR', department: 'A' }),
     supB: await t.makeUser({ role: 'SUPERVISOR', department: 'B' }),
@@ -735,5 +736,89 @@ describe('佔位值：也比對目前存的 clock_out（先改過上班時間的
     expect(r.status).toBe(200);
     expect(r.body.clockOutIgnored).toBe(true);
     expect(rec(id).clockout_missing).toBe(1);
+  });
+});
+
+describe('經理的處理範圍', () => {
+  const allRows = (user) =>
+    t.dbAll('SELECT * FROM attendance_records WHERE user_id = ? ORDER BY id', [user.id]);
+
+  test.each([
+    ['自己', () => U.mgr, '不能處理自己的打卡紀錄'],
+    ['另一位經理', () => U.mgr2, '請由老闆處理'],
+    ['老闆', () => U.boss, '請由老闆處理'],
+  ])('經理對%s：四個入口都回 403 且資料不變', async (_n, who, msg) => {
+    const target = who();
+    const pendId = pending(target);
+    const prev = addDays(day, -1);
+    const manualId = insertRecord(target, {
+      date: prev,
+      clock_in: `${prev}T01:00:00.000Z`,
+      clock_out: `${prev}T09:00:00.000Z`,
+      duration_minutes: 480,
+      is_manual: true,
+      manual_by: U.boss.id,
+      manual_reason: '原補登',
+    });
+    const before = allRows(target);
+    const logsBefore = t.dbAll('SELECT * FROM system_logs ORDER BY rowid');
+    const calls = [
+      () => resolve(U.mgr, pendId, { clockOut: '18:00', reason: 'x' }),
+      // 同日有待補登：POST /manual 內部轉 resolveMissing
+      () =>
+        t.api('POST', '/api/attendance/manual', U.mgr.token, {
+          userId: target.id,
+          date: day,
+          clockIn: '09:00',
+          clockOut: '18:00',
+          reason: 'x',
+        }),
+      // 該日沒有紀錄：走新增
+      () =>
+        t.api('POST', '/api/attendance/manual', U.mgr.token, {
+          userId: target.id,
+          date: addDays(day, -2),
+          clockIn: '09:00',
+          clockOut: '18:00',
+          reason: 'x',
+        }),
+      () =>
+        t.api('PUT', `/api/attendance/manual/${manualId}`, U.mgr.token, {
+          clockIn: '10:00',
+          clockOut: '19:00',
+          reason: 'y',
+        }),
+      () => t.api('DELETE', `/api/attendance/${manualId}`, U.mgr.token),
+      () => t.api('DELETE', `/api/attendance/${pendId}`, U.mgr.token),
+    ];
+    for (const call of calls) {
+      const r = await call();
+      expect(r.status).toBe(403);
+      expect(r.body.error).toBe(msg);
+    }
+    expect(allRows(target)).toEqual(before);
+    expect(t.dbAll('SELECT * FROM system_logs ORDER BY rowid')).toEqual(logsBefore);
+  });
+
+  test('經理仍可處理一般員工與主管', async () => {
+    const body = { clockOut: '18:00', reason: 'x' };
+    expect((await resolve(U.mgr, pending(U.empA), body)).status).toBe(200);
+    expect((await resolve(U.mgr, pending(U.supA), body)).status).toBe(200);
+  });
+
+  test('老闆可處理自己與經理', async () => {
+    const body = { clockOut: '18:00', reason: 'x' };
+    expect((await resolve(U.boss, pending(U.boss), body)).status).toBe(200);
+    expect((await resolve(U.boss, pending(U.mgr), body)).status).toBe(200);
+  });
+
+  test('經理可刪除已刪帳號者留下的紀錄', async () => {
+    const id = insertRecord(
+      { id: 'ghost-user' },
+      { clock_in: CI, clock_out: `${day}T09:00:00.000Z`, duration_minutes: 540 }
+    );
+    const r = await t.api('DELETE', `/api/attendance/${id}`, U.mgr.token);
+    expect(r.status).toBe(200);
+    expect(rec(id)).toBeFalsy();
   });
 });
