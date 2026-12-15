@@ -18,7 +18,7 @@
 - 時間一律 UTC+8，只用 `attendance-calc.js` 的函式；不得用 `getHours`、`toLocale*`。
 - 一班上限 16 小時（`MAX_SHIFT_MINUTES`，不改）；漏下班卡定義只用 `calc.isPendingFix`（超過 13 小時，剛好 13 小時不算）。
 - 回看：橫幅 14 天；員工可申請 31 天內；主動跳出最多 2 次；橘色提醒 690 分鐘；黃標超過 840 分鐘；積單超過 3 天。
-- 下班時間欄一律空白，不得代填或給預設。
+- 下班時間欄一律空白，不得代填或給預設。唯一例外：員工自己點「用剛才按下班的時間」按鈕（Task 6）。
 - 申請未確認前，`attendance_records` 不得有任何變動。
 - 面向使用者的文字用繁體中文、不用 emoji、不只靠顏色表達；觸控目標至少 44px；375px 可操作。
 - 推播只送申請編號與狀態。
@@ -182,10 +182,10 @@ test('listMine：14 天內、不列入出勤回空、執行前後資料庫 total
 
 **規則：**
 - **`afterRecordWrite` 是唯一的結案入口**，與打卡紀錄的寫入在同一個 `raw.transaction`。呼叫點：`writeClockOut`、`insertShift`、`PUT /manual/:id`、`PUT /:id`、`DELETE /:id`。這三個路由的「寫入＋稽核＋結案」改成一個同步交易區塊。它做兩件事：
-  1. 該紀錄已不存在，或已不是「`clockout_missing=1` 或 `clock_out` 為空」→ 對應的 `PENDING`、`REJECTED` 改 `SUPERSEDED`。
-  2. 該紀錄已有完整上下班 → 同一員工時段重疊的 `PENDING` `FULL_DAY` 申請改 `SUPERSEDED`。
+  1. 該紀錄已不存在，或 `calc.isPendingFix(row, nowMs)` 為否 → 對應的 `PENDING`、`REJECTED` 改 `SUPERSEDED`。
+  2. 該紀錄已有完整上下班 → 同一員工時段重疊的 `PENDING`、`REJECTED` `FULL_DAY` 申請改 `SUPERSEDED`。重疊的算法與 `findOverlap` 共用同一個區間比較函式。
 - 呼叫端在開交易前先 `ensureTables`；回 false 時略過結案，其餘照常。既有打卡、補登、刪除不得因新表不存在而失敗。
-- `approve` 在一個 `raw.transaction` 內：
+- `approve` 在一個 `raw.transaction` 內。會把申請改成 `SUPERSEDED` 的兩條路（第 1、4 步）用 `return` 正常結束交易，讓狀態真的存下來；只有第 6 步寫入失敗才丟例外回復：
   1. 申請不存在 → 404。申請人帳號已刪除 → 申請改 `SUPERSEDED`，回 404「申請人帳號已不存在」。
   2. `canReview` 不通過 → 403「沒有權限處理這筆」。
   3. 狀態不是 `PENDING` 或 `version` 不符 → 409「這筆已變更，請重新整理」。
@@ -201,7 +201,7 @@ test('listMine：14 天內、不列入出勤回空、執行前後資料庫 total
 - [ ] **Step 1: 寫失敗測試**
 
 ```js
-test.each(/* 申請人 × 確認人 */)('權限表：員工←同部門主管/經理/老闆；主管←經理/老闆；經理←老闆；其餘 403');
+test.each(/* 申請人 × 確認人 */)('權限表：員工←同部門主管/經理/老闆；主管←經理/老闆；經理←老闆；其餘 403');  // 必含一列：別部門主管 → 403
 test('有「審核假期」權限的一般員工不能確認補登');
 test('確認漏下班卡：clock_out、duration_minutes 730、clockout_missing 0、manual_by 為確認人、manual_reason 為員工原因、申請為 APPROVED 而非 SUPERSEDED');
 test('確認整天夜班 20:00→隔天 08:10：clock_in、clock_out 的 UTC 值與 730 分鐘都正確，date 為上班日');
@@ -214,10 +214,10 @@ test('上班時間是無時區舊格式的紀錄可以確認');
 test('送出後開了會重疊的班：確認 400，申請仍 PENDING、打卡紀錄不變');
 test.each(['writeClockOut', 'insertShift'])('%s 途中失敗：申請狀態一併回復');
 test.each(['resolve', 'manual', 'PUT /manual/:id', 'PUT /:id', 'DELETE', 'createManual'])('%s 處理後對應申請變 SUPERSEDED');
-test('主管用 /manual 直接補了整天：重疊的 FULL_DAY 申請變 SUPERSEDED，不重疊的保持 PENDING');
+test('主管用 /manual 直接補了整天：重疊的 FULL_DAY 申請（待確認與已退回）變 SUPERSEDED，不重疊的狀態不變');
 test('老闆只改上班時間（仍待補登）：申請保持 PENDING');
-test('模擬舊版後端直接改紀錄（不結案）：確認回 409 並把申請改 SUPERSEDED');
-test('申請人帳號已刪除：確認回 404，申請改 SUPERSEDED');
+test('模擬舊版後端直接改紀錄（不結案）：確認回 409，重新查資料庫申請確實是 SUPERSEDED');
+test('申請人帳號已刪除：確認回 404，重新查資料庫申請確實是 SUPERSEDED');
 test('老闆自己送出立即生效且 self_handled=1；經理送出為 PENDING');
 test.each(['resolve', 'manual', 'DELETE', 'PUT /:id', 'clock-in', 'today'])('新表不存在且建表失敗：%s 照常成功');
 test('確認、退回、自動結案都有對應稽核列，且申請表有處理人與時間');
@@ -255,7 +255,7 @@ test('退回必填理由；退回不改打卡紀錄；APPROVED／WITHDRAWN 的�
 
 `GET /today` 新增欄位，既有欄位不動：`fixReview: { pending, overdue }`（目前登入者可確認的筆數）；`pendingFixes[]` 各加 `requestStatus`（`'PENDING'|null`）與 `daysAgo`；BOSS／MANAGER 另有 `bossSelfCount`：本月（依 `manual_at` 的台灣日期）`is_manual=1`、`manual_by` 等於 `user_id` 且該人角色為 BOSS 的紀錄數，申請與直接補登都涵蓋。新欄位的查詢包在 try/catch，失敗時 `fixReview` 回 `{ pending:0, overdue:0 }`、其餘省略，不得讓 `/today` 變成 500。
 
-`POST /clock-out` 因超過 13 小時而標記待補登時，回應多帶 `attemptedAt`（ISO）；`message` 改為「已超過 13 小時沒有下班卡，請補上下班時間」。
+`POST /clock-out` 因超過 13 小時而標記待補登時，回應多帶 `attemptedAt`（ISO）；`message`（`attendance.js:240`）改為「已超過 13 小時沒有下班卡，請補上下班時間」。改之前先搜尋舊文字；前端 `AttendanceWidget.tsx:503` 的備用文字在 Task 6 一起改成同一句。
 
 推播：送出、修改、撤回、確認、退回、自動結案後 `broadcastToAll('ATTENDANCE_FIX_UPDATED', { requestId, status })`，寫法比照 `notifySchedule`，失敗不影響請求。
 
@@ -272,6 +272,7 @@ test('bossSelfCount：老闆走申請與直接補登各一筆 → 2；替別人�
 test('申請人停用：仍列出且可確認；申請人已刪除：不列出且不報錯');     // Review Focus 4
 test('today：既有欄位與修改前相同；新欄位正確；overdue 在滿 3 天整時為否、超過 1 毫秒為是');
 test('推播內容只有 requestId 與 status');
+test('超過 13 小時才按下班：回應有 attemptedAt 與新的 message');
 test('未登入 401；缺 version 400');
 ```
 
@@ -330,7 +331,7 @@ test('各函式在 TZ=America/New_York 下結果相同');
 ### Task 6: 員工端畫面
 
 **Files:**
-- Create: `components/attendance/usePunchFixes.ts`、`PunchFixSheet.tsx`、`PunchFixBanner.tsx`
+- Create: `components/attendance/usePunchFixes.ts`、`PunchFixSheet.tsx`、`PunchFixBanner.tsx`、`PunchStatusChip.tsx`
 - Modify: `components/AttendanceWidget.tsx`、`App.tsx`（收到 `ATTENDANCE_FIX_UPDATED` 時 `window.dispatchEvent(new Event('punch-fix-updated'))`，500ms 去抖）
 - Test: `tests/e2e-leave/tests/punch-fix-employee.spec.ts`（同步到 `C:/tmp/e2e-taskflow-local/tests/`）
 
@@ -348,13 +349,13 @@ test('各函式在 TZ=America/New_York 下結果相同');
 - 自動跳出的面板關閉後，焦點移到打卡主按鈕（原本的上班鈕已換成下班鈕）。橫幅用 `role="status"`。
 - 視窗跨過寬版斷點時打卡卡片會重新掛載、面板會關掉（`DashboardView.tsx:293、450`）；可接受，橫幅仍在。
 - 卡片底部文字按鈕「補登打卡」，小字「早上忘了打上班卡、或整天忘了打，都從這裡補」。面板多日期（［今天］［昨天］［其他日期］，不預選）與上班時間欄，下方一行「超過 14 天不再提醒，31 天內仍可補登；更早的請找主管」。
-- 橫幅只顯示第一項加「還有 N 筆」。等確認：［修改］［撤回］；已退回：理由與［改完重送］；已確認：「已確認，工時 12 小時 10 分」與關閉鈕；主管已直接處理：同樣可關閉。
+- 橫幅只顯示第一項加「還有 N 筆」，橫幅內所有按鈕（含關閉鈕）至少 44px。等確認：［修改］［撤回］；已退回：理由與［改完重送］；已確認：「已確認，工時 12 小時 10 分」與關閉鈕；主管已直接處理：同樣可關閉。
 - 上班中且 `shouldWarnClockOut`：狀態區改橘色，文字「已上班 11 小時 30 分，下班記得打卡」。
 - 沿用 `components/leave/parts/BottomSheet`；狀態用新的 `PunchStatusChip`（外觀同 `StatusChip`）。
 - 舊的「請聯絡主管補登」文字移除；`data-state="pending"` 保留，狀態區改寫「上一班沒有下班卡」。
-- testid：`fix-banner`、`fix-banner-more`、`fix-open`、`fix-sheet`、`fix-nextday`、`fix-time`、`fix-reason-*`、`fix-preview`、`fix-submit`、`fix-later`、`fix-other-day`。
+- testid：`fix-banner`、`fix-banner-more`、`fix-open`、`fix-sheet`、`fix-nextday`、`fix-time`、`fix-reason-*`、`fix-preview`、`fix-submit`、`fix-later`、`fix-day-open`（卡片底部的「補登打卡」）。
 
-**測試資料：** 在 `tests/e2e-leave/tests/helpers.ts` 加 `insertPunch(user, { startedHoursAgo | twDate+twTime, out?, missing? })`，把各 spec 內重複的 `insertAttendance` 寫法收進來，直接寫測試資料庫、以現在時間往回推。換瀏覽器環境＝開新 context 重新登入；讀取失敗與斷線用 `page.route`。
+**測試資料（先做、自己一個 commit：`test(attendance): e2e 打卡資料 helper`）：** 在 `tests/e2e-leave/tests/helpers.ts` 加 `insertPunch(user, { startedHoursAgo | twDate+twTime, out?, missing? })`，把各 spec 內重複的 `insertAttendance` 寫法收進來，直接寫測試資料庫、以現在時間往回推。換瀏覽器環境＝開新 context 重新登入；讀取失敗與斷線用 `page.route`。
 
 - [ ] **Step 1: 寫 e2e**
 
@@ -388,6 +389,7 @@ test('375px：面板可捲動、按鈕高度都至少 44px、沒有水平捲軸'
 **Interfaces:**
 - Consumes: `api.attendance.fixes.review/approve/reject`、`PunchFix`、`REJECT_REASON_CHIPS`
 - `App.tsx` 持有 `pendingPunchFixes: PunchFix[]`，角色為 BOSS／MANAGER／SUPERVISOR 才抓；更新時機併入既有的 60 秒與回前景 `tick()`，以及 `ATTENDANCE_FIX_UPDATED`。`pendingReviewTotal` 加上它的筆數。失敗保留舊值。
+- `ReviewInboxTab` 新 props：`punchFixes: PunchFix[]`（已與 `handledPunches` 合併）、`onApprovePunch(fix: PunchFix): Promise<boolean | void>`、`onRejectPunch(fix: PunchFix): void`（開退回面板）、`onOpenDone(): void`（第一次打開已處理分頁時通知 `LeavePage` 去抓）。
 - `LeavePage` 新 props：`punchFixes`、`onPunchFixesChanged()`、`openReviewSignal: number`（每次 +1 就用 effect 走 `pickTab('review')`，之後不會被資料晚到的自動切換搶走；已掛載也有效）。`TodayBoard` 新 prop `onOpenPunchReview?()`：`App`（切 `currentPage='leaves'` 並把 signal +1）→ `DepartmentDataView` → `AttendanceSection` → `TodayBoard`。
 
 **行為：**
