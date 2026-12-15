@@ -625,3 +625,49 @@ test('連續關閉兩筆結果通知：第一筆的請求還沒回來時按第�
   expect(new Set(seen).size).toBe(2);
   expect((await mine(emp)).requests).toHaveLength(0);
 });
+
+test('關閉成功但緊接的重抓失敗：之後同編號的通知仍在新資料裡時會再顯示', async ({
+  page,
+  guard,
+}) => {
+  guard.expectError(/ERR_FAILED|Failed to fetch|Failed to load punch fixes|fixes\/mine/);
+  const { emp } = await newEmp();
+  const rid = insertPunch(emp, { twDate: twDayOffset(-2), twTime: '09:00', missing: true });
+  const s = await submitFix(emp, {
+    kind: 'CLOCK_OUT',
+    recordId: rid,
+    clockOut: '18:00',
+    reason: '忘了打',
+  });
+  const ap = await call('POST', `/attendance/fixes/${s.json.request.id}/approve`, bossToken(), {
+    version: s.json.request.version,
+  });
+  expect(ap.status).toBe(200);
+
+  // 「已讀」回成功但不真的寫入：新資料裡同一個編號的通知還在
+  await page.route('**/api/attendance/fixes/*/seen', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+  );
+  let failNextMine = false;
+  let mineFailed = 0;
+  await page.route('**/api/attendance/fixes/mine', async (route) => {
+    if (failNextMine) {
+      failNextMine = false;
+      mineFailed++;
+      await route.abort('failed');
+      return;
+    }
+    await route.continue();
+  });
+
+  await uiLogin(page, emp);
+  await expect(page.getByTestId('fix-dismiss')).toHaveCount(1);
+  failNextMine = true;
+  await page.getByTestId('fix-dismiss').click();
+  await expect(page.getByTestId('fix-dismiss')).toHaveCount(0);
+  await expect.poll(() => mineFailed).toBe(1);
+
+  // 之後有新的更新（例如推播）：同編號的通知在新資料裡，要顯示出來
+  await page.evaluate(() => window.dispatchEvent(new Event('punch-fix-updated')));
+  await expect(page.getByTestId('fix-dismiss')).toHaveCount(1);
+});

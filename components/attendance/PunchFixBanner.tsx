@@ -56,15 +56,11 @@ export const PunchFixBanner: React.FC<Props> = ({ mine, onOpen, onChanged }) => 
   const [doneKeys, setDoneKeys] = useState<ReadonlySet<string>>(new Set());
   const allItems = bannerItems(mine);
   const items = allItems.filter((b) => !doneKeys.has(b.key));
-  // 資料更新後已經不在清單的編號就忘掉（同一張申請撤回後重送可能沿用同一個編號，不能一直藏著）
+  // 每次拿到新資料就整個清空：onChanged 會立刻重抓，usePunchFixes 的 seqRef 保證其後寫入的都是較新的資料；
+  // 同一張申請撤回後重送沿用同一個編號，也不會一直被藏著（即使處理後的第一次重抓失敗）
   useEffect(() => {
-    setDoneKeys((prev) => {
-      if (prev.size === 0) return prev;
-      const live = new Set(allItems.map((b) => b.key));
-      const next = new Set([...prev].filter((k) => live.has(k)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [mine]); // eslint-disable-line react-hooks/exhaustive-deps
+    setDoneKeys((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [mine]);
   const replySheet = replyDate && (
     <AbsentReplySheet date={replyDate} onClose={() => setReplyDate(null)} onChanged={onChanged} />
   );
