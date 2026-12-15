@@ -352,6 +352,11 @@ export function canManageRow(
   return row.canManage !== false;
 }
 
+/** 不能處理自己打卡紀錄的角色（SUPERVISOR、MANAGER）回自己的 id；BOSS、EMPLOYEE 回 undefined */
+export function blockedUserIdFor(user: { id: string; role: string }): string | undefined {
+  return user.role === 'SUPERVISOR' || user.role === 'MANAGER' ? user.id : undefined;
+}
+
 export function rosterGroup(row: TodayRow): RosterGroup {
   if (row.state === 'ON_LEAVE' || row.state === 'OFF_DUTY') return 'leave';
   if (row.state === 'MISSING') return 'missing';
@@ -565,7 +570,8 @@ export type ResolvePreview =
  * clockIn：該筆的上班時間字串；date：該筆的 date；nextDay：勾了「隔天」。
  */
 /**
- * C5：整天補登可選的員工。BOSS／MANAGER 看得到非 BOSS 的人，SUPERVISOR 只有同部門（不含自己），
+ * C5：整天補登可選的員工。BOSS 看得到非 BOSS 的人，MANAGER 只看得到一般員工與主管
+ * （不含自己、其他經理、老闆），SUPERVISOR 只有同部門（不含自己），
  * 其他角色沒有；再依目前選的部門（'ALL' 不篩，其餘精確比對）縮小。
  */
 export function manualCandidates<
@@ -576,7 +582,8 @@ export function manualCandidates<
   filterDept: string
 ): U[] {
   const base = users.filter((u) => {
-    if (viewer.role === 'BOSS' || viewer.role === 'MANAGER') return u.role !== 'BOSS';
+    if (viewer.role === 'BOSS') return u.role !== 'BOSS';
+    if (viewer.role === 'MANAGER') return u.role !== 'BOSS' && u.role !== 'MANAGER';
     if (viewer.role === 'SUPERVISOR')
       return u.department === viewer.department && u.id !== viewer.id;
     return false;
