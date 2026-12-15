@@ -118,6 +118,26 @@ const openRecordsOf = (raw, userId) =>
     raw.prepare('SELECT * FROM attendance_records WHERE user_id = ? AND clock_out IS NULL ORDER BY clock_in DESC').all(userId)
         .filter((r) => !calc.isPendingFix(r, Date.now()));
 
+// 修改／刪除打卡紀錄的「寫入＋稽核＋結案」：一個同步交易區塊（裡面不得有 await）。
+// 結案（補登申請被主管直接處理）在同一個交易內，任何一步丟例外就整個回復。
+// 先在交易外 ensureFixTables；建不起來只是略過結案，既有流程照常。回結案的申請 id（給推播用，HTTP 回應不帶）。
+function writeAndClose(db, actor, recordId, userId, write) {
+    const raw = attendanceStore.getRawDb(db);
+    attendanceStore.ensureFixTables(db);
+    let closedFixIds = [];
+    raw.transaction(() => {
+        write(raw);
+        closedFixIds = require('../utils/punch-fix-store').afterRecordWrite(raw, {
+            recordId,
+            userId,
+            actor,
+            nowMs: Date.now()
+        });
+    })();
+    if (closedFixIds.length) console.log('[Attendance] auto-closed fix requests:', closedFixIds.join(','));
+    return closedFixIds;
+}
+
 // 員工自己把「上一班」標成忘了簽退時，在交易裡丟這個以整個放棄
 const SELF_FLAG_ABORT = { abort: true };
 
@@ -721,25 +741,27 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: BAD_TIME_MSG });
     }
 
-    const raw = attendanceStore.getRawDb(db);
     const now = new Date().toISOString();
     const newReason = reason || existing.manual_reason;
 
     // 佔位值不算下班：待補登紀錄的 clock_out 是複製 clock_in 的佔位值（見計畫 4.4）
     if (attendanceStore.isPlaceholderOut(existing, outProvided ? outMs : null)) {
       if (inProvided && inMs === null) return res.status(400).json({ error: BAD_TIME_MSG });
-      raw
-        .prepare('UPDATE attendance_records SET clock_in = ?, manual_reason = ?, manual_at = ? WHERE id = ?')
-        .run(inProvided ? new Date(inMs).toISOString() : existing.clock_in, newReason, now, id);
-      const updatedPh = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
-      attendanceStore.audit(db, currentUser, 'ATTENDANCE_EDIT', {
-        recordId: id,
-        userId: existing.user_id,
-        date: existing.date,
-        before: attendanceStore.snapshot(existing),
-        after: attendanceStore.snapshot(updatedPh),
-        reason: reason || null,
-        clockOutIgnored: true,
+      let updatedPh;
+      writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+        tx
+          .prepare('UPDATE attendance_records SET clock_in = ?, manual_reason = ?, manual_at = ? WHERE id = ?')
+          .run(inProvided ? new Date(inMs).toISOString() : existing.clock_in, newReason, now, id);
+        updatedPh = tx.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+        attendanceStore.audit(tx, currentUser, 'ATTENDANCE_EDIT', {
+          recordId: id,
+          userId: existing.user_id,
+          date: existing.date,
+          before: attendanceStore.snapshot(existing),
+          after: attendanceStore.snapshot(updatedPh),
+          reason: reason || null,
+          clockOutIgnored: true,
+        });
       });
       return res.json({
         success: true,
@@ -772,16 +794,18 @@ router.put('/manual/:id', authenticateToken, async (req, res) => {
         ],
       };
     }
-    raw.prepare(update.sql).run(...update.params);
-
-    const updated = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
-    attendanceStore.audit(db, currentUser, 'ATTENDANCE_EDIT', {
-      recordId: id,
-      userId: existing.user_id,
-      date: existing.date,
-      before: attendanceStore.snapshot(existing),
-      after: attendanceStore.snapshot(updated),
-      reason: reason || null,
+    let updated;
+    writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+      tx.prepare(update.sql).run(...update.params);
+      updated = tx.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+      attendanceStore.audit(tx, currentUser, 'ATTENDANCE_EDIT', {
+        recordId: id,
+        userId: existing.user_id,
+        date: existing.date,
+        before: attendanceStore.snapshot(existing),
+        after: attendanceStore.snapshot(updated),
+        reason: reason || null,
+      });
     });
 
     res.json({ success: true, record: attendanceStore.formatRecord(updated) });
@@ -818,15 +842,20 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     }
 
     // 同步刪除，成功後留稽核（含整筆刪除前的內容，可供備查還原）
-    const info = attendanceStore.getRawDb(db).prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
-    if (info.changes === 0) return res.status(404).json({ error: '記錄不存在' });
-    attendanceStore.audit(
-      db,
-      currentUser,
-      'ATTENDANCE_DELETE',
-      { recordId: id, userId: existing.user_id, date: existing.date, before: existing, after: null },
-      'DANGER'
-    );
+    let deleted = false;
+    writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+      const info = tx.prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
+      deleted = info.changes > 0;
+      if (!deleted) return;
+      attendanceStore.audit(
+        tx,
+        currentUser,
+        'ATTENDANCE_DELETE',
+        { recordId: id, userId: existing.user_id, date: existing.date, before: existing, after: null },
+        'DANGER'
+      );
+    });
+    if (!deleted) return res.status(404).json({ error: '記錄不存在' });
 
     console.log('[Attendance] Deleted record:', id, 'by:', currentUser.name);
 
@@ -904,29 +933,31 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
     // 老闆編輯不動 is_manual／manual_by／manual_at；有送非空白的 notes 才寫進 manual_reason
     const note = typeof notes === 'string' ? notes.trim() : '';
-    const raw = attendanceStore.getRawDb(db);
-    raw
-      .prepare(
-        'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, clockout_missing = ?, manual_reason = ? WHERE id = ?'
-      )
-      .run(
-        newIn,
-        newOut,
-        durationMinutes,
-        clearFlag ? 0 : existing.clockout_missing === undefined ? 0 : existing.clockout_missing,
-        note ? note : existing.manual_reason,
-        id
-      );
-
-    const updated = await db.get('SELECT * FROM attendance_records WHERE id = ?', [id]);
-    attendanceStore.audit(db, currentUser, 'ATTENDANCE_EDIT', {
-      recordId: id,
-      userId: existing.user_id,
-      date: existing.date,
-      before: attendanceStore.snapshot(existing),
-      after: attendanceStore.snapshot(updated),
-      reason: note || null,
-      clockOutIgnored: clockOutIgnored && Boolean(clock_out) ? true : undefined,
+    // 寫入＋稽核＋結案是同一個同步交易（上面最後一個 await 之後到這裡都沒有 await）
+    let updated;
+    writeAndClose(db, currentUser, id, existing.user_id, (tx) => {
+      tx
+        .prepare(
+          'UPDATE attendance_records SET clock_in = ?, clock_out = ?, duration_minutes = ?, clockout_missing = ?, manual_reason = ? WHERE id = ?'
+        )
+        .run(
+          newIn,
+          newOut,
+          durationMinutes,
+          clearFlag ? 0 : existing.clockout_missing === undefined ? 0 : existing.clockout_missing,
+          note ? note : existing.manual_reason,
+          id
+        );
+      updated = tx.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
+      attendanceStore.audit(tx, currentUser, 'ATTENDANCE_EDIT', {
+        recordId: id,
+        userId: existing.user_id,
+        date: existing.date,
+        before: attendanceStore.snapshot(existing),
+        after: attendanceStore.snapshot(updated),
+        reason: note || null,
+        clockOutIgnored: clockOutIgnored && Boolean(clock_out) ? true : undefined,
+      });
     });
 
     const body = { message: '打卡記錄已更新', record: updated };

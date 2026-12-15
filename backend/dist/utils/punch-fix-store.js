@@ -59,6 +59,8 @@ function ensureTables(db) {
 const nowOf = (nowMs) => (Number.isFinite(nowMs) ? nowMs : Date.now());
 const floorMin = (ms) => Math.floor(ms / 60000) * 60000;
 const pad2 = (n) => String(n).padStart(2, '0');
+// 兩段 [a,b) 與 [c,d)（毫秒，已取到分鐘）是否重疊。findOverlap、checkRequestTimes、自動結案共用這一個。
+const intervalsOverlap = (a, b, c, d) => a < d && c < b;
 
 // 毫秒 -> '12/15 08:30'（台灣時間）
 function fmtMdHm(ms) {
@@ -150,7 +152,7 @@ function findOverlap(raw, { userId, inMs, outMs, excludeRecordId, nowMs }) {
       const rowOut = calc.parseStored(row.clock_out, row.date);
       d = rowOut === null || floorMin(rowOut) <= c ? null : floorMin(rowOut);
     }
-    const overlap = d === null ? a <= c && c < b : a < d && c < b;
+    const overlap = d === null ? a <= c && c < b : intervalsOverlap(a, b, c, d);
     if (overlap) hits.push({ row, c });
   }
   hits.sort((x, y) => x.c - y.c);
@@ -193,7 +195,7 @@ function checkRequestTimes(raw, { userId, inMs, outMs, nowMs, excludeRecordId, e
     if (pIn === null || pOut === null) continue;
     const c = floorMin(pIn);
     const d = floorMin(pOut);
-    if (a < d && c < b && (!found || c < found)) found = c;
+    if (intervalsOverlap(a, b, c, d) && (!found || c < found)) found = c;
   }
   if (found !== null) return overlapMessage(inMs, found);
   return null;
@@ -241,6 +243,8 @@ function runTx(db, label, fn) {
   try {
     return raw.transaction(fn)();
   } catch (err) {
+    // 確認時寫入打卡紀錄失敗：哨兵讓整個交易回復，這裡回寫入函式的結果
+    if (err && err.punchFixAbort === true) return err.result;
     if (err && (err.code === 'SQLITE_CONSTRAINT_UNIQUE' || /UNIQUE constraint failed/i.test(err.message || ''))) {
       return fail(409, MSG_DUP);
     }
@@ -250,6 +254,9 @@ function runTx(db, label, fn) {
 }
 
 const unavailable = () => fail(503, MSG_UNAVAILABLE);
+
+// 比照 SELF_FLAG_ABORT：在交易內丟出，整個交易回復（申請狀態一併回復）
+const abortTx = (result) => ({ punchFixAbort: true, result });
 
 function newId(now) {
   return 'fixreq-' + now + '-' + Math.random().toString(36).slice(2, 10);
@@ -377,6 +384,10 @@ function submit(db, { actor, kind, recordId, date, clockIn, clockOut, clockOutDa
       after,
       recordBefore: rec ? snapshot(rec) : null,
     });
+    // 老闆送出自己的申請：不需確認，同一交易內直接套用（與確認走同一段寫入）
+    if (actor.role === 'BOSS') {
+      return applyRequest(db, raw, after, { actor, rec, inMs, outMs, now, self: true });
+    }
     return { ok: true, request: formatRequest(getRequestRow(raw, id)) };
   });
 }
@@ -463,6 +474,9 @@ function edit(db, { actor, id, version, clockIn, clockOut, clockOutDate, reason,
       before: row,
       after,
     });
+    if (actor.role === 'BOSS') {
+      return applyRequest(db, raw, after, { actor, rec, inMs, outMs, now, self: true });
+    }
     return { ok: true, request: formatRequest(getRequestRow(raw, row.id)) };
   });
 }
@@ -498,6 +512,233 @@ function withdraw(db, { actor, id, version, nowMs } = {}) {
       date: row.date,
       before: row,
       after,
+    });
+    return { ok: true, request: formatRequest(getRequestRow(raw, row.id)) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 確認、退回、自動結案（Task 3）
+// ---------------------------------------------------------------------------
+// 誰能確認這筆：申請人存在、不是自己，且通過 checkManagePermission（權限規則只寫在那裡）。
+// 獨立判斷，不看「審核假期」之類的權限。
+function canReview(actor, owner) {
+  if (!actor || !owner) return false;
+  if (owner.id === actor.id) return false;
+  return attendanceStore.checkManagePermission(actor, owner).ok === true;
+}
+
+// 把還在等的申請（PENDING／REJECTED）改成 SUPERSEDED（主管已直接處理）並寫稽核。交易內呼叫。
+// 處理人、時間、結果存在申請表，因為 audit() 失敗時會被吞掉。成功回 true。
+function supersede(raw, row, { actor, nowMs, resultRecordId }) {
+  const nowIso = new Date(nowOf(nowMs)).toISOString();
+  const info = raw
+    .prepare(
+      `UPDATE ${REQ_TABLE}
+       SET status = 'SUPERSEDED', version = version + 1, updated_at = ?, decided_by = ?, decided_at = ?,
+           decision_note = NULL, result_record_id = ?, seen_at = NULL
+       WHERE id = ? AND status IN ('PENDING', 'REJECTED')`
+    )
+    .run(nowIso, (actor && actor.id) || null, nowIso, resultRecordId || null, row.id);
+  if (info.changes === 0) return false;
+  audit(raw, actor, 'ATTENDANCE_FIX_SUPERSEDE', {
+    requestId: row.id,
+    kind: row.kind,
+    userId: row.user_id,
+    recordId: row.record_id,
+    date: row.date,
+    resultRecordId: resultRecordId || null,
+    before: row,
+    after: raw.prepare(`SELECT * FROM ${REQ_TABLE} WHERE id = ?`).get(row.id),
+  });
+  return true;
+}
+
+// 唯一的結案入口：打卡紀錄寫入、修改、刪除之後，在「同一個交易內」呼叫。回被結案的申請 id。
+//  1. 該紀錄已不存在，或已不是待補登 -> 對應的 CLOCK_OUT 申請（PENDING、REJECTED）結案。
+//  2. 該紀錄已有完整上下班 -> 同一員工時段重疊的 FULL_DAY 申請（PENDING、REJECTED）結案。
+// 呼叫端要先 ensureTables（在交易外）；這條連線沒建好表就直接回 []，既有流程照常。
+function afterRecordWrite(raw, { recordId, userId, actor, nowMs } = {}) {
+  if (!readyConnections.has(raw)) return [];
+  const now = nowOf(nowMs);
+  const closed = [];
+  const rec = recordId ? raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(recordId) : null;
+  const pending = rec ? calc.isPendingFix(rec, now) : false;
+
+  if (recordId && (!rec || !pending)) {
+    const rows = raw
+      .prepare(`SELECT * FROM ${REQ_TABLE} WHERE kind = 'CLOCK_OUT' AND record_id = ? AND status IN ('PENDING', 'REJECTED')`)
+      .all(recordId);
+    for (const row of rows) {
+      if (supersede(raw, row, { actor, nowMs: now, resultRecordId: rec ? rec.id : null })) closed.push(row.id);
+    }
+  }
+
+  if (rec && !pending && rec.clock_out !== null && rec.clock_out !== undefined) {
+    const day = calc.recordDay(rec);
+    const recIn = calc.parseStored(rec.clock_in, day);
+    const recOut = calc.parseStored(rec.clock_out, day);
+    if (recIn !== null && recOut !== null && floorMin(recOut) > floorMin(recIn)) {
+      const c = floorMin(recIn);
+      const d = floorMin(recOut);
+      const rows = raw
+        .prepare(`SELECT * FROM ${REQ_TABLE} WHERE kind = 'FULL_DAY' AND user_id = ? AND status IN ('PENDING', 'REJECTED')`)
+        .all(rec.user_id || userId);
+      for (const row of rows) {
+        const pIn = calc.parseStored(row.clock_in, row.date);
+        const pOut = calc.parseStored(row.clock_out, row.date);
+        if (pIn === null || pOut === null) continue;
+        if (!intervalsOverlap(floorMin(pIn), floorMin(pOut), c, d)) continue;
+        if (supersede(raw, row, { actor, nowMs: now, resultRecordId: rec.id })) closed.push(row.id);
+      }
+    }
+  }
+  return closed;
+}
+
+// 把一張 PENDING 申請套用到打卡紀錄（一般確認與老闆自行處理共用這一段）。交易內呼叫，檢查已在呼叫端做完。
+// 先把申請改成 APPROVED 再寫入，afterRecordWrite 才不會把自己結案；寫入失敗丟哨兵讓整個交易回復。
+function applyRequest(db, raw, row, { actor, rec, inMs, outMs, now, self }) {
+  const nowIso = new Date(now).toISOString();
+  const info = raw
+    .prepare(
+      `UPDATE ${REQ_TABLE}
+       SET status = 'APPROVED', version = version + 1, updated_at = ?, decided_by = ?, decided_at = ?,
+           decision_note = NULL, self_handled = ?, seen_at = NULL
+       WHERE id = ? AND version = ? AND status = 'PENDING'`
+    )
+    .run(nowIso, actor.id, nowIso, self ? 1 : 0, row.id, row.version);
+  if (info.changes === 0) throw abortTx(fail(409, MSG_STALE));
+
+  const written =
+    row.kind === 'CLOCK_OUT'
+      ? attendanceStore.writeClockOut(raw, { rec, outMs, reason: row.reason, actor, nowMs: now })
+      : attendanceStore.insertShift(raw, {
+          userId: row.user_id,
+          date: row.date,
+          inMs,
+          outMs,
+          reason: row.reason,
+          actor,
+          nowMs: now,
+        });
+  if (!written.ok) throw abortTx(written);
+
+  raw.prepare(`UPDATE ${REQ_TABLE} SET result_record_id = ? WHERE id = ?`).run(written.row.id, row.id);
+  audit(raw, actor, self ? 'ATTENDANCE_FIX_SELF' : 'ATTENDANCE_FIX_APPROVE', {
+    requestId: row.id,
+    kind: row.kind,
+    userId: row.user_id,
+    recordId: row.record_id,
+    date: row.date,
+    resultRecordId: written.row.id,
+    before: row,
+    after: raw.prepare(`SELECT * FROM ${REQ_TABLE} WHERE id = ?`).get(row.id),
+    recordBefore: written.before || null,
+  });
+  return {
+    ok: true,
+    request: formatRequest(getRequestRow(raw, row.id)),
+    record: attendanceStore.formatRecord(written.row),
+    closedFixIds: written.closedFixIds || [],
+  };
+}
+
+// 確認、退回共用的前段：找申請、找申請人（帳號已刪就結案並回 404）、權限、狀態與版本號。
+// 通過回 { row, owner }，否則回 { error }（呼叫端直接 return）。
+function loadForDecision(raw, { actor, id, version, now }) {
+  const row = raw.prepare(`SELECT * FROM ${REQ_TABLE} WHERE id = ?`).get(id);
+  if (!row) return { error: fail(404, '找不到這筆申請') };
+  const owner = raw.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  if (!owner) {
+    supersede(raw, row, { actor, nowMs: now });
+    return { error: fail(404, '申請人帳號已不存在') };
+  }
+  if (!canReview(actor, owner)) return { error: fail(403, '沒有權限處理這筆') };
+  if (row.status !== 'PENDING' || Number(version) !== row.version) return { error: fail(409, MSG_STALE) };
+  return { row, owner };
+}
+
+// 確認：全部在一個同步交易內。
+// 權限 -> 版本 -> 原紀錄仍待補登且上班時間沒變 -> 重跑時間與重疊檢查 -> 申請改 APPROVED -> 寫入打卡紀錄。
+// 成功回 { ok:true, request, record, closedFixIds }。
+function approve(db, { actor, id, version, nowMs } = {}) {
+  if (!ensureTables(db)) return unavailable();
+  const now = nowOf(nowMs);
+  const raw = getRawDb(db);
+
+  return runTx(db, 'approve', () => {
+    const loaded = loadForDecision(raw, { actor, id, version, now });
+    if (loaded.error) return loaded.error;
+    const { row } = loaded;
+
+    let rec = null;
+    let inMs;
+    if (row.kind === 'CLOCK_OUT') {
+      rec = raw.prepare('SELECT * FROM attendance_records WHERE id = ? AND user_id = ?').get(row.record_id, row.user_id);
+      if (!rec || !calc.isPendingFix(rec, now)) {
+        // 原紀錄已被處理（含舊版後端直接改紀錄、沒結案的單）：結案，讓員工看到結果
+        supersede(raw, row, { actor, nowMs: now, resultRecordId: rec ? rec.id : null });
+        return fail(409, '這筆已由主管直接處理');
+      }
+      inMs = calc.parseStored(rec.clock_in, calc.recordDay(rec));
+      const origMs = calc.parseStored(row.orig_clock_in, row.date);
+      if (inMs === null || origMs === null || inMs !== origMs) {
+        return fail(409, '上班時間已被修改，請退回讓員工重送', { code: 'CLOCK_IN_CHANGED' });
+      }
+    } else {
+      inMs = calc.parseStored(row.clock_in, row.date);
+    }
+    const outMs = calc.parseStored(row.clock_out, row.date);
+
+    const msg = checkRequestTimes(raw, {
+      userId: row.user_id,
+      inMs,
+      outMs,
+      nowMs: now,
+      excludeRecordId: rec ? rec.id : null,
+      excludeRequestId: row.id,
+    });
+    if (msg) return fail(400, msg);
+
+    return applyRequest(db, raw, row, { actor, rec, inMs, outMs, now, self: false });
+  });
+}
+
+// 退回：理由去空白後 1–200 字必填；不碰打卡紀錄。成功回 { ok:true, request }。
+function reject(db, { actor, id, version, reason, nowMs } = {}) {
+  if (!ensureTables(db)) return unavailable();
+  const now = nowOf(nowMs);
+  const raw = getRawDb(db);
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (!text) return fail(400, '請填寫退回理由');
+  if (text.length > 200) return fail(400, '退回理由最多 200 字');
+
+  return runTx(db, 'reject', () => {
+    const loaded = loadForDecision(raw, { actor, id, version, now });
+    if (loaded.error) return loaded.error;
+    const { row } = loaded;
+
+    const nowIso = new Date(now).toISOString();
+    const info = raw
+      .prepare(
+        `UPDATE ${REQ_TABLE}
+         SET status = 'REJECTED', version = version + 1, updated_at = ?, decided_by = ?, decided_at = ?,
+             decision_note = ?, self_handled = 0, seen_at = NULL
+         WHERE id = ? AND version = ? AND status = 'PENDING'`
+      )
+      .run(nowIso, actor.id, nowIso, text, row.id, row.version);
+    if (info.changes === 0) return fail(409, MSG_STALE);
+
+    audit(raw, actor, 'ATTENDANCE_FIX_REJECT', {
+      requestId: row.id,
+      kind: row.kind,
+      userId: row.user_id,
+      recordId: row.record_id,
+      date: row.date,
+      reason: text,
+      before: row,
+      after: raw.prepare(`SELECT * FROM ${REQ_TABLE} WHERE id = ?`).get(row.id),
     });
     return { ok: true, request: formatRequest(getRequestRow(raw, row.id)) };
   });
@@ -591,6 +832,10 @@ module.exports = {
   listMine,
   findOverlap,
   checkRequestTimes,
+  canReview,
+  approve,
+  reject,
+  afterRecordWrite,
   formatRequest,
   getRequestRow,
   REQUEST_SELECT,

@@ -119,6 +119,23 @@ const MAX_SHIFT_MINUTES = 960; // 16 小時，沿用下班打卡的警告值
 
 const fail = (status, error) => ({ ok: false, status, error });
 
+// 補登申請（punch-fix-store 頂端引用本檔，所以這裡只在函式內引用，避免循環）。
+const punchFix = () => require('./punch-fix-store');
+
+// 呼叫端在開交易「之前」呼叫：確保補登申請的表存在。回 false＝表建不起來，
+// 這時 afterRecordWrite 會略過結案，既有的打卡、補登、修改、刪除照常運作。永不拋出。
+function ensureFixTables(db) {
+  try {
+    return punchFix().ensureTables(db) === true;
+  } catch (err) {
+    console.error('[Attendance] ensureFixTables failed:', err && err.message);
+    return false;
+  }
+}
+
+// 打卡紀錄寫完後、同一個交易內呼叫：把因此失效的補登申請結案。回被結案的申請 id。
+const closeFixRequests = (raw, o) => punchFix().afterRecordWrite(raw, o);
+
 const AUDIT_FIELDS = [
   'id',
   'user_id',
@@ -207,6 +224,39 @@ function isPlaceholderOut(existing, outMs) {
   );
 }
 
+// 把一筆待補登／未簽退的紀錄補上下班時間（只動下班欄位）＋稽核。
+// 不開交易、不驗證；呼叫端（resolveMissing、確認申請）負責驗證與交易（交易函式必須同步）。
+// 寫完在同一個交易內呼叫 afterRecordWrite（結案失效的補登申請）。
+// 回 { ok:true, row, before, closedFixIds } 或 { ok:false, status:409 }（這筆剛好被別人處理）。
+function writeClockOut(raw, { rec, outMs, reason, actor, nowMs }) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const inMs = calc.parseStored(rec.clock_in, calc.recordDay(rec));
+  const outIso = new Date(outMs).toISOString();
+  const minutes = calc.minutesBetween(inMs, outMs);
+  const nowIso = new Date(now).toISOString();
+  const info = raw
+    .prepare(
+      `UPDATE attendance_records
+       SET clock_out = ?, duration_minutes = ?, work_hours = ?, status = 'OFFLINE', clockout_missing = 0,
+           is_manual = 1, manual_by = ?, manual_at = ?, manual_reason = ?
+       WHERE id = ? AND (clockout_missing = 1 OR clock_out IS NULL)`
+    )
+    .run(outIso, minutes, (minutes / 60).toFixed(2), actor.id, nowIso, reason, rec.id);
+  if (info.changes === 0) return fail(409, '這筆已被處理，請重新整理');
+
+  const row = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(rec.id);
+  audit(raw, actor, 'ATTENDANCE_RESOLVE', {
+    recordId: rec.id,
+    userId: rec.user_id,
+    date: rec.date,
+    before: snapshot(rec),
+    after: snapshot(row),
+    reason,
+  });
+  const closedFixIds = closeFixRequests(raw, { recordId: rec.id, userId: rec.user_id, actor, nowMs: now });
+  return { ok: true, row, before: snapshot(rec), closedFixIds };
+}
+
 // 補登一筆待補登／未簽退的紀錄（只動這一筆的下班欄位，clock_in 絕不改）。
 // 同步函式；回 { ok:true, row, before } 或 { ok:false, status, error }。
 function resolveMissing(db, { id, clockOut, clockOutDate, reason, actor, nowMs }) {
@@ -238,42 +288,14 @@ function resolveMissing(db, { id, clockOut, clockOutDate, reason, actor, nowMs }
   const bad = validateTimes(inMs, outMs, now);
   if (bad) return fail(400, bad);
 
-  const minutes = calc.minutesBetween(inMs, outMs);
-  const nowIso = new Date(now).toISOString();
-  const info = raw
-    .prepare(
-      `UPDATE attendance_records
-       SET clock_out = ?, duration_minutes = ?, work_hours = ?, status = 'OFFLINE', clockout_missing = 0,
-           is_manual = 1, manual_by = ?, manual_at = ?, manual_reason = ?
-       WHERE id = ? AND (clockout_missing = 1 OR clock_out IS NULL)`
-    )
-    .run(outIso, minutes, (minutes / 60).toFixed(2), actor.id, nowIso, reason.trim(), id);
-  if (info.changes === 0) return fail(409, '這筆已被處理，請重新整理');
-
-  const row = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
-  audit(db, actor, 'ATTENDANCE_RESOLVE', {
-    recordId: id,
-    userId: rec.user_id,
-    date: rec.date,
-    before: snapshot(rec),
-    after: snapshot(row),
-    reason: reason.trim(),
-  });
-  return { ok: true, row, before: snapshot(rec) };
+  ensureFixTables(db); // 在交易外；失敗只是略過結案
+  return raw.transaction(() => writeClockOut(raw, { rec, outMs, reason: reason.trim(), actor, nowMs: now }))();
 }
 
-// 新增一筆完整的補登紀錄（日期＋上班 HH:mm＋下班 HH:mm，營業時區），同步。
-// 呼叫端負責權限與「該日是否已有紀錄」的判斷。回 { ok:true, row } 或 { ok:false, status, error }。
-function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowMs }) {
-  const raw = getRawDb(db);
+// 新增一筆完整的補登紀錄（INSERT）＋稽核＋結案重疊的整天申請（同一個交易內）。
+// 不開交易、不驗證；呼叫端負責驗證與交易（交易函式必須同步）。回 { ok:true, row, closedFixIds }。
+function insertShift(raw, { userId, date, inMs, outMs, reason, actor, nowMs }) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const toMs = (v) => (typeof v === 'string' ? calc.parseStored(`${date}T${v.trim()}`, date) : null);
-  const inMs = toMs(clockIn);
-  const outMs = toMs(clockOut);
-  if (inMs === null || outMs === null) return fail(400, '時間格式不正確');
-  const bad = validateTimes(inMs, outMs, now);
-  if (bad) return fail(400, bad);
-
   const minutes = calc.minutesBetween(inMs, outMs);
   const id = 'attendance-' + now + '-' + Math.random().toString(36).slice(2, 11);
   const nowIso = new Date(now).toISOString();
@@ -297,7 +319,7 @@ function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowM
       nowIso
     );
   const row = raw.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
-  audit(db, actor, 'ATTENDANCE_CREATE', {
+  audit(raw, actor, 'ATTENDANCE_CREATE', {
     recordId: id,
     userId,
     date,
@@ -306,7 +328,24 @@ function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowM
     after: snapshot(row),
     reason,
   });
-  return { ok: true, row };
+  const closedFixIds = closeFixRequests(raw, { recordId: id, userId, actor, nowMs: now });
+  return { ok: true, row, closedFixIds };
+}
+
+// 新增一筆完整的補登紀錄（日期＋上班 HH:mm＋下班 HH:mm，營業時區），同步。
+// 呼叫端負責權限與「該日是否已有紀錄」的判斷。回 { ok:true, row } 或 { ok:false, status, error }。
+function insertManual(db, { userId, date, clockIn, clockOut, reason, actor, nowMs }) {
+  const raw = getRawDb(db);
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const toMs = (v) => (typeof v === 'string' ? calc.parseStored(`${date}T${v.trim()}`, date) : null);
+  const inMs = toMs(clockIn);
+  const outMs = toMs(clockOut);
+  if (inMs === null || outMs === null) return fail(400, '時間格式不正確');
+  const bad = validateTimes(inMs, outMs, now);
+  if (bad) return fail(400, bad);
+
+  ensureFixTables(db); // 在交易外；失敗只是略過結案
+  return raw.transaction(() => insertShift(raw, { userId, date, inMs, outMs, reason, actor, nowMs: now }))();
 }
 
 // AI／service-api／super-ai 三條補登共用（計畫 4.6）。同步函式，永不拋出。
@@ -361,7 +400,12 @@ function createManual(db, { userName, date, clockIn, clockOut, reason, actor, no
       }
       const r = resolveMissing(db, { id: existing.id, clockOut: outHm.trim(), reason: note, actor, nowMs: now });
       if (!r.ok) return { success: false, message: r.error };
-      return { success: true, message: `已為 ${target.name} 補登 ${day} 的下班時間`, recordId: r.row.id };
+      return {
+        success: true,
+        message: `已為 ${target.name} 補登 ${day} 的下班時間`,
+        recordId: r.row.id,
+        closedFixIds: r.closedFixIds,
+      };
     }
     const r = insertManual(db, {
       userId: target.id,
@@ -373,7 +417,12 @@ function createManual(db, { userName, date, clockIn, clockOut, reason, actor, no
       nowMs: now,
     });
     if (!r.ok) return { success: false, message: r.error };
-    return { success: true, message: `已為 ${target.name} 補登 ${day} 的出勤紀錄`, recordId: r.row.id };
+    return {
+      success: true,
+      message: `已為 ${target.name} 補登 ${day} 的出勤紀錄`,
+      recordId: r.row.id,
+      closedFixIds: r.closedFixIds,
+    };
   } catch (err) {
     console.error('[Attendance] createManual failed:', err && err.message);
     return { success: false, message: '補登寫入失敗，未做任何變更' };
@@ -396,4 +445,7 @@ module.exports = {
   isPlaceholderOut,
   resolveMissing,
   insertManual,
+  writeClockOut,
+  insertShift,
+  ensureFixTables,
 };
