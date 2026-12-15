@@ -60,9 +60,17 @@ export const AbsentReplySheet: React.FC<Props> = ({ date, onClose, onChanged }) 
       onClose();
     } catch (e: unknown) {
       if (!mountedRef.current) return;
-      setError(userErrorMessage(e, '送出失敗，請稍後再試'));
-      // 409（這一天已經處理過）或沒拿到回應（可能其實已寫入）：重抓，橫幅才會跟上最新狀態
+      // 503 且後端有帶自己的訊息（api.ts 把 JSON 的 error 放進 message；沒帶時是「API Error: …」）：顯示那一句。
+      // 只在這個面板處理，其他畫面的 userErrorMessage／isUncertainFailure 不變；沒收到回應、逾時仍是「網路不穩」
       const status = (e as { status?: unknown } | null)?.status;
+      const serverMsg = (e as { message?: unknown } | null)?.message;
+      const ownMessage =
+        status === 503 &&
+        typeof serverMsg === 'string' &&
+        serverMsg.trim() !== '' &&
+        !serverMsg.startsWith('API Error:');
+      setError(ownMessage ? (serverMsg as string) : userErrorMessage(e, '送出失敗，請稍後再試'));
+      // 409（這一天已經處理過）或沒拿到回應（可能其實已寫入）：重抓，橫幅才會跟上最新狀態
       if (status === 409 || isUncertainFailure(e)) onChanged();
     } finally {
       busyRef.current = false;

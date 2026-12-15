@@ -326,3 +326,42 @@ test('主管端 375px：沒有橫向捲軸、展開鈕至少 44px、長原因換
   const more = (await page.getByTestId('att-absent-more').boundingBox())!;
   expect(more.height).toBeGreaterThanOrEqual(43.5);
 });
+
+test('伺服器回 503 並帶自己的訊息：面板顯示伺服器那句，不是「網路不穩」，且仍重抓補登資料', async ({
+  page,
+  guard,
+}) => {
+  guard.expectError(/status of 503|absent-reply|fixes/);
+  const { emp } = await seedAbsentWorld();
+  await uiLogin(page, emp);
+
+  await page.route('**/api/attendance/fixes/absent-reply', (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: '暫時無法回覆，請稍後再試' }),
+    })
+  );
+  await firstRow(page).getByTestId('absent-not-missed').click();
+  await expect(page.getByTestId('absent-reply-sheet')).toBeVisible();
+  await page.getByTestId('absent-reply-LEAVE').click();
+  const refetch = page.waitForRequest((r) => r.url().includes('/attendance/fixes/mine'));
+  await page.getByTestId('absent-reply-submit').click();
+
+  await expect(page.getByTestId('absent-reply-error')).toHaveText('暫時無法回覆，請稍後再試');
+  await refetch;
+  await expect(page.getByTestId('absent-reply-sheet')).toBeVisible();
+  expect(repliesOf(emp)).toHaveLength(0);
+});
+
+test('回覆時沒收到回應（連線中斷）：面板仍顯示「網路不穩」', async ({ page, guard }) => {
+  guard.expectError(/ERR_FAILED|Failed to fetch|absent-reply|fixes/);
+  const { emp } = await seedAbsentWorld();
+  await uiLogin(page, emp);
+
+  await page.route('**/api/attendance/fixes/absent-reply', (route) => route.abort('failed'));
+  await firstRow(page).getByTestId('absent-not-missed').click();
+  await page.getByTestId('absent-reply-LEAVE').click();
+  await page.getByTestId('absent-reply-submit').click();
+  await expect(page.getByTestId('absent-reply-error')).toContainText('網路不穩');
+});

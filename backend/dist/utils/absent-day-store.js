@@ -43,10 +43,20 @@ function ensureReplyTable(db) {
 //   YYYY-MM-DD -> 只問這天（含）之後
 //   其他       -> 正常回看 14 天
 // ---------------------------------------------------------------------------
+// 開關值先去頭尾空白；off 不分大小寫。空值＝正常；不認得的非空值照常提醒，但每個值每個行程只警告一次。
+const warnedSwitchValues = new Set();
 function readSwitch() {
-  const v = process.env.ABSENT_REMINDER;
-  if (v === 'off') return { off: true, from: null };
-  if (typeof v === 'string' && calc.isValidDateStr(v)) return { off: false, from: v };
+  const raw = process.env.ABSENT_REMINDER;
+  const v = typeof raw === 'string' ? raw.trim() : '';
+  if (v === '') return { off: false, from: null };
+  if (v.toLowerCase() === 'off') return { off: true, from: null };
+  if (calc.isValidDateStr(v)) return { off: false, from: v };
+  if (!warnedSwitchValues.has(v)) {
+    warnedSwitchValues.add(v);
+    console.warn(
+      `[absent-day] ABSENT_REMINDER 只認 off 或 YYYY-MM-DD，收到「${v}」，視為未設定（照常提醒）`
+    );
+  }
   return { off: false, from: null };
 }
 

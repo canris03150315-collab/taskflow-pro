@@ -433,10 +433,43 @@ describe('開關 ABSENT_REMINDER', () => {
     expect(dates[0]).toBe('2026-12-10');
     expect((await replyAbsent(U.empA, { date: '2026-12-09', reply: 'LEAVE' })).status).toBe(409);
 
-    for (const v of ['', 'abc', '2026-02-30', 'OFF']) {
+    for (const v of ['', 'abc', '2026-02-30']) {
       process.env.ABSENT_REMINDER = v;
       expect((await mine(U.empA)).absent).toHaveLength(14);
     }
+  });
+});
+
+describe('開關 ABSENT_REMINDER 容許大小寫與空白', () => {
+  afterEach(() => {
+    delete process.env.ABSENT_REMINDER;
+    jest.restoreAllMocks();
+  });
+  test('OFF、前後有空白的 off 都是關閉', async () => {
+    for (const v of ['OFF', ' off ', 'Off\n']) {
+      process.env.ABSENT_REMINDER = v;
+      expect((await mine(U.empA)).absent).toEqual([]);
+    }
+  });
+  test('起算日前後有空白仍有效', async () => {
+    process.env.ABSENT_REMINDER = '2026-12-13 ';
+    const m = await mine(U.empA);
+    expect(m.absent[0]).toBe('2026-12-13');
+  });
+  test('空字串照常；不認得的值照常提醒，且同一個值只警告一次、文字含收到的值', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.ABSENT_REMINDER = '';
+    expect((await mine(U.empA)).absent).toHaveLength(14);
+    expect(warn).not.toHaveBeenCalled();
+    process.env.ABSENT_REMINDER = '2026/12/13';
+    expect((await mine(U.empA)).absent).toHaveLength(14);
+    expect((await mine(U.empA)).absent).toHaveLength(14);
+    expect((await today(U.boss)).body.absentDays.length).toBeGreaterThan(0);
+    const msgs = warn.mock.calls.map((c) => c.join(' ')).filter((s) => s.includes('2026/12/13'));
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toContain('ABSENT_REMINDER');
+    expect(msgs[0]).toContain('off');
+    expect(msgs[0]).toContain('YYYY-MM-DD');
   });
 });
 
