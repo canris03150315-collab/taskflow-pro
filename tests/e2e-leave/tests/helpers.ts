@@ -403,6 +403,49 @@ export function insertAttendance(row: {
   return id;
 }
 
+/**
+ * 補登 e2e 用：直接寫一筆打卡紀錄，上班時間以「現在往回推」或「台灣日期＋時間」指定。
+ *  - 上班：startedHoursAgo（小時，可小數）或 twDate＋twTime（HH:mm，+8）二選一
+ *  - out：上班後幾分鐘下班（有下班才有工時）；沒給＝還在上班中
+ *  - missing：標成「待補登」（下班時間複製上班時間、工時 0，與後端標記的樣子一致）
+ * 回傳紀錄編號。只寫測試資料庫。
+ */
+export function insertPunch(
+  user: { id: string },
+  opts: {
+    startedHoursAgo?: number;
+    twDate?: string;
+    twTime?: string;
+    out?: number;
+    missing?: boolean;
+  }
+): string {
+  let inIso: string;
+  if (opts.twDate && opts.twTime) inIso = twIso(opts.twDate, opts.twTime);
+  else if (typeof opts.startedHoursAgo === 'number')
+    inIso = new Date(Date.now() - opts.startedHoursAgo * 3600000).toISOString();
+  else throw new Error('insertPunch 要給 startedHoursAgo，或 twDate＋twTime');
+  const date = opts.twDate ?? twDate(Date.parse(inIso));
+  if (opts.missing) {
+    return insertAttendance({
+      user_id: user.id,
+      date,
+      clock_in: inIso,
+      clock_out: inIso,
+      duration_minutes: 0,
+      clockout_missing: 1,
+    });
+  }
+  const out = typeof opts.out === 'number' ? opts.out : null;
+  return insertAttendance({
+    user_id: user.id,
+    date,
+    clock_in: inIso,
+    clock_out: out === null ? null : new Date(Date.parse(inIso) + out * 60000).toISOString(),
+    duration_minutes: out === null ? 0 : out,
+  });
+}
+
 /** 老闆設定／取消部門上班時間（startTime=null＝取消）。 */
 export async function setShiftRuleApi(deptId: string, startTime: string | null, grace = 0) {
   const r = await call('PUT', `/attendance/shift-rules/${deptId}`, bossToken(), {
