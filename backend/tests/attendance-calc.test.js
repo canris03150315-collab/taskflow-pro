@@ -38,6 +38,9 @@ describe('時區無關（子行程帶不同 TZ）', () => {
     late_0905: false,
     late_utcWall: true,
     roster_date: '2026-12-07',
+    absent_createdAt: '2026-12-11',
+    absent_night: true,
+    absent_midnight: false,
   };
 
   const zones = ['UTC', 'Asia/Taipei', 'America/New_York', 'Pacific/Auckland'];

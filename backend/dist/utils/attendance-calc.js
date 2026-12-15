@@ -438,6 +438,131 @@ function buildRoster({ users = [], records = [], leaves = [], schedules = [], ru
   return { date: today, rows, summary, pendingFixes };
 }
 
+// 「整天沒打卡」判定（補登第二期）。原則：寧可漏提醒，不可誤報。
+const ABSENT_SPAN_MS = 12 * 3600 * 1000;
+// 排休、假單的狀態：這三種都算「已經有交代」，不再追問
+const LEAVE_COVER_STATUS = new Set(['APPROVED', 'PENDING', 'CONFLICT']);
+
+// 某筆打卡紀錄算不算屬於 day：date 欄位就是那天，或上班時間與「day 的上班時間」相差小於 12 小時
+// （夜班、00:00 上班前一晚打卡、離線補卡的 date 是同步日）。clockInMs 為 null 時只看 date。
+function belongsToDay({ date, clockInMs }, day, startTime) {
+  if (date === day) return true;
+  if (typeof clockInMs !== 'number' || !Number.isFinite(clockInMs)) return false;
+  const startMin = parseHm(startTime);
+  if (startMin === null || !isValidDateStr(day)) return false;
+  const startMs = Date.parse(`${day}T00:00:00+08:00`) + startMin * 60000;
+  return Math.abs(clockInMs - startMs) < ABSENT_SPAN_MS;
+}
+
+// 排休表的 selected_days 嚴格解析：只有真的是陣列才回陣列，壞 JSON／非陣列回 null
+// （parseSelectedDays 對壞資料也回 []，無法分辨「沒排休」與「資料壞掉」）
+function strictSelectedDays(value) {
+  let v = value;
+  if (typeof v === 'string') {
+    try {
+      v = JSON.parse(v);
+    } catch (e) {
+      return null;
+    }
+  }
+  return Array.isArray(v) ? v.map(Number) : null;
+}
+
+// 帳號建立日（台灣日期）。空值＝舊帳號回 ''（任何日期都晚於它）；有值但解析不出來回 null。
+// 沒有時區標記的字串是 SQLite 的 UTC 時間，先補 Z。
+function accountCreatedDay(createdAt) {
+  if (createdAt === null || createdAt === undefined || createdAt === '') return '';
+  if (typeof createdAt !== 'string') return null;
+  const s = createdAt.trim();
+  const hasZone = /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(s);
+  const ms = parseStored(hasZone ? s : `${s}Z`, null);
+  return ms === null ? null : bizDate(ms);
+}
+
+// 找出「過完一天卻整天沒打卡」的人與日期。純函式，呼叫端負責查資料。
+//  users     : 全公司名單（規則 8 要用）
+//  records   : attendance_records 列
+//  leaves    : 假單列（任何狀態都可傳，內部只認 APPROVED／PENDING／CONFLICT）
+//  schedules : 排休列（user_id、year、month、selected_days、status）
+//  rules     : { [部門 id]: 規則 }，同 buildRoster
+// 回傳 [{ userId, date }]，依日期、userId 排序，舊的在前。
+function findAbsentDays({ users = [], records = [], leaves = [], schedules = [], rules = {}, nowMs, windowDays = 14 } = {}) {
+  const today = bizToday(nowMs);
+  if (!today) return [];
+
+  const recordsByUser = new Map();
+  for (const rec of records || []) {
+    if (!recordsByUser.has(rec.user_id)) recordsByUser.set(rec.user_id, []);
+    recordsByUser.get(rec.user_id).push(rec);
+  }
+  const leavesByUser = new Map();
+  for (const l of leaves || []) {
+    if (!LEAVE_COVER_STATUS.has(l.status)) continue;
+    if (!leavesByUser.has(l.user_id)) leavesByUser.set(l.user_id, []);
+    leavesByUser.get(l.user_id).push(l);
+  }
+  // 只收 APPROVED 且可解析成陣列的排休表；鍵＝「使用者|年-月」。壞掉的視為沒有排休表
+  const offDaysByUserMonth = new Map();
+  for (const s of schedules || []) {
+    if (s.status !== 'APPROVED') continue;
+    const days = strictSelectedDays(s.selected_days);
+    if (days === null) continue;
+    const key = `${s.user_id}|${Number(s.year)}-${Number(s.month)}`;
+    offDaysByUserMonth.set(key, (offDaysByUserMonth.get(key) || []).concat(days));
+  }
+
+  // 規則 1、2、3 與每人的上班規則不隨日期變，先備好（規則 2 的建立日要逐日比，所以只先算建立日）
+  const people = [];
+  for (const u of users || []) {
+    if (Number(u.is_active) === 0 || Number(u.exclude_from_attendance) === 1) continue;
+    const createdDay = accountCreatedDay(u.created_at);
+    if (createdDay === null) continue;
+    const rule = normalizeRule(rules ? rules[u.department] : null);
+    if (!rule) continue;
+    const startTime = `${pad2(Math.floor(rule.startMin / 60))}:${pad2(rule.startMin % 60)}`;
+    people.push({ id: u.id, department: u.department, createdDay, rule, startTime, recs: recordsByUser.get(u.id) || [] });
+  }
+
+  const out = [];
+  for (let i = windowDays; i >= 1; i--) {
+    const day = addDaysStr(today, -i);
+    const [y, m, d] = day.split('-').map(Number);
+    const midnightMs = Date.parse(`${day}T00:00:00+08:00`);
+
+    // 通過規則 1–6 的人＝「那天應到」
+    const due = [];
+    for (const p of people) {
+      if (!(day > p.createdDay)) continue;
+      if (!(nowMs >= midnightMs + p.rule.startMin * 60000 + ABSENT_SPAN_MS)) continue;
+      const offDays = offDaysByUserMonth.get(`${p.id}|${y}-${m}`);
+      if (!offDays || offDays.includes(d)) continue;
+      if ((leavesByUser.get(p.id) || []).some((l) => l.start_date <= day && day <= l.end_date)) continue;
+      const attended = p.recs.some((rec) =>
+        belongsToDay({ date: recordDay(rec), clockInMs: parseStored(rec.clock_in, recordDay(rec)) }, day, p.startTime)
+      );
+      due.push({ id: p.id, department: p.department, attended });
+    }
+
+    // 規則 8：休息日保險。先看部門，再看全公司；到的人不超過兩成就當休息日或系統異常
+    const tally = (list) => ({ e: list.length, p: list.filter((x) => x.attended).length });
+    const looksLikeRestDay = ({ e, p }) => e >= 3 && p * 5 <= e;
+    if (looksLikeRestDay(tally(due))) continue;
+    const byDept = new Map();
+    for (const x of due) {
+      if (!byDept.has(x.department)) byDept.set(x.department, []);
+      byDept.get(x.department).push(x);
+    }
+    const restDepts = new Set([...byDept].filter(([, list]) => looksLikeRestDay(tally(list))).map(([k]) => k));
+
+    for (const x of due) {
+      if (!x.attended && !restDepts.has(x.department)) out.push({ userId: x.id, date: day });
+    }
+  }
+
+  out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+  return out;
+}
+
 module.exports = {
   TW_OFFSET_MS,
   FORGOT_CLOCKOUT_MS,
@@ -459,4 +584,6 @@ module.exports = {
   buildRoster,
   parseSelectedDays,
   isFullPeriod,
+  belongsToDay,
+  findAbsentDays,
 };
