@@ -293,7 +293,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {!isWide && <AttendanceWidget currentUser={currentUser} />}
 
       {(isBoss || currentUser.role === Role.SUPERVISOR) && (
-        <TodayDashCard onOpen={() => onChangePage('data_center')} />
+        <TodayDashCard
+          onOpen={() => onChangePage('data_center')}
+          isSupervisor={currentUser.role === Role.SUPERVISOR}
+        />
       )}
 
       {/* Main Content - 移動端優化間距 */}

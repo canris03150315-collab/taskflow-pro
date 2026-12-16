@@ -6,6 +6,8 @@ import { dashCardInfo } from './attendanceModel';
 interface TodayDashCardProps {
   /** 點卡片：到部門資料的今日出勤總覽 */
   onOpen: () => void;
+  /** 主管看到「尚未設定」時要加「請經理設定」（主管自己不能設定） */
+  isSupervisor?: boolean;
 }
 
 type Info = ReturnType<typeof dashCardInfo>;
@@ -14,7 +16,7 @@ type Info = ReturnType<typeof dashCardInfo>;
  * 主管首頁「今日出勤」小卡（D1）：沒到／遲到／待補登三個數字，只在載入時抓一次、不輪詢。
  * 抓不到就不顯示（首頁不該因為這張卡出錯）。
  */
-export function TodayDashCard({ onOpen }: TodayDashCardProps) {
+export function TodayDashCard({ onOpen, isSupervisor = false }: TodayDashCardProps) {
   const [info, setInfo] = useState<Info | null>(null);
 
   useEffect(() => {
@@ -22,7 +24,7 @@ export function TodayDashCard({ onOpen }: TodayDashCardProps) {
     api.attendance
       .getToday('ALL')
       .then((res) => {
-        if (alive) setInfo(dashCardInfo(res.rows, res.summary));
+        if (alive) setInfo(dashCardInfo(res.rows, res.summary, res.noFixedDepartments));
       })
       .catch(() => {
         /* 首頁小卡：失敗就不顯示 */
@@ -68,7 +70,11 @@ export function TodayDashCard({ onOpen }: TodayDashCardProps) {
         </div>
         {info.unset && (
           <div data-testid="att-dash-unset" className="text-xs text-slate-500 mt-1">
-            尚未設定上班時間
+            {info.allNoFixed
+              ? '不判遲到與沒到'
+              : isSupervisor
+                ? '尚未設定上班時間，請經理設定'
+                : '尚未設定上班時間'}
           </div>
         )}
       </div>

@@ -115,7 +115,9 @@ test('B3. 上班時間設定：經理可存；存了之後判遲到、沒到；�
   await page.getByTestId('att-shift-btn').click();
   const sheet = page.getByTestId('att-shift-sheet');
   await expect(sheet).toBeVisible();
-  await expect(page.getByTestId('att-shift-hint')).toContainText('跨午夜的夜班部門請不要設定');
+  await expect(page.getByTestId('att-shift-hint')).toContainText(
+    '跨午夜的夜班部門請勾「不用設時間」'
+  );
   await page.getByTestId(`att-shift-start-${dept.id}`).fill('09:00');
   await page.getByTestId(`att-shift-grace-${dept.id}`).fill('999');
   await page.getByTestId('att-shift-save').click();

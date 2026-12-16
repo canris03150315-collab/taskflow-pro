@@ -821,3 +821,15 @@ export const twMonth = (offset = 0) => {
 export async function openDcTab(page: Page, tab: 'reports' | 'tasks' | 'finance' | 'performance') {
   await page.getByTestId(`dc-tab-${tab}`).click();
 }
+
+/** 老闆標記／復原「不用設時間」（直接送 body，回狀態碼與內容；不丟錯，讓測試自己斷言）。 */
+export async function setNoFixedApi(deptId: string, body: Record<string, unknown>) {
+  return call('PUT', `/attendance/shift-rules/${deptId}`, bossToken(), body);
+}
+
+/** 老闆讀目前的規則與標記（GET /attendance/shift-rules）。 */
+export async function shiftRulesApi(): Promise<{ rules: any[]; noFixedDepartments: string[] }> {
+  const r = await call('GET', '/attendance/shift-rules', bossToken());
+  if (r.status !== 200) throw new Error(`讀上班時間設定失敗 ${r.status}`);
+  return r.json;
+}

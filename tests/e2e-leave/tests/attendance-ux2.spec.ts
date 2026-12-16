@@ -297,7 +297,7 @@ test('X8. D1 主管首頁「今日出勤」小卡：沒設定上班時間顯示�
   await uiLogin(page, sup);
   const card = page.getByTestId('att-dash-card');
   await expect(card).toBeVisible();
-  await expect(page.getByTestId('att-dash-unset')).toHaveText('尚未設定上班時間');
+  await expect(page.getByTestId('att-dash-unset')).toHaveText('尚未設定上班時間，請經理設定');
   await expect(page.getByTestId('att-dash-overdue')).toHaveText('—');
   await expect(page.getByTestId('att-dash-late')).toHaveText('—');
   await expect(page.getByTestId('att-dash-missing')).toHaveText('0');
@@ -377,7 +377,7 @@ test('X11. M5–M8 文字與對比：首頁小卡「—」夠深、待補登標 
   const card = page.getByTestId('att-count-overdue');
   await expect(card).toHaveAttribute('aria-disabled', 'true');
   await expect(card).not.toHaveClass(/opacity-/);
-  await expect(page.getByTestId('att-count-overdue-note')).toHaveText('未設定上班時間');
+  await expect(page.getByTestId('att-count-overdue-note')).toHaveText('未設定上班時間，請經理設定');
 
   // 補登整天：入口鈕名與面板標題一致
   await expect(page.getByTestId('att-manual-open')).toContainText('補登整天紀錄');

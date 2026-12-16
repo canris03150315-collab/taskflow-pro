@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Info,
   RefreshCw,
   Settings,
 } from 'lucide-react';
@@ -14,6 +13,7 @@ import { LEAVE_TYPES, normalizeLeaveType } from '../leave/leaveModel';
 import { ResolveSheet, ResolveTarget } from './ResolveSheet';
 import { ShiftRulesSheet } from './ShiftRulesSheet';
 import { AbsentDaysPanel } from './AbsentDaysPanel';
+import { RulesHint } from './RulesHint';
 import {
   COUNT_CARDS,
   CountKey,
@@ -35,6 +35,7 @@ import {
   showAllClear,
   ruleScopeState,
   pendingRuleDepts,
+  noFixedWithPeople,
   sortRoster,
   canManageRow,
   displayName,
@@ -91,6 +92,8 @@ export function TodayBoard({
   const [scrollTick, setScrollTick] = useState(0);
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  // 從黃色提示按「設時間」開面板時，要把焦點放在哪個部門的時間欄
+  const [rulesFocus, setRulesFocus] = useState<string | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [checkedIso, setCheckedIso] = useState<string | null>(null);
   const dataRef = useRef<TodayResponse | null>(null);
@@ -377,9 +380,11 @@ export function TodayBoard({
   const fixes = data.pendingFixes;
   const visibleFixes = bannerAll ? fixes : fixes.slice(0, BANNER_PREVIEW);
   const noFixed = data.noFixedDepartments ?? [];
-  const unsetN = pendingRuleDepts(data.rows, noFixed).length;
+  const pendingDepts = pendingRuleDepts(data.rows, noFixed);
+  const scopeState = ruleScopeState(data.rows, noFixed);
   // 空名單仍顯示數字 0，所以要 rows.length > 0；沒有任何部門有時間（含全部標記）時沒到、遲到顯示「—」
-  const unsetAll = data.rows.length > 0 && ruleScopeState(data.rows, noFixed) !== 'HAS_TIME';
+  const unsetAll = data.rows.length > 0 && scopeState !== 'HAS_TIME';
+  const noFixedList = noFixedWithPeople(data.rows, noFixed);
   const clearMsg = showAllClear(data.rows, data.summary, noFixed);
 
   const openBannerFromCard = () => {
@@ -439,7 +444,10 @@ export function TodayBoard({
               type="button"
               data-testid="att-shift-btn"
               aria-label="上班時間設定"
-              onClick={() => setRulesOpen(true)}
+              onClick={() => {
+                setRulesFocus(undefined);
+                setRulesOpen(true);
+              }}
               className="min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
             >
               <Settings className="w-4 h-4" aria-hidden="true" />
@@ -461,27 +469,18 @@ export function TodayBoard({
         </div>
       )}
 
-      {/* A1：有部門沒設定上班時間，要講明白（這些部門不會判沒到與遲到） */}
-      {unsetN > 0 && (
-        <div
-          role="note"
-          data-testid="att-rules-hint"
-          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 flex items-center justify-between gap-2"
-        >
-          <span className="flex items-start gap-2">
-            <Info className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
-            <span>有 {unsetN} 個部門還沒設定上班時間，這些部門不會判定沒到與遲到</span>
-          </span>
-          {canSetRules && (
-            <button
-              type="button"
-              data-testid="att-rules-hint-set"
-              onClick={() => setRulesOpen(true)}
-              className="min-h-[44px] md:min-h-[36px] px-3 rounded-lg border border-amber-400 bg-white font-bold text-amber-900 whitespace-nowrap hover:bg-amber-100"
-            >
-              去設定
-            </button>
-          )}
+      {/* A1：有部門沒設定上班時間，要講明白（這些部門不會判沒到與遲到）；可直接標記「不用設時間」 */}
+      {canSetRules && (
+        <div key={filterDept} className="contents">
+          <RulesHint
+            pending={pendingDepts}
+            getDeptName={getDeptName}
+            onSetTime={(id) => {
+              setRulesFocus(id);
+              setRulesOpen(true);
+            }}
+            onChanged={() => void load(true)}
+          />
         </div>
       )}
 
@@ -527,7 +526,11 @@ export function TodayBoard({
                   data-testid={`att-count-${c.key}-note`}
                   className="text-xs text-slate-600 leading-tight"
                 >
-                  未設定上班時間
+                  {scopeState === 'ALL_NO_FIXED'
+                    ? '不判遲到與沒到'
+                    : canSetRules
+                      ? '未設定上班時間'
+                      : '未設定上班時間，請經理設定'}
                 </div>
               )}
             </button>
@@ -731,6 +734,14 @@ export function TodayBoard({
         </>
       )}
 
+      {noFixedList.length > 0 && (
+        <p data-testid="att-nofixed-note" className="px-1 text-sm text-slate-600">
+          已標為不用設時間：
+          {noFixedList.map((d) => `${getDeptName(d.id)}（${d.count} 人）`).join('、')}
+          ，不判遲到與沒到
+        </p>
+      )}
+
       {resolveTarget && (
         <ResolveSheet
           target={resolveTarget}
@@ -747,6 +758,7 @@ export function TodayBoard({
           departments={departments}
           onClose={() => setRulesOpen(false)}
           onSaved={() => void load(true)}
+          focusDeptId={rulesFocus}
         />
       )}
     </div>

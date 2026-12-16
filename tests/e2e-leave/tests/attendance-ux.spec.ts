@@ -38,13 +38,13 @@ test('U1. A1 沒設定上班時間：講明白、沒到與遲到卡顯示「—�
   await openDataCenter(page);
 
   // 全公司：一定有「這個沒設定的部門」，所以提示一定在（N 因為資料庫累積而不固定）
-  await expect(page.getByTestId('att-rules-hint')).toContainText(/有 \d+ 個部門還沒設定上班時間/);
-  await expect(page.getByTestId('att-rules-hint')).toContainText('這些部門不會判定沒到與遲到');
+  await expect(page.getByTestId('att-rules-hint')).toContainText(/還有 \d+ 個部門沒設定上班時間/);
+  await expect(page.getByTestId('att-rules-hint')).toContainText('這些部門不會判遲到、沒到');
   await expect(page.getByTestId('att-all-clear')).toHaveCount(0);
 
   // 只看沒設定的部門：N＝1、兩張卡「—」
   await page.getByTestId('att-dept-filter').selectOption(noRule.id);
-  await expect(page.getByTestId('att-rules-hint')).toContainText('有 1 個部門還沒設定上班時間');
+  await expect(page.getByTestId('att-rules-hint')).toContainText('還有 1 個部門沒設定上班時間');
   for (const k of ['overdue', 'late']) {
     await expect(page.getByTestId(`att-count-${k}-value`)).toHaveText('—');
     await expect(page.getByTestId(`att-count-${k}-note`)).toHaveText('未設定上班時間');
@@ -56,7 +56,7 @@ test('U1. A1 沒設定上班時間：講明白、沒到與遲到卡顯示「—�
   await expect(page.getByTestId('att-all-clear')).toHaveCount(0);
 
   // 經理有「去設定」鈕，點了開上班時間設定面板
-  await page.getByTestId('att-rules-hint-set').click();
+  await page.getByTestId(`att-rules-hint-set-${noRule.id}`).click();
   await expect(page.getByTestId('att-shift-sheet')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('att-shift-sheet')).toHaveCount(0);
@@ -69,14 +69,17 @@ test('U1. A1 沒設定上班時間：講明白、沒到與遲到卡顯示「—�
   await expect(page.getByTestId('att-all-clear')).toHaveText('目前沒有人沒到或遲到');
 });
 
-test('U2. A1 主管看得到提示文字但沒有「去設定」鈕', async ({ page }) => {
+test('U2. A1 主管看不到黃色提示（只有經理能處理），計數卡寫「未設定上班時間，請經理設定」', async ({
+  page,
+}) => {
   const noRule = await createDept();
   const sup = await createUser({ role: 'SUPERVISOR', department: noRule.id, label: '主管' });
   await createUser({ role: 'EMPLOYEE', department: noRule.id, label: '員工' });
   await uiLogin(page, sup);
   await openDataCenter(page);
-  await expect(page.getByTestId('att-rules-hint')).toContainText('有 1 個部門還沒設定上班時間');
-  await expect(page.getByTestId('att-rules-hint-set')).toHaveCount(0);
+  await expect(page.getByTestId('att-board')).toBeVisible();
+  await expect(page.getByTestId('att-rules-hint')).toHaveCount(0);
+  await expect(page.getByTestId('att-count-overdue-note')).toHaveText('未設定上班時間，請經理設定');
   await expect(page.getByTestId('att-shift-btn')).toHaveCount(0);
 });
 
