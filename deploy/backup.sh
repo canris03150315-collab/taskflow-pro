@@ -1,84 +1,114 @@
 #!/bin/bash
 # TaskFlow Pro - Hourly Backup Script
-# Runs via cron: 0 * * * * /opt/taskflow/backup.sh
+# Installed on each server as /opt/backup.sh, run by cron: 0 * * * * /opt/backup.sh
+#
+# 2026-12-16: the database runs in WAL mode, so copying only taskflow.db missed every
+# write still sitting in taskflow.db-wal (backups looked OK but were 8 days old).
+# The snapshot is now taken with SQLite's online backup API and verified before it counts.
+# Rotation sorts by the timestamp in the file name, never by mtime.
 
-set -e
+set -eu
 
-BACKUP_ROOT="/opt/backups"
+BACKUP_ROOT="${BACKUP_ROOT:-/opt/backups}"
 HOURLY_DIR="$BACKUP_ROOT/hourly"
 DAILY_DIR="$BACKUP_ROOT/daily"
 CONTAINER_NAME="taskflow"
+DATA_DIR="/app/backend/data"
 LOG_FILE="$BACKUP_ROOT/backup.log"
 
 mkdir -p "$HOURLY_DIR" "$DAILY_DIR"
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 DATE=$(date +%Y%m%d)
-HOUR=$(date +%H)
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
 }
 
+# prune_by_name DIR GLOB KEEP: delete all but the newest KEEP files (timestamp is in the name)
+prune_by_name() {
+    find "$1" -maxdepth 1 -type f -name "$2" | sort -r | tail -n +"$(($3 + 1))" | xargs -r rm -f
+}
+
 # Check if container is running
-if ! docker ps --filter "name=$CONTAINER_NAME" --format '{{.Names}}' | grep -q "$CONTAINER_NAME"; then
+if ! docker ps --filter "name=$CONTAINER_NAME" --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; then
     log "ERROR: Container $CONTAINER_NAME not running, skipping backup"
     exit 1
 fi
 
-# Hourly backup: copy DB + key from container
 HOURLY_DB="$HOURLY_DIR/taskflow-$TIMESTAMP.db"
 HOURLY_KEY="$HOURLY_DIR/taskflow-$TIMESTAMP.key"
+INNER_DB="$DATA_DIR/backups/taskflow-$TIMESTAMP.db"
 
-docker cp "$CONTAINER_NAME:/app/backend/data/taskflow.db" "$HOURLY_DB" 2>/dev/null
-docker cp "$CONTAINER_NAME:/app/backend/data/.db-key" "$HOURLY_KEY" 2>/dev/null
-
-if [ -f "$HOURLY_DB" ] && [ -f "$HOURLY_KEY" ]; then
-    SIZE=$(du -h "$HOURLY_DB" | cut -f1)
-    log "Hourly backup OK: taskflow-$TIMESTAMP.db ($SIZE)"
-
-    # Also copy into container's backup dir so the BackupMonitor UI can see it
-    # Use docker exec to copy WITHIN the container (writes to volume, not overlay layer)
-    docker exec "$CONTAINER_NAME" mkdir -p /app/backend/data/backups 2>/dev/null
-    docker exec "$CONTAINER_NAME" cp /app/backend/data/taskflow.db "/app/backend/data/backups/taskflow-$TIMESTAMP.db" 2>/dev/null || true
-else
-    log "ERROR: Hourly backup failed"
+# 1. Consistent snapshot inside the container (also what the BackupMonitor UI lists).
+#    Written as .tmp, verified, then renamed, so a half-written file never looks like a backup.
+if ! RESULT=$(docker exec -i "$CONTAINER_NAME" node - "$DATA_DIR" "$INNER_DB" 2>&1 <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const Database = require('/app/backend/node_modules/better-sqlite3');
+const [dataDir, dest] = process.argv.slice(2);
+const tmp = dest + '.tmp';
+const clean = () => ['', '-wal', '-shm', '-journal'].forEach((s) => fs.rmSync(tmp + s, { force: true }));
+const counts = (db) => ['users', 'attendance_records'].map((t) => db.prepare(`SELECT count(*) n FROM ${t}`).get().n);
+(async () => {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  clean();
+  const src = new Database(path.join(dataDir, 'taskflow.db'), { readonly: true, fileMustExist: true, timeout: 15000 });
+  const live = counts(src);
+  await src.backup(tmp);
+  src.close();
+  const copy = new Database(tmp, { fileMustExist: true });
+  copy.pragma('journal_mode = DELETE'); // single self-contained file, no side files needed
+  const check = copy.pragma('integrity_check', { simple: true });
+  const saved = counts(copy);
+  copy.close();
+  if (check !== 'ok') throw new Error('integrity_check: ' + check);
+  if (saved.some((n, i) => n < live[i])) throw new Error(`row counts short: live ${live} backup ${saved}`);
+  fs.renameSync(tmp, dest);
+  console.log(`users=${saved[0]} attendance=${saved[1]}`);
+})().catch((e) => { clean(); console.error(e.message); process.exit(1); });
+NODE
+); then
+    log "ERROR: Hourly backup failed: $(echo "$RESULT" | tail -1)"
     exit 1
 fi
 
-# Daily backup: keep one backup per day (first run of the day, or 00:00)
+# 2. Copy the verified snapshot and the key out to the host
+if docker cp "$CONTAINER_NAME:$INNER_DB" "$HOURLY_DB.tmp" >/dev/null 2>&1 \
+    && docker cp "$CONTAINER_NAME:$DATA_DIR/.db-key" "$HOURLY_KEY" >/dev/null 2>&1 \
+    && [ -s "$HOURLY_DB.tmp" ] && [ -s "$HOURLY_KEY" ]; then
+    mv "$HOURLY_DB.tmp" "$HOURLY_DB"
+    log "Hourly backup OK: taskflow-$TIMESTAMP.db ($(du -h "$HOURLY_DB" | cut -f1), $RESULT)"
+else
+    rm -f "$HOURLY_DB.tmp" "$HOURLY_KEY"
+    log "ERROR: Hourly backup failed: could not copy snapshot or key to host"
+    exit 1
+fi
+
+# 3. Daily backup: keep one backup per day (first run of the day)
 DAILY_DB="$DAILY_DIR/taskflow-$DATE.db"
 DAILY_KEY="$DAILY_DIR/taskflow-$DATE.key"
 if [ ! -f "$DAILY_DB" ]; then
-    cp "$HOURLY_DB" "$DAILY_DB"
     cp "$HOURLY_KEY" "$DAILY_KEY"
+    cp "$HOURLY_DB" "$DAILY_DB"
     log "Daily backup OK: taskflow-$DATE.db"
 fi
 
-# Cleanup: keep only latest 48 hourly backups (48 hours = 2 days)
-cd "$HOURLY_DIR"
-ls -1t taskflow-*.db 2>/dev/null | tail -n +49 | xargs -r rm -f
-ls -1t taskflow-*.key 2>/dev/null | tail -n +49 | xargs -r rm -f
+# 4. Cleanup: 48 hourly, 7 daily, 48 inside the container
+prune_by_name "$HOURLY_DIR" 'taskflow-*.db' 48
+prune_by_name "$HOURLY_DIR" 'taskflow-*.key' 48
+prune_by_name "$DAILY_DIR" 'taskflow-*.db' 7
+prune_by_name "$DAILY_DIR" 'taskflow-*.key' 7
+docker exec "$CONTAINER_NAME" sh -c "cd $DATA_DIR/backups && ls -1 taskflow-*.db | sort -r | tail -n +49 | xargs -r rm -f" 2>/dev/null || true
 
-# Cleanup: keep only latest 7 daily backups
-cd "$DAILY_DIR"
-ls -1t taskflow-*.db 2>/dev/null | tail -n +8 | xargs -r rm -f
-ls -1t taskflow-*.key 2>/dev/null | tail -n +8 | xargs -r rm -f
-
-# Report current backup count
-HOURLY_COUNT=$(ls -1 "$HOURLY_DIR"/taskflow-*.db 2>/dev/null | wc -l)
-DAILY_COUNT=$(ls -1 "$DAILY_DIR"/taskflow-*.db 2>/dev/null | wc -l)
+HOURLY_COUNT=$(find "$HOURLY_DIR" -maxdepth 1 -name 'taskflow-*.db' | wc -l)
+DAILY_COUNT=$(find "$DAILY_DIR" -maxdepth 1 -name 'taskflow-*.db' | wc -l)
 log "Status: $HOURLY_COUNT hourly, $DAILY_COUNT daily backups"
 
-# Cleanup (added 2026-09-16): also prune the in-container copy (keep latest 48).
-# The copy above was never rotated and filled the disk on alpha after ~5 months.
-docker exec "$CONTAINER_NAME" sh -c 'cd /app/backend/data/backups 2>/dev/null && ls -1t taskflow-*.db | tail -n +49 | xargs -r rm -f' 2>/dev/null || true
-
-# Uploads backup (added 2026-09-21): once per day, tar the uploads dir (keep 7).
-# Until now only the DB + key were backed up; employee uploads had no backup at all.
+# 5. Uploads backup (added 2026-09-21): once per day, tar the uploads dir (keep 7).
 UPLOADS_TGZ="$DAILY_DIR/uploads-$DATE.tar.gz"
 if [ ! -f "$UPLOADS_TGZ" ]; then
-    if ( set -o pipefail; docker cp "$CONTAINER_NAME:/app/backend/data/uploads" - 2>/dev/null | gzip > "$UPLOADS_TGZ.tmp" ) && [ -s "$UPLOADS_TGZ.tmp" ]; then
+    if ( set -o pipefail; docker cp "$CONTAINER_NAME:$DATA_DIR/uploads" - 2>/dev/null | gzip > "$UPLOADS_TGZ.tmp" ) && [ -s "$UPLOADS_TGZ.tmp" ]; then
         mv "$UPLOADS_TGZ.tmp" "$UPLOADS_TGZ"
         log "Uploads backup OK: uploads-$DATE.tar.gz ($(du -h "$UPLOADS_TGZ" | cut -f1))"
     else
@@ -86,4 +116,4 @@ if [ ! -f "$UPLOADS_TGZ" ]; then
         log "WARN: uploads backup failed"
     fi
 fi
-cd "$DAILY_DIR" && ls -1t uploads-*.tar.gz 2>/dev/null | tail -n +8 | xargs -r rm -f
+prune_by_name "$DAILY_DIR" 'uploads-*.tar.gz' 7
