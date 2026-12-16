@@ -88,7 +88,7 @@ for (const [name, size] of [
   ['桌面 1280×800', DESKTOP],
 ] as const) {
   for (const scenario of ['hint', 'overdue'] as const) {
-    test(`U3. A2 第一屏（${name}、${scenario === 'hint' ? 'A1 提示出現' : '有沒到者與待補登橫幅'}）：名單第一列完整看得見，手機不被底部導覽遮住`, async ({
+    test(`U3. A2 第一屏（${name}、${scenario === 'hint' ? 'A1 提示出現與處理後' : '有沒到者與待補登橫幅'}）：名單第一列完整看得見，手機不被底部導覽遮住`, async ({
       newCtx,
     }) => {
       // 名單範圍鎖在這次自己建的部門（全公司名單會被累積資料左右）
@@ -117,29 +117,27 @@ for (const [name, size] of [
 
       if (scenario === 'hint') {
         await expect(page.getByTestId('att-rules-hint')).toBeVisible();
-        if (mobile) {
-          // 手機：提示加高後，第一列放不進第一屏（版面不動）。改驗：
-          // (a) 提示上的兩顆按鈕與「沒到」卡片都在底部導覽列上方，不被遮住
-          const navTop = await bottomNavTop(page);
-          expect(navTop, '找不到底部導覽列').not.toBeNull();
-          for (const id of [
-            `att-rules-hint-set-${dept.id}`,
-            `att-rules-hint-nofixed-${dept.id}`,
-            'att-count-overdue',
-          ]) {
-            const b = (await page.getByTestId(id).boundingBox())!;
-            expect(b.y + b.height, `${id} 底緣應 ≤ 底部導覽列上緣 ${navTop}`).toBeLessThanOrEqual(
-              navTop as number
-            );
-          }
-          // (b) 按「不用設時間」、重新整理、重新選該部門後，提示收掉，名單第一列完整在導覽列上方（下面沿用原算法）
-          await page.getByTestId(`att-rules-hint-nofixed-${dept.id}`).click();
-          await expect(page.getByTestId(`att-rules-hint-undo-${dept.id}`)).toBeVisible();
-          await page.reload();
-          await openDataCenter(page, mobile);
-          await page.getByTestId('att-dept-filter').selectOption(dept.id);
-          await expect(page.getByTestId('att-rules-hint')).toHaveCount(0);
+        // 提示加高後，第一列不一定放得進第一屏（桌面若同時有「補登等你確認」那一行也會超出；版面不動）。改驗：
+        // (a) 提示上的兩顆按鈕與「沒到」卡片都看得到（手機在底部導覽列上方，桌面在視窗內）
+        const hintLimit = mobile ? await bottomNavTop(page) : size.viewport.height;
+        expect(hintLimit, '找不到底部導覽列').not.toBeNull();
+        for (const id of [
+          `att-rules-hint-set-${dept.id}`,
+          `att-rules-hint-nofixed-${dept.id}`,
+          'att-count-overdue',
+        ]) {
+          const b = (await page.getByTestId(id).boundingBox())!;
+          expect(b.y + b.height, `${id} 底緣應 ≤ ${hintLimit}`).toBeLessThanOrEqual(
+            hintLimit as number
+          );
         }
+        // (b) 按「不用設時間」、重新整理、重新選該部門後，提示收掉，名單第一列完整看得見（下面沿用原算法）
+        await page.getByTestId(`att-rules-hint-nofixed-${dept.id}`).click();
+        await expect(page.getByTestId(`att-rules-hint-undo-${dept.id}`)).toBeVisible();
+        await page.reload();
+        await openDataCenter(page, mobile);
+        await page.getByTestId('att-dept-filter').selectOption(dept.id);
+        await expect(page.getByTestId('att-rules-hint')).toHaveCount(0);
       } else {
         await expect(page.getByTestId('att-fix-banner')).toBeVisible();
         await expect(page.locator('[data-testid="att-roster"] > li').first()).toHaveAttribute(

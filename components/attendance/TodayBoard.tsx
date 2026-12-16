@@ -92,9 +92,9 @@ export function TodayBoard({
   const [scrollTick, setScrollTick] = useState(0);
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
-  // 從黃色提示按「設時間」開面板時，要把焦點放在哪個部門的時間欄
   // 設定面板存檔後遞增，讓黃色提示（含復原列）重來，不留與事實不符的舊狀態
   const [hintGen, setHintGen] = useState(0);
+  // 從黃色提示按「設時間」開面板時，要把焦點放在哪個部門的時間欄
   const [rulesFocus, setRulesFocus] = useState<string | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [checkedIso, setCheckedIso] = useState<string | null>(null);
