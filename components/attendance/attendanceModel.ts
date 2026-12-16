@@ -78,6 +78,8 @@ export interface TodayResponse {
   rows: TodayRow[];
   pendingFixes: PendingFix[];
   rules: Record<string, { startTime: string; graceMinutes: number }>;
+  /** 標記為「不用設時間」的部門 id；範圍與 rules 相同。舊後端沒有這個欄位，視為空陣列 */
+  noFixedDepartments?: string[];
   /** 登入者「可確認」的待確認補登筆數與逾期（超過 3 天）筆數；不受部門篩選影響 */
   fixReview?: { pending: number; overdue: number };
   /** 本月老闆自行補登筆數；只有 BOSS、MANAGER 看得到（其他角色沒有此欄） */
@@ -145,6 +147,8 @@ export interface ShiftRule {
   graceMinutes: number;
   updatedBy?: string | null;
   updatedAt?: string | null;
+  /** 標記為「不用設時間」（startTime 是空字串） */
+  noFixedHours?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -520,41 +524,89 @@ export function minutesCellText(c: {
 // 今日總覽：未設定上班時間、分組小標、名單列資訊（UX 優化 A1、A3）
 // ---------------------------------------------------------------------------
 
+type RuleRow = { hasRule: boolean; department?: string | null };
+
 /**
- * A1：名單中 hasRule===false 的列所屬的「不重複部門數」。
- * 不能用 TodayResponse.rules 反推（rules 只含已設定的部門）。
+ * A1：待處理的部門（名單裡 hasRule===false、且沒被標記「不用設時間」），依第一次出現的順序，
+ * 帶該部門在名單裡的人數。不能用 TodayResponse.rules 反推（rules 只含已設定的部門）。
  */
-export function unsetDeptCount(rows: Array<{ hasRule: boolean; department: string }>): number {
-  const set = new Set<string>();
-  for (const r of rows) if (r.hasRule === false) set.add(r.department || '');
-  return set.size;
+export function pendingRuleDepts(
+  rows: RuleRow[],
+  noFixed: string[] = []
+): Array<{ id: string; count: number }> {
+  const skip = new Set(noFixed);
+  const order: string[] = [];
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    if (r.hasRule !== false) continue;
+    const id = r.department || '';
+    if (skip.has(id)) continue;
+    if (!counts.has(id)) order.push(id);
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  return order.map((id) => ({ id, count: counts.get(id) || 0 }));
 }
 
-/** A1：名單非空且每一列都沒設定上班時間（「沒到」「遲到」兩張卡顯示「—」） */
-export function allRulesUnset(rows: Array<{ hasRule: boolean }>): boolean {
-  return rows.length > 0 && rows.every((r) => r.hasRule === false);
+/** 已標記「不用設時間」且名單裡有人的部門（依 noFixed 的順序）與人數；給名單下方的灰色小字 */
+export function noFixedWithPeople(
+  rows: RuleRow[],
+  noFixed: string[] = []
+): Array<{ id: string; count: number }> {
+  const out: Array<{ id: string; count: number }> = [];
+  for (const id of noFixed) {
+    const count = rows.filter((r) => (r.department || '') === id).length;
+    if (count > 0) out.push({ id, count });
+  }
+  return out;
+}
+
+export type RuleScopeState = 'HAS_TIME' | 'UNSET' | 'ALL_NO_FIXED';
+
+/**
+ * 範圍內的上班時間狀態：任一列有時間＝HAS_TIME；名單空或還有待處理部門＝UNSET；
+ * 其餘（每個部門都標記了）＝ALL_NO_FIXED。計數卡、首頁小卡共用這一個判斷。
+ */
+export function ruleScopeState(rows: RuleRow[], noFixed: string[] = []): RuleScopeState {
+  if (rows.some((r) => r.hasRule === true)) return 'HAS_TIME';
+  if (rows.length === 0 || pendingRuleDepts(rows, noFixed).length > 0) return 'UNSET';
+  return 'ALL_NO_FIXED';
 }
 
 /**
  * D1：主管首頁「今日出勤」小卡。範圍內沒有任何一列設定了上班時間（hasRule===true）時，
- * 沒到／遲到不能顯示 0（會誤導成「都準時」），改顯示「尚未設定上班時間」。
+ * 沒到／遲到不能顯示 0（會誤導成「都準時」），改顯示「尚未設定上班時間」；
+ * 全部部門都標記「不用設時間」時（allNoFixed）改顯示「不判遲到與沒到」。
  */
 export function dashCardInfo(
-  rows: Array<{ hasRule: boolean }>,
-  summary: { overdue: number; late: number; missing: number }
-): { unset: boolean; overdue: number; late: number; missing: number } {
+  rows: RuleRow[],
+  summary: { overdue: number; late: number; missing: number },
+  noFixed: string[] = []
+): { unset: boolean; allNoFixed: boolean; overdue: number; late: number; missing: number } {
   const unset = !rows.some((r) => r.hasRule === true);
-  return { unset, overdue: summary.overdue, late: summary.late, missing: summary.missing };
+  const allNoFixed = ruleScopeState(rows, noFixed) === 'ALL_NO_FIXED';
+  return {
+    unset,
+    allNoFixed,
+    overdue: summary.overdue,
+    late: summary.late,
+    missing: summary.missing,
+  };
 }
 
-/** A2：「目前沒有人沒到或遲到」只在每一列都 hasRule===true 且沒到與遲到都是 0 時顯示 */
+/**
+ * A2：「目前沒有人沒到或遲到」：先去掉標記部門的列，剩下非空、每列都 hasRule===true，
+ * 且沒到與遲到都是 0 時才顯示（全部都是標記部門時不顯示）。
+ */
 export function showAllClear(
-  rows: Array<{ hasRule: boolean }>,
-  summary: { overdue: number; late: number }
+  rows: RuleRow[],
+  summary: { overdue: number; late: number },
+  noFixed: string[] = []
 ): boolean {
+  const skip = new Set(noFixed);
+  const rest = rows.filter((r) => !skip.has(r.department || ''));
   return (
-    rows.length > 0 &&
-    rows.every((r) => r.hasRule === true) &&
+    rest.length > 0 &&
+    rest.every((r) => r.hasRule === true) &&
     summary.overdue === 0 &&
     summary.late === 0
   );

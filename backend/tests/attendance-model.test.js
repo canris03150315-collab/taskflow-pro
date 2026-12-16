@@ -554,25 +554,65 @@ describe('終審修正：匯出混合日、已刪除使用者、canManage', () =
 describe('UX：A1 未設定上班時間', () => {
   const r = (department, hasRule) => ({ department, hasRule });
 
-  test('N＝hasRule===false 的列所屬「不重複部門」數；已設定的部門不算', () => {
-    expect(M.unsetDeptCount([])).toBe(0);
-    expect(M.unsetDeptCount([r('A', true), r('B', true)])).toBe(0);
-    expect(M.unsetDeptCount([r('A', false), r('A', false), r('B', false), r('C', true)])).toBe(2);
+  test('pendingRuleDepts：hasRule===false 且不在 noFixed 的部門，依第一次出現順序，帶人數', () => {
+    expect(M.pendingRuleDepts([])).toEqual([]);
+    expect(M.pendingRuleDepts([r('A', true), r('B', true)])).toEqual([]);
+    const rows = [r('B', false), r('A', true), r('B', false), r('C', false), r('B', false)];
+    expect(M.pendingRuleDepts(rows)).toEqual([
+      { id: 'B', count: 3 },
+      { id: 'C', count: 1 },
+    ]);
+    // 省略 noFixed 與傳空陣列相同
+    expect(M.pendingRuleDepts(rows, [])).toEqual(M.pendingRuleDepts(rows));
+    // 標記部門不算待處理
+    expect(M.pendingRuleDepts(rows, ['B'])).toEqual([{ id: 'C', count: 1 }]);
+    expect(M.pendingRuleDepts(rows, ['B', 'C'])).toEqual([]);
   });
 
-  test('全部沒設定＝名單非空且每列都 hasRule===false', () => {
-    expect(M.allRulesUnset([])).toBe(false);
-    expect(M.allRulesUnset([r('A', false), r('B', false)])).toBe(true);
-    expect(M.allRulesUnset([r('A', false), r('B', true)])).toBe(false);
+  test('noFixedWithPeople：只列名單裡有人的標記部門，依 noFixed 順序，帶人數', () => {
+    expect(M.noFixedWithPeople([])).toEqual([]);
+    expect(M.noFixedWithPeople([r('A', false)], [])).toEqual([]);
+    const rows = [r('B', false), r('A', false), r('B', false), r('C', true)];
+    expect(M.noFixedWithPeople(rows, ['A', 'B', 'Z'])).toEqual([
+      { id: 'A', count: 1 },
+      { id: 'B', count: 2 },
+    ]); // Z 沒有人，不列
+    expect(M.noFixedWithPeople(rows)).toEqual([]);
+    expect(M.noFixedWithPeople([], ['A'])).toEqual([]);
   });
 
-  test('「目前沒有人沒到或遲到」只在每列都有設定、且沒到與遲到都是 0 時才顯示', () => {
+  test('ruleScopeState：有時間／未設定／全部標記', () => {
+    // 單一
+    expect(M.ruleScopeState([r('A', true)])).toBe('HAS_TIME');
+    expect(M.ruleScopeState([r('A', false)])).toBe('UNSET');
+    expect(M.ruleScopeState([r('A', false)], ['A'])).toBe('ALL_NO_FIXED');
+    // 空名單一律 UNSET（即使有標記）
+    expect(M.ruleScopeState([])).toBe('UNSET');
+    expect(M.ruleScopeState([], ['A'])).toBe('UNSET');
+    // 混合
+    expect(M.ruleScopeState([r('A', true), r('B', false)], ['B'])).toBe('HAS_TIME');
+    expect(M.ruleScopeState([r('A', true), r('B', false)])).toBe('HAS_TIME');
+    expect(M.ruleScopeState([r('A', false), r('B', false)], ['A'])).toBe('UNSET'); // A 標記＋B 沒設
+    expect(M.ruleScopeState([r('A', false), r('B', false)], ['A', 'B'])).toBe('ALL_NO_FIXED');
+  });
+
+  test('「目前沒有人沒到或遲到」：標記部門不列入條件；其餘每列都有時間且為 0 才顯示', () => {
     const zero = { overdue: 0, late: 0 };
     expect(M.showAllClear([r('A', true), r('B', true)], zero)).toBe(true);
     expect(M.showAllClear([r('A', true), r('B', false)], zero)).toBe(false); // 有部門沒設定
     expect(M.showAllClear([r('A', true)], { overdue: 1, late: 0 })).toBe(false);
     expect(M.showAllClear([r('A', true)], { overdue: 0, late: 2 })).toBe(false);
     expect(M.showAllClear([], zero)).toBe(false);
+    // A 有時間全準時＋B 標記 → true
+    expect(M.showAllClear([r('A', true), r('B', false)], zero, ['B'])).toBe(true);
+    // 全部標記 → false（沒有可判斷的部門）
+    expect(M.showAllClear([r('B', false)], zero, ['B'])).toBe(false);
+    // 標記＋沒設的部門 → false
+    expect(M.showAllClear([r('A', true), r('B', false), r('C', false)], zero, ['B'])).toBe(false);
+    // 有人遲到仍 false
+    expect(M.showAllClear([r('A', true), r('B', false)], { overdue: 0, late: 1 }, ['B'])).toBe(
+      false
+    );
   });
 });
 
@@ -884,9 +924,35 @@ describe('UX：D1 首頁今日出勤小卡', () => {
     expect(M.dashCardInfo([{ hasRule: false }, { hasRule: false }], S).unset).toBe(true);
     expect(M.dashCardInfo([], S).unset).toBe(true);
   });
+  test('標記部門：全部標記＝allNoFixed；unset 意義不變；空名單 allNoFixed 為 false', () => {
+    const nf = M.dashCardInfo([{ department: 'A', hasRule: false }], S, ['A']);
+    expect(nf).toEqual({ unset: true, allNoFixed: true, overdue: 2, late: 1, missing: 3 });
+    expect(
+      M.dashCardInfo(
+        [
+          { department: 'A', hasRule: false },
+          { department: 'B', hasRule: false },
+        ],
+        S,
+        ['A']
+      ).allNoFixed
+    ).toBe(false);
+    expect(
+      M.dashCardInfo(
+        [
+          { department: 'A', hasRule: true },
+          { department: 'B', hasRule: false },
+        ],
+        S,
+        ['B']
+      ).allNoFixed
+    ).toBe(false);
+    expect(M.dashCardInfo([], S, ['A']).allNoFixed).toBe(false);
+    expect(M.dashCardInfo([], S).allNoFixed).toBe(false);
+  });
   test('只要有一列設定了就不算未設定，數字照後端', () => {
     const i = M.dashCardInfo([{ hasRule: false }, { hasRule: true }], S);
-    expect(i).toEqual({ unset: false, overdue: 2, late: 1, missing: 3 });
+    expect(i).toEqual({ unset: false, allNoFixed: false, overdue: 2, late: 1, missing: 3 });
   });
 });
 

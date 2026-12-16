@@ -22,7 +22,6 @@ import {
   RosterGroup,
   TodayResponse,
   TodayRow,
-  allRulesUnset,
   countValue,
   dueInfoText,
   fmtDayLabel,
@@ -34,10 +33,11 @@ import {
   rosterGroup,
   rowStatus,
   showAllClear,
+  ruleScopeState,
+  pendingRuleDepts,
   sortRoster,
   canManageRow,
   displayName,
-  unsetDeptCount,
   AUTO_REFRESH_MS,
   autoRefreshDecision,
   AUTO_REFRESH_QUIET_MS,
@@ -376,9 +376,11 @@ export function TodayBoard({
 
   const fixes = data.pendingFixes;
   const visibleFixes = bannerAll ? fixes : fixes.slice(0, BANNER_PREVIEW);
-  const unsetN = unsetDeptCount(data.rows);
-  const unsetAll = allRulesUnset(data.rows);
-  const clearMsg = showAllClear(data.rows, data.summary);
+  const noFixed = data.noFixedDepartments ?? [];
+  const unsetN = pendingRuleDepts(data.rows, noFixed).length;
+  // 空名單仍顯示數字 0，所以要 rows.length > 0；沒有任何部門有時間（含全部標記）時沒到、遲到顯示「—」
+  const unsetAll = data.rows.length > 0 && ruleScopeState(data.rows, noFixed) !== 'HAS_TIME';
+  const clearMsg = showAllClear(data.rows, data.summary, noFixed);
 
   const openBannerFromCard = () => {
     setBannerOpen(true);

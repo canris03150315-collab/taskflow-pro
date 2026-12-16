@@ -802,14 +802,32 @@ const RealApi = {
         body
       );
     },
-    getShiftRules: async (): Promise<ShiftRule[]> => {
-      const res = await request<{ rules: ShiftRule[] }>('GET', '/attendance/shift-rules');
-      return res.rules || [];
+    /** 各部門上班時間；noFixedDepartments 是標記為「不用設時間」的部門（缺欄位補空陣列） */
+    getShiftRules: async (): Promise<{ rules: ShiftRule[]; noFixedDepartments: string[] }> => {
+      const res = await request<{ rules: ShiftRule[]; noFixedDepartments?: string[] }>(
+        'GET',
+        '/attendance/shift-rules'
+      );
+      return { rules: res.rules || [], noFixedDepartments: res.noFixedDepartments || [] };
     },
     /** startTime=null 代表取消該部門設定 */
     setShiftRule: async (
       departmentId: string,
       body: { startTime: string | null; graceMinutes?: number }
+    ): Promise<any> => {
+      return request<{ success: boolean; rule: ShiftRule | null }>(
+        'PUT',
+        `/attendance/shift-rules/${encodeURIComponent(departmentId)}`,
+        body
+      );
+    },
+    /**
+     * 標記或復原「不用設時間」。replaceTime:true 才能蓋掉已有的時間（面板明知有時間才帶）；
+     * 該部門剛被別人設了時間時後端回 409，錯誤的 status 是 409。
+     */
+    setNoFixedHours: async (
+      departmentId: string,
+      body: { noFixedHours: boolean; replaceTime?: true }
     ): Promise<any> => {
       return request<{ success: boolean; rule: ShiftRule | null }>(
         'PUT',
