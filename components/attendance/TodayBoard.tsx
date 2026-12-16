@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -93,6 +93,8 @@ export function TodayBoard({
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   // 從黃色提示按「設時間」開面板時，要把焦點放在哪個部門的時間欄
+  // 設定面板存檔後遞增，讓黃色提示（含復原列）重來，不留與事實不符的舊狀態
+  const [hintGen, setHintGen] = useState(0);
   const [rulesFocus, setRulesFocus] = useState<string | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [checkedIso, setCheckedIso] = useState<string | null>(null);
@@ -471,7 +473,7 @@ export function TodayBoard({
 
       {/* A1：有部門沒設定上班時間，要講明白（這些部門不會判沒到與遲到）；可直接標記「不用設時間」 */}
       {canSetRules && (
-        <div key={filterDept} className="contents">
+        <Fragment key={`${filterDept}:${hintGen}`}>
           <RulesHint
             pending={pendingDepts}
             getDeptName={getDeptName}
@@ -481,7 +483,7 @@ export function TodayBoard({
             }}
             onChanged={() => void load(true)}
           />
-        </div>
+        </Fragment>
       )}
 
       {/* 計數卡 */}
@@ -757,7 +759,10 @@ export function TodayBoard({
         <ShiftRulesSheet
           departments={departments}
           onClose={() => setRulesOpen(false)}
-          onSaved={() => void load(true)}
+          onSaved={() => {
+            setHintGen((n) => n + 1);
+            void load(true);
+          }}
           focusDeptId={rulesFocus}
         />
       )}

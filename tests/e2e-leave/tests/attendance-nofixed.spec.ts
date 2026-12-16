@@ -24,18 +24,6 @@ const MOBILE = { viewport: { width: 360, height: 740 }, isMobile: true, hasTouch
 const DESKTOP = { viewport: { width: 1280, height: 800 } } as const;
 // 後端拒絕（409、500）時瀏覽器與前端都會在 console 留一行，屬預期
 const EXPECTED_ERR = /status of (409|500)|Request failed/;
-// 測試資料庫累積了數千個部門，設定面板一次畫出全部列，每次操作都慢：面板測試放寬逾時
-const PANEL_MS = 240_000;
-/**
- * 設定面板一次畫出全部部門（資料庫有數千個），Playwright 的 locator 每次查詢要數十秒；
- * 面板裡「等某段文字出現」改用頁面內的 waitForFunction 直接查 DOM。
- */
-const domHasText = (page: Page, testId: string, text: string) =>
-  page.waitForFunction(
-    ([id, t]) => (document.querySelector(`[data-testid="${id}"]`)?.textContent || '').includes(t),
-    [testId, text],
-    { timeout: 180_000 }
-  );
 const FAST = () => {
   (window as any).__attRefreshMs = 1000;
   (window as any).__attQuietMs = 1000;
@@ -121,6 +109,88 @@ for (const [name, size] of [
   });
 }
 
+for (const [name, size] of [
+  ['手機 360', MOBILE],
+  ['桌面 1280', DESKTOP],
+] as const) {
+  test(`N16. ${name}：提示與復原列和上方「上班時間」按鈕之間有間距；沒有內容時不多出空白`, async ({
+    newCtx,
+  }) => {
+    const { dept, mgr } = await world();
+    const timed = await createDept();
+    await createUser({ role: 'EMPLOYEE', department: timed.id, label: '有時間' });
+    await setShiftRuleApi(timed.id, '23:59', 0);
+    const { page } = await newCtx(size);
+    await openBoard(page, mgr, dept.id, size === MOBILE);
+    const btnBottom = async () => {
+      const b = (await page.getByTestId('att-shift-btn').boundingBox())!;
+      return b.y + b.height;
+    };
+    const topOf = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
+
+    // 待處理提示（黃底）
+    await expect(page.getByTestId('att-rules-hint')).toBeVisible();
+    expect(await topOf('att-rules-hint')).toBeGreaterThanOrEqual((await btnBottom()) + 8);
+
+    // 標記後的復原列（綠底，列的外框是最近的 ul）
+    await noFixedBtn(page, dept.id).click();
+    await expect(undoBtn(page, dept.id)).toBeVisible();
+    const greenTop = await row(page, dept.id).evaluate(
+      (el) => el.closest('ul')!.getBoundingClientRect().y
+    );
+    expect(greenTop).toBeGreaterThanOrEqual((await btnBottom()) + 8);
+
+    // 沒有任何內容（部門有時間、沒有提示也沒有復原列）：計數卡和按鈕之間只剩一般間距，沒有多出空白
+    await page.getByTestId('att-dept-filter').selectOption(timed.id);
+    await expect(page.getByTestId('att-count-overdue-value')).toHaveText('0');
+    await expect(page.getByTestId('att-rules-hint')).toHaveCount(0);
+    const gap = (await topOf('att-count-overdue')) - (await btnBottom());
+    expect(gap, '空內容時按鈕與計數卡的間距').toBeLessThanOrEqual(16);
+  });
+}
+
+test('N17. 提示標記後，在面板替該部門填 09:00 並儲存：復原列消失、沒有待處理列', async ({
+  page,
+}) => {
+  const { dept, mgr } = await world();
+  await openBoard(page, mgr, dept.id);
+  await noFixedBtn(page, dept.id).click();
+  await expect(undoBtn(page, dept.id)).toBeVisible();
+
+  await page.getByTestId('att-shift-btn').click();
+  await expect(page.getByTestId(`att-shift-nofixed-${dept.id}`)).toBeChecked();
+  await page.getByTestId(`att-shift-nofixed-${dept.id}`).uncheck();
+  await page.getByTestId(`att-shift-start-${dept.id}`).fill('09:00');
+  await page.getByTestId('att-shift-save').click();
+  await expect(page.getByTestId('att-shift-sheet')).toHaveCount(0);
+
+  await expect(undoBtn(page, dept.id)).toHaveCount(0);
+  await expect(row(page, dept.id)).toHaveCount(0);
+  await expect(page.getByTestId('att-rules-hint')).toHaveCount(0);
+  const after = await shiftRulesApi();
+  expect(after.rules.find((r) => r.departmentId === dept.id)?.startTime).toBe('09:00');
+});
+
+test('N18. 提示標記後，在面板取消勾選並儲存：復原列消失、回到兩顆按鈕的待處理列', async ({
+  page,
+}) => {
+  const { dept, mgr } = await world();
+  await openBoard(page, mgr, dept.id);
+  await noFixedBtn(page, dept.id).click();
+  await expect(undoBtn(page, dept.id)).toBeVisible();
+
+  await page.getByTestId('att-shift-btn').click();
+  await page.getByTestId(`att-shift-nofixed-${dept.id}`).uncheck();
+  await page.getByTestId('att-shift-save').click();
+  await expect(page.getByTestId('att-shift-sheet')).toHaveCount(0);
+
+  await expect(undoBtn(page, dept.id)).toHaveCount(0);
+  await expect(row(page, dept.id)).toContainText(dept.name);
+  await expect(setBtn(page, dept.id)).toBeEnabled();
+  await expect(noFixedBtn(page, dept.id)).toBeEnabled();
+  expect((await shiftRulesApi()).noFixedDepartments).not.toContain(dept.id);
+});
+
 test('N2. 自動更新後復原列還在', async ({ page }) => {
   await page.addInitScript(FAST);
   const { dept, mgr, e1 } = await world();
@@ -176,7 +246,6 @@ test('N5. 面板開啟後 API 設 14:00，再勾選存檔：出現錯誤，資�
   page,
   guard,
 }) => {
-  test.setTimeout(PANEL_MS);
   guard.expectError(EXPECTED_ERR);
   const { dept, mgr } = await world();
   await openBoard(page, mgr, dept.id);
@@ -186,25 +255,23 @@ test('N5. 面板開啟後 API 設 14:00，再勾選存檔：出現錯誤，資�
   await setShiftRuleApi(dept.id, '14:00', 0);
 
   await page.getByTestId('att-shift-save').click();
-  await domHasText(page, `att-shift-error-${dept.id}`, '已設定為 14:00');
-  expect(await page.getByTestId('att-shift-sheet').count()).toBe(1); // 面板仍開著
+  await expect(page.getByTestId(`att-shift-error-${dept.id}`)).toContainText('已設定為 14:00');
+  await expect(page.getByTestId('att-shift-sheet')).toBeVisible();
   const after = await shiftRulesApi();
   expect(after.rules.find((r) => r.departmentId === dept.id)?.startTime).toBe('14:00');
   expect(after.noFixedDepartments).not.toContain(dept.id);
 });
 
 test('N6. 設時間：面板打開且焦點在該部門時間欄', async ({ page }) => {
-  test.setTimeout(PANEL_MS);
   const { dept, mgr } = await world();
   await openBoard(page, mgr, dept.id);
   await setBtn(page, dept.id).click();
   await expect(page.getByTestId('att-shift-sheet')).toBeVisible();
-  await expect(page.getByTestId(`att-shift-start-${dept.id}`)).toBeFocused({ timeout: 30_000 });
+  await expect(page.getByTestId(`att-shift-start-${dept.id}`)).toBeFocused();
   await expect(page.getByTestId(`att-shift-start-${dept.id}`)).toBeInViewport();
 });
 
 test('N7. 面板勾已有時間的部門：出現會清除的提醒，存檔後是標記', async ({ page }) => {
-  test.setTimeout(PANEL_MS);
   const { dept, mgr } = await world();
   await setShiftRuleApi(dept.id, '14:00', 5);
   await openBoard(page, mgr, dept.id);
@@ -229,7 +296,6 @@ test('N7. 面板勾已有時間的部門：出現會清除的提醒，存檔後�
 test('N8. 面板：標記的部門取消勾選、不填時間就存檔 → 回到沒設；勾了又取消 → 沒有任何變更', async ({
   page,
 }) => {
-  test.setTimeout(PANEL_MS);
   const { dept, mgr } = await world();
   expect((await setNoFixedApi(dept.id, { noFixedHours: true })).status).toBe(200);
   await openBoard(page, mgr, dept.id);
@@ -312,13 +378,12 @@ test('N12. 面板兩個部門一成一敗：成功的已存、失敗的那列有
   page,
   guard,
 }) => {
-  test.setTimeout(PANEL_MS);
   guard.expectError(EXPECTED_ERR);
   const a = await world('甲');
   const b = await createDept();
   await openBoard(page, a.mgr, a.dept.id);
   await setBtn(page, a.dept.id).click(); // focusDeptId＝a 的時間欄
-  await expect(page.getByTestId(`att-shift-start-${a.dept.id}`)).toBeFocused({ timeout: 30_000 });
+  await expect(page.getByTestId(`att-shift-start-${a.dept.id}`)).toBeFocused();
   await page.getByTestId(`att-shift-nofixed-${a.dept.id}`).check();
   await page.getByTestId(`att-shift-nofixed-${b.id}`).check();
   await page.route(`**/api/attendance/shift-rules/${b.id}`, (route) =>
@@ -331,24 +396,15 @@ test('N12. 面板兩個部門一成一敗：成功的已存、失敗的那列有
       : route.continue()
   );
   await page.getByTestId('att-shift-save').click();
-  await domHasText(page, `att-shift-error-${b.id}`, '儲存上班時間設定失敗');
-  expect(await page.getByTestId('att-shift-sheet').count()).toBe(1); // 面板仍開著
+  await expect(page.getByTestId(`att-shift-error-${b.id}`)).toContainText('儲存上班時間設定失敗');
+  await expect(page.getByTestId('att-shift-sheet')).toBeVisible();
   const after = await shiftRulesApi();
   expect(after.noFixedDepartments).toContain(a.dept.id);
   expect(after.noFixedDepartments).not.toContain(b.id);
   // 重載後 a 已標記（勾選框是勾的），焦點沒有被搶回 a 的勾選框或時間欄
-  await page.waitForFunction(
-    (id) =>
-      (document.querySelector(`[data-testid="att-shift-nofixed-${id}"]`) as HTMLInputElement | null)
-        ?.checked === true,
-    a.dept.id,
-    { timeout: 180_000 }
-  );
-  const active = await page.evaluate(
-    () => document.activeElement?.getAttribute('data-testid') || ''
-  );
-  expect(active).not.toBe(`att-shift-nofixed-${a.dept.id}`);
-  expect(active).not.toBe(`att-shift-start-${a.dept.id}`);
+  await expect(page.getByTestId(`att-shift-nofixed-${a.dept.id}`)).toBeChecked();
+  await expect(page.getByTestId(`att-shift-nofixed-${a.dept.id}`)).not.toBeFocused();
+  await expect(page.getByTestId(`att-shift-start-${a.dept.id}`)).not.toBeFocused();
 });
 
 test('N13. 切換部門篩選後復原列清空', async ({ page }) => {

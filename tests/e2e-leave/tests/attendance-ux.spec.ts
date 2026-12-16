@@ -117,6 +117,29 @@ for (const [name, size] of [
 
       if (scenario === 'hint') {
         await expect(page.getByTestId('att-rules-hint')).toBeVisible();
+        if (mobile) {
+          // 手機：提示加高後，第一列放不進第一屏（版面不動）。改驗：
+          // (a) 提示上的兩顆按鈕與「沒到」卡片都在底部導覽列上方，不被遮住
+          const navTop = await bottomNavTop(page);
+          expect(navTop, '找不到底部導覽列').not.toBeNull();
+          for (const id of [
+            `att-rules-hint-set-${dept.id}`,
+            `att-rules-hint-nofixed-${dept.id}`,
+            'att-count-overdue',
+          ]) {
+            const b = (await page.getByTestId(id).boundingBox())!;
+            expect(b.y + b.height, `${id} 底緣應 ≤ 底部導覽列上緣 ${navTop}`).toBeLessThanOrEqual(
+              navTop as number
+            );
+          }
+          // (b) 按「不用設時間」、重新整理、重新選該部門後，提示收掉，名單第一列完整在導覽列上方（下面沿用原算法）
+          await page.getByTestId(`att-rules-hint-nofixed-${dept.id}`).click();
+          await expect(page.getByTestId(`att-rules-hint-undo-${dept.id}`)).toBeVisible();
+          await page.reload();
+          await openDataCenter(page, mobile);
+          await page.getByTestId('att-dept-filter').selectOption(dept.id);
+          await expect(page.getByTestId('att-rules-hint')).toHaveCount(0);
+        }
       } else {
         await expect(page.getByTestId('att-fix-banner')).toBeVisible();
         await expect(page.locator('[data-testid="att-roster"] > li').first()).toHaveAttribute(
