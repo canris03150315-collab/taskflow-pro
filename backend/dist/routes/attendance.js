@@ -490,6 +490,9 @@ router.get('/today', authenticateToken, (req, res) => {
       if (dept === null || r.departmentId === dept) rules[r.departmentId] = { startTime: r.startTime, graceMinutes: r.graceMinutes };
     }
 
+    // 標記「不用設時間」的部門，範圍與 rules 相同（dept === null 不限；'' 為 []）
+    const noFixedDepartments = dept === null ? attendanceStore.getNoFixedDepts(raw) : attendanceStore.getNoFixedDepts(raw, dept);
+
     const roster = calc.buildRoster({ users: rosterUsers, records, leaves, schedules, rules, nowMs });
     const deptOf = new Map(rosterUsers.map((u) => [u.id, u.department || '']));
     // canManage：目前登入者能不能補登／處理這個人的紀錄（規則與 checkManagePermission 一致），前端據此顯示按鈕
@@ -559,6 +562,7 @@ router.get('/today', authenticateToken, (req, res) => {
           : {}),
       })),
       rules,
+      noFixedDepartments,
       fixReview,
       ...(bossSelfCount !== null ? { bossSelfCount } : {}),
       ...(absentDays !== null ? { absentDays } : {}),
@@ -723,12 +727,15 @@ router.get('/shift-rules', authenticateToken, (req, res) => {
       return res.status(403).json({ success: false, error: '權限不足' });
     }
     let rules;
+    let noFixedDepartments;
     if (currentUser.role === 'SUPERVISOR') {
       rules = currentUser.department ? attendanceStore.getShiftRules(req.db, currentUser.department) : [];
+      noFixedDepartments = currentUser.department ? attendanceStore.getNoFixedDepts(req.db, currentUser.department) : [];
     } else {
       rules = attendanceStore.getShiftRules(req.db);
+      noFixedDepartments = attendanceStore.getNoFixedDepts(req.db);
     }
-    res.json({ success: true, rules });
+    res.json({ success: true, rules, noFixedDepartments });
   } catch (error) {
     console.error('[Attendance] shift-rules read error:', error.message);
     res.status(500).json({ success: false, error: '取得上班時間設定失敗' });
@@ -743,7 +750,33 @@ router.put('/shift-rules/:departmentId', authenticateToken, (req, res) => {
       return res.status(403).json({ success: false, error: '只有老闆或經理可以設定上班時間' });
     }
     const { departmentId } = req.params;
-    const { startTime, graceMinutes } = req.body || {};
+    const body = req.body || {};
+    const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+    // 有 noFixedHours 或 replaceTime 任一鍵＝新路徑（標記／復原）；其餘走原本的時間設定，行為不變
+    if (has('noFixedHours') || has('replaceTime')) {
+      if (has('startTime') || has('graceMinutes')) {
+        return res.status(400).json({ success: false, error: 'noFixedHours 不能與 startTime、graceMinutes 同時送出' });
+      }
+      const r = attendanceStore.setNoFixedHours(req.db, {
+        departmentId,
+        noFixedHours: body.noFixedHours,
+        replaceTime: has('replaceTime') ? body.replaceTime : undefined,
+        actor: currentUser,
+      });
+      if (!r.ok) {
+        return res.status(r.status).json({ success: false, error: r.error, ...(r.rule !== undefined ? { rule: r.rule } : {}) });
+      }
+      // 沒有實際變更（重複標記、復原不存在的）不寫稽核
+      if (r.changed) {
+        attendanceStore.audit(req.db, currentUser, 'ATTENDANCE_RULE_SET', {
+          departmentId,
+          before: r.before,
+          after: r.after,
+        });
+      }
+      return res.json({ success: true, rule: r.after });
+    }
+    const { startTime, graceMinutes } = body;
     const result = attendanceStore.setShiftRule(req.db, { departmentId, startTime, graceMinutes, actor: currentUser });
     if (!result.ok) {
       return res.status(400).json({ success: false, error: result.error });

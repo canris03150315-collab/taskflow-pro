@@ -59,9 +59,13 @@ const toRule = (row) =>
     graceMinutes: row.grace_minutes,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
+    // 「不用設時間」標記：start_time 嚴格等於空字串（grace_minutes 固定 0）
+    noFixedHours: row.start_time === '',
   };
 
 // 讀全部規則（可限定某部門）。表不存在視為「沒有規則」（migration 失敗時也不影響打卡）。
+// 只回時間格式正確的列：標記列（start_time=''）與手改資料庫造成的壞字串都當作沒設，
+// 所以今日名單、月報、整天沒打卡三個用途不用改，結果與「沒設」相同。
 function getShiftRules(db, departmentId) {
   const raw = getRawDb(db);
   try {
@@ -69,7 +73,26 @@ function getShiftRules(db, departmentId) {
       departmentId === undefined
         ? raw.prepare(`SELECT * FROM ${SHIFT_RULES_TABLE} ORDER BY department_id`).all()
         : raw.prepare(`SELECT * FROM ${SHIFT_RULES_TABLE} WHERE department_id = ?`).all(departmentId);
-    return rows.map(toRule);
+    return rows.filter((row) => parseHm(row.start_time) !== null).map(toRule);
+  } catch (err) {
+    if (/no such table/i.test(err && err.message)) return [];
+    throw err;
+  }
+}
+
+// 讀「不用設時間」的部門 id（依 id 排序）。不傳 departmentId＝不限部門；傳空字串＝回 []。
+// 表不存在回 []，其他錯誤照拋。
+function getNoFixedDepts(db, departmentId) {
+  const raw = getRawDb(db);
+  if (departmentId !== undefined && (typeof departmentId !== 'string' || departmentId === '')) return [];
+  try {
+    const rows =
+      departmentId === undefined
+        ? raw.prepare(`SELECT department_id FROM ${SHIFT_RULES_TABLE} WHERE start_time = '' ORDER BY department_id`).all()
+        : raw
+            .prepare(`SELECT department_id FROM ${SHIFT_RULES_TABLE} WHERE start_time = '' AND department_id = ? ORDER BY department_id`)
+            .all(departmentId);
+    return rows.map((r) => r.department_id);
   } catch (err) {
     if (/no such table/i.test(err && err.message)) return [];
     throw err;
@@ -110,6 +133,66 @@ function setShiftRule(db, { departmentId, startTime, graceMinutes, actor }) {
     .run(departmentId, startTime.trim(), grace, (actor && actor.id) || null, new Date().toISOString());
   const after = toRule(raw.prepare(`SELECT * FROM ${SHIFT_RULES_TABLE} WHERE department_id = ?`).get(departmentId));
   return { ok: true, before, after };
+}
+
+// 標記或復原某部門的「不用設時間」。讀取、檢查、寫入在同一個 immediate 交易內，
+// 所以舊畫面不會蓋掉別人剛設的時間。稽核由呼叫端在交易外寫（changed:true 才寫）。
+// 成功回 { ok:true, changed, before, after }；失敗回 { ok:false, status:400|409, error, rule? }。
+function setNoFixedHours(db, { departmentId, noFixedHours, replaceTime, actor }) {
+  if (typeof departmentId !== 'string' || !departmentId.trim() || departmentId.length > 100) {
+    return { ok: false, status: 400, error: '部門不正確' };
+  }
+  if (typeof noFixedHours !== 'boolean') {
+    return { ok: false, status: 400, error: 'noFixedHours 必須是布林值' };
+  }
+  // replaceTime 只要出現就必須是 true，且必須搭配 noFixedHours: true
+  if (replaceTime !== undefined && (replaceTime !== true || noFixedHours !== true)) {
+    return { ok: false, status: 400, error: 'replaceTime 只能搭配 noFixedHours: true 且值為 true' };
+  }
+  const raw = getRawDb(db);
+  ensureShiftRulesTable(raw);
+  const actorId = (actor && actor.id) || null;
+
+  const run = raw.transaction(() => {
+    const row = raw.prepare(`SELECT * FROM ${SHIFT_RULES_TABLE} WHERE department_id = ?`).get(departmentId);
+    const before = toRule(row) || null;
+    const kind = !row ? 'NONE' : row.start_time === '' ? 'FLAG' : parseHm(row.start_time) !== null ? 'TIME' : 'BAD';
+    const conflict = () => ({
+      ok: false,
+      status: 409,
+      error: `這個部門剛才已設定為 ${row.start_time}`,
+      rule: before,
+    });
+    const writeFlag = () => {
+      raw
+        .prepare(
+          `INSERT INTO ${SHIFT_RULES_TABLE} (department_id, start_time, grace_minutes, updated_by, updated_at)
+           VALUES (?, '', 0, ?, ?)
+           ON CONFLICT(department_id) DO UPDATE SET
+             start_time = '',
+             grace_minutes = 0,
+             updated_by = excluded.updated_by,
+             updated_at = excluded.updated_at`
+        )
+        .run(departmentId, actorId, new Date().toISOString());
+      const after = toRule(raw.prepare(`SELECT * FROM ${SHIFT_RULES_TABLE} WHERE department_id = ?`).get(departmentId));
+      return { ok: true, changed: true, before, after };
+    };
+
+    if (noFixedHours) {
+      if (kind === 'FLAG') return { ok: true, changed: false, before, after: before };
+      if (kind === 'TIME' && replaceTime !== true) return conflict();
+      return writeFlag(); // NONE、BAD，或 TIME＋replaceTime
+    }
+    // 復原
+    if (kind === 'TIME') return conflict();
+    if (kind === 'FLAG') {
+      raw.prepare(`DELETE FROM ${SHIFT_RULES_TABLE} WHERE department_id = ?`).run(departmentId);
+      return { ok: true, changed: true, before, after: null };
+    }
+    return { ok: true, changed: false, before, after: before }; // NONE、BAD：成功、不寫
+  });
+  return run.immediate();
 }
 
 // ---------------------------------------------------------------------------
@@ -435,7 +518,9 @@ module.exports = {
   ensureShiftRulesTable,
   audit,
   getShiftRules,
+  getNoFixedDepts,
   setShiftRule,
+  setNoFixedHours,
   MAX_SHIFT_MINUTES,
   snapshot,
   formatRecord,

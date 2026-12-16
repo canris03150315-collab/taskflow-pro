@@ -578,3 +578,28 @@ describe('預覽腳本', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+describe('不用設時間（標記列 start_time=空字串）與沒設一致', () => {
+  test('整天沒打卡清單：標記 B 與刪掉 B 的規則，結果以 toEqual 相同', async () => {
+    raw.prepare("DELETE FROM attendance_shift_rules WHERE department_id = 'B'").run();
+    const unset = {
+      all: absentStore.listAbsentDays(t.db, { nowMs: NOW }),
+      b: listFor(U.empB),
+      a: listFor(U.empA),
+    };
+    raw
+      .prepare(
+        "INSERT INTO attendance_shift_rules (department_id, start_time, grace_minutes) VALUES ('B', '', 0)"
+      )
+      .run();
+    const marked = {
+      all: absentStore.listAbsentDays(t.db, { nowMs: NOW }),
+      b: listFor(U.empB),
+      a: listFor(U.empA),
+    };
+    expect(marked).toEqual(unset);
+    // 不是兩邊同為空的假通過：A 部門仍有規則，empA 整天沒打卡要列出
+    expect(marked.a.length).toBeGreaterThan(0);
+  });
+});

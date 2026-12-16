@@ -5,6 +5,7 @@
  */
 const { createTestApp, addDays, taipeiToday } = require('./helpers/testApp');
 const { attendanceRoutes } = require('../dist/routes/attendance');
+const schema = require('../dist/utils/attendance-schema');
 
 let t;
 let U;
@@ -124,6 +125,7 @@ describe('GET /today 內容', () => {
       'bossSelfCount',
       'date',
       'fixReview',
+      'noFixedDepartments',
       'nowIso',
       'pendingFixes',
       'rows',
@@ -458,5 +460,101 @@ describe('已刪除使用者與 canManage', () => {
     const rs = ts.rows.find((x) => x.userId === U.supA.id);
     expect(rs.canManage).toBe(false);
     expect(ts.rows.find((x) => x.userId === U.a1.id).canManage).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 不用設時間：標記列（start_time=''）
+// ---------------------------------------------------------------------------
+describe('GET /today、/days 與不用設時間', () => {
+  const rawDb = () => t.db.db;
+  const ensureTable = () => rawDb().exec(schema.CREATE_SHIFT_RULES_SQL);
+  const insertRule = (dept, startTime, grace = 0) => {
+    ensureTable();
+    rawDb()
+      .prepare(
+        'INSERT INTO attendance_shift_rules (department_id, start_time, grace_minutes) VALUES (?, ?, ?)'
+      )
+      .run(dept, startTime, grace);
+  };
+  const clearRule = (dept) => {
+    ensureTable();
+    rawDb().prepare('DELETE FROM attendance_shift_rules WHERE department_id = ?').run(dept);
+  };
+  const mark = (dept) =>
+    t.api('PUT', `/api/attendance/shift-rules/${dept}`, U.boss.token, { noFixedHours: true });
+
+  test('範圍：BOSS 不帶部門含全部標記；?department=A 只有 A；SUPERVISOR 只有自己；沒有部門的 SUPERVISOR 得 []', async () => {
+    expect((await mark('A')).status).toBe(200);
+    expect((await mark('B')).status).toBe(200);
+    insertRule('C', '09:00');
+    expect((await today(U.boss)).body.noFixedDepartments).toEqual(['A', 'B']);
+    expect((await today(U.mgr)).body.noFixedDepartments).toEqual(['A', 'B']);
+    expect((await today(U.boss, '?department=A')).body.noFixedDepartments).toEqual(['A']);
+    expect((await today(U.boss, '?department=C')).body.noFixedDepartments).toEqual([]);
+    expect((await today(U.supA)).body.noFixedDepartments).toEqual(['A']);
+    expect((await today(U.supA, '?department=B')).body.noFixedDepartments).toEqual(['A']);
+    expect((await today(U.supB)).body.noFixedDepartments).toEqual(['B']);
+    const none = await today(U.supNone);
+    expect(none.status).toBe(200);
+    expect(none.body.noFixedDepartments).toEqual([]);
+  });
+
+  test('沒有規則表時 noFixedDepartments 是 []', async () => {
+    const r = await today(U.boss);
+    expect(r.status).toBe(200);
+    expect(r.body.noFixedDepartments).toEqual([]);
+  });
+
+  test('標記與沒設結果相同：/today（去掉 nowIso、noFixedDepartments）、/days 逐欄 toEqual；late 為 null', async () => {
+    // B 有 09:00 規則；A 的人有遲到、準時、沒到、待補登，標記與沒設兩種狀態各跑一次
+    insertRule('B', '09:00', 5);
+    insertRecord(U.a1, { clock_in: at('09:40'), clock_out: at('18:00'), duration_minutes: 500 });
+    insertRecord(U.a2, { clock_in: at('08:50') });
+    insertRecord(U.b1, { clock_in: at('09:30') });
+    insertRecord(U.a1, {
+      date: addDays(T, -1),
+      clock_in: at('09:40', addDays(T, -1)),
+      clock_out: at('18:00', addDays(T, -1)),
+      duration_minutes: 500,
+    });
+    insertRecord(U.a3, {
+      date: addDays(T, -1),
+      clock_in: at('09:10', addDays(T, -1)),
+      clock_out: null,
+      clockout_missing: true,
+    });
+    const range = `?from=${addDays(T, -2)}&to=${T}`;
+    const snap = async () => {
+      const td = (await today(U.boss)).body;
+      const { nowIso, noFixedDepartments, ...todayRest } = td;
+      return { todayRest, noFixed: noFixedDepartments, days: (await days(U.boss, range)).body };
+    };
+
+    clearRule('A');
+    const unset = await snap();
+    insertRule('A', '');
+    const marked = await snap();
+
+    expect(unset.noFixed).toEqual([]);
+    expect(marked.noFixed).toEqual(['A']);
+    expect(marked.todayRest).toEqual(unset.todayRest);
+    expect(marked.days).toEqual(unset.days);
+    // 確認不是兩邊同為空的假通過
+    expect(unset.todayRest.rows.length).toBe(9);
+    const aRows = marked.days.rows.filter((r) => [U.a1.id, U.a2.id, U.a3.id].includes(r.userId));
+    expect(aRows.length).toBeGreaterThan(0);
+    for (const r of aRows) expect(r.late).toBeNull();
+    expect(marked.todayRest.rules).not.toHaveProperty('A');
+  });
+
+  test('壞字串 abc：/today 與 /days 200、rules 不含該部門、也不算標記', async () => {
+    insertRule('A', 'abc', 3);
+    insertRecord(U.a1, { clock_in: at('09:40') });
+    const r = await today(U.boss);
+    expect(r.status).toBe(200);
+    expect(r.body.rules).not.toHaveProperty('A');
+    expect(r.body.noFixedDepartments).toEqual([]);
+    expect((await days(U.boss)).status).toBe(200);
   });
 });
